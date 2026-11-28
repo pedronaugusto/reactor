@@ -4,7 +4,6 @@ const std = @import("std");
 const testing = std.testing;
 const Io = std.Io;
 const order = @import("preflight_order");
-const options = @import("preflight_runner_options");
 const Runtime = @import("../Runtime.zig");
 
 noinline fn recurse(depth: usize) usize {
@@ -44,8 +43,8 @@ test "R1 guard overflow terminates the isolated child" {
     var env = try testing.environ.createMap(testing.allocator);
     defer env.deinit();
     try env.put("REACTOR_OVERFLOW_CHILD", "1");
-    // Use preflight's real assignment algorithm and its embedded durations,
-    // so the child runs just this test from the same portable binary.
+    // Use preflight's real assignment, so the child runs just this test
+    // from the same binary.
     const names = try testing.allocator.alloc([]const u8, builtin.test_functions.len);
     defer testing.allocator.free(names);
     var target: usize = 0;
@@ -53,11 +52,9 @@ test "R1 guard overflow terminates the isolated child" {
         slot.* = test_fn.name;
         if (std.mem.endsWith(u8, test_fn.name, name)) target = i;
     }
-    const weights = try order.weigh(testing.allocator, if (options.durations.len == 0) "{}" else options.durations, names, order.key);
-    defer testing.allocator.free(weights);
     var selected: usize = 0;
     for (0..names.len) |i| {
-        const indices = try order.assign(testing.allocator, names, weights, .{ .index = i, .count = names.len });
+        const indices = try order.assign(testing.allocator, names, .{ .index = i, .count = names.len });
         defer testing.allocator.free(indices);
         if (std.mem.findScalar(usize, indices, target) != null) {
             selected = i;

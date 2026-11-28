@@ -88,7 +88,6 @@ pub fn dev(b: *std.Build, tools: type) void {
     test_module.addImport("airlock", b.dependency("airlock", .{ .target = target, .optimize = optimize }).module("airlock"));
     tools.preflight.addCi(b, p, .{
         .tests = test_step,
-        .portable_tests = true,
         // The release tier fuzzes the scheduler's properties and runs the
         // suite under ThreadSanitizer, where a race between a task and the
         // thread that awaits it shows.
