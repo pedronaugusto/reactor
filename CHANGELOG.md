@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-01
+
 ### Breaking
 
 - `net.connect` with a timeout never connects unbounded: off a runtime's task it races the connect against a timer, each a task of its own, the timer started first, and with no task for either it fails with `ConcurrencyUnavailable` (in `net.ConnectError`) before the connect starts, where it connected unbounded and said so; a socket reactor makes on Windows (an option, a local address or an interface asked) is refused so too. `net.Connected.timeout_enforced` is gone: every connection `net.connect` returns kept its timeout. With no timeout asked a connect needs no task, and runs as before.
@@ -23,6 +25,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `net.peek(io, handle)` and `net.Peek`: a look at a socket that neither waits nor takes anything (`recv` with `MSG_PEEK` and `MSG_DONTWAIT`), behind the seam: null on Windows and WASI and under a hooked `Io`, where the caller reads through its `Io`. It was uplink's own raw call.
 - `reactor.testing`, made by the build's `testing(reactor, shakedown)`: a `Seam` whose `io()` is an `Io` over a base (a `Sim`'s) where reactor's raw socket calls ask the test instead, as airlock's seam does: the options asked are recorded (`asked()`), never set, and a peek answers nothing. Production reactor carries one compare of a vtable slot.
 - A `net.connect` that makes its own socket (a `local_address`, an `interface`, `reuse_address`, or an option set before the connect) goes behind the seam too: under a hooked `Io` no system socket is made, and `reactor.testing`'s `Seam` makes the connection on the base's simulation (shakedown's `Sim.socketsOf`): bound where asked, its port shared only as `reuse_address` asks, ended at its `timeout`, its options told (`asked()`). Over a base that is not a simulation's it panics and says why: there is no system socket to make under a hooked `Io`. A connect restricted to an `interface` ends the simulation's run as unmodeled.
+
+### Changed
+
+- reactor's own development holds it to the family's policy: `"policy": "family"` in ci/preflight.json, beside the hardened profile ci/workflow.json declares; the hardened and hardened-tsan legs pass.
+- Development: names that were plan labels say what they hold (review 3): `src/later_test.zig` is `src/native_test.zig`, its tests `native: ...`, the native backends' lifetime regressions; `bench/v11/` is `bench/suite/`, the harness that runs a package's own suite on reactor's task stacks for the per-package measurements, its module `reactor_suite`, its step `reactor-suite` and its program `suite-prepare`. Still compiled by `check`, so the harness stays in the build's graph until those measurements run.
+- Development: pins preflight ci-standard b7bb2bb (from 158c176), whose machines give a test's scratch their memory (tmpfs) instead of the host's 9p share, which lost a shared mapping's write and refused a pipe: the conformance suites' `MapWriteLost` and the handoff tests on FreeBSD; CI regenerated (bay generate).
+- Development: the benches write standard output and standard error through a streaming writer, where a positional one wrote them at an offset: output appended to a file was written over from its start (glint P014).
+- `net.Deadlines` keeps its watching task in a group, the new field `net.Deadlines.watcher`, which `deinit` cancels; the task ends by that cancel, where it was a future whose cancel dropped the task's end.
+- On io_uring, a regular file the ring cannot register keeps its slot as a file that is no regular one does, going by its own descriptor without a registration tried on each submission, where the slot stayed free and the next submission on the file tried again.
+- Pins aegis c43e90d, still 0.2.4: additive commits after 3c0b13e (the role declarations a linter reads, `lint_rules`; `Signal`; `io.ReadEnd` and `io.WriteEnd`; fault points), the aegis that the development build's shakedown (1ffc7b0, `Sim.socketsOf`) and preflight select. Nothing reactor calls changed.
+- On aegis 0.3.0: the condition waits in the IOCP notifications and the network receiver are the guard's (`held.wait(&condition, io, deadline)`), as aegis 0.3.0 has them. No public API changes.
+- A signal set once that another side waits for (a lane's gate, a receiver's ready, a lane call's finish, a new one each round) is aegis's `Signal`, set once and waited on; reactor's own `sync.Done`, which stood in for it, is gone. Nothing outside reactor named it.
+- `net.connectUnix` returns `net.ConnectUnixError`, std's `UnixAddress.ConnectError` with `NameTooLong`.
+- The idle test backend's wake word is an aegis `Atomic` that waits and wakes on itself, where it was a `std.atomic.Value` whose `.raw` word went to std's futex. Tests only; no public API changes.
 
 ### Fixed
 
@@ -45,21 +61,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `net.resolve` on an `Io` that is not reactor's returns `Canceled` when its lookup task ended canceled, where the queue's closing empty made it `NameNotResolved` and the cancel was lost. Found by uplink's fault sweep on shakedown's simulated network.
 - `Runtime.stats().handoffs` counts a processor handed to a spare before the spare has it (in `Scheduler.handOff`), where the monitor counted it once the spare could already run its tasks: a task the spare ran could be seen done while the count still lacked its handoff, which failed the handoff tests' count under a slow build (hardened-fuzz, release run 43867718536).
 - The handoff tests' reader cancels the writer it started when its own open of the pipe fails, where it returned with the writer's task never awaited or canceled and the runtime's stop found a task stack still in use (FreeBSD's release tier, whose 9p scratch refused to open a pipe).
-
-### Changed
-
-- reactor's own development holds it to the family's policy: `"policy": "family"` in ci/preflight.json, beside the hardened profile ci/workflow.json declares; the hardened and hardened-tsan legs pass.
-- Development: names that were plan labels say what they hold (review 3): `src/later_test.zig` is `src/native_test.zig`, its tests `native: ...`, the native backends' lifetime regressions; `bench/v11/` is `bench/suite/`, the harness that runs a package's own suite on reactor's task stacks for the per-package measurements, its module `reactor_suite`, its step `reactor-suite` and its program `suite-prepare`. Still compiled by `check`, so the harness stays in the build's graph until those measurements run.
-- Development: pins preflight ci-standard b7bb2bb (from 158c176), whose machines give a test's scratch their memory (tmpfs) instead of the host's 9p share, which lost a shared mapping's write and refused a pipe: the conformance suites' `MapWriteLost` and the handoff tests on FreeBSD; CI regenerated (bay generate).
-- Development: the benches write standard output and standard error through a streaming writer, where a positional one wrote them at an offset: output appended to a file was written over from its start (glint P014).
-- `net.Deadlines` keeps its watching task in a group, the new field `net.Deadlines.watcher`, which `deinit` cancels; the task ends by that cancel, where it was a future whose cancel dropped the task's end.
-- On io_uring, a regular file the ring cannot register keeps its slot as a file that is no regular one does, going by its own descriptor without a registration tried on each submission, where the slot stayed free and the next submission on the file tried again.
-- Pins aegis c43e90d, still 0.2.4: additive commits after 3c0b13e (the role declarations a linter reads, `lint_rules`; `Signal`; `io.ReadEnd` and `io.WriteEnd`; fault points), the aegis that the development build's shakedown (1ffc7b0, `Sim.socketsOf`) and preflight select. Nothing reactor calls changed.
-- On aegis 0.3.0: the condition waits in the IOCP notifications and the network receiver are the guard's (`held.wait(&condition, io, deadline)`), as aegis 0.3.0 has them. No public API changes.
-- A signal set once that another side waits for (a lane's gate, a receiver's ready, a lane call's finish, a new one each round) is aegis's `Signal`, set once and waited on; reactor's own `sync.Done`, which stood in for it, is gone. Nothing outside reactor named it.
-- `net.connectUnix` returns `net.ConnectUnixError`, std's `UnixAddress.ConnectError` with `NameTooLong`.
-- The idle test backend's wake word is an aegis `Atomic` that waits and wakes on itself, where it was a `std.atomic.Value` whose `.raw` word went to std's futex. Tests only; no public API changes.
-
 
 ## [0.9.0] - 2026-10-28
 
