@@ -58,15 +58,24 @@ pub fn init(gpa: std.mem.Allocator, count: u32, processors: u16) std.mem.Allocat
 }
 pub fn deinit(trims: *Trims, gpa: std.mem.Allocator) void {
     for (trims.records) |*record| aegis.assert.invariant(record.task == null, "record.task == null");
-    // A shared timer can outlast its last candidate. Stop it while its
-    // loop is still alive; canceled callbacks do not inspect any stack.
+    // Each processor's timer was stopped by the thread that held it (`stop`).
     for (trims.buckets) |*bucket| {
         aegis.assert.invariant(bucket.head == null, "bucket.head == null");
-        if (bucket.armed) bucket.loop.?.cancel(&bucket.op);
+        aegis.assert.invariant(!bucket.armed, "!bucket.armed");
     }
     gpa.free(trims.buckets);
     gpa.free(trims.records);
     trims.* = undefined;
+}
+
+/// At stop, on the thread that holds `processor`, which owns its loop: the
+/// shared timer, which can outlast its last candidate by up to a second, is
+/// canceled there, while the loop is alive. A canceled timer trims nothing.
+pub fn stop(trims: *Trims, processor: u16) void {
+    const bucket = &trims.buckets[processor];
+    aegis.assert.invariant(bucket.head == null, "bucket.head == null");
+    if (bucket.armed) bucket.loop.?.cancel(&bucket.op);
+    aegis.assert.invariant(!bucket.armed, "!bucket.armed");
 }
 
 /// Off-stack before publishing the wake hook: retain the task on its loop

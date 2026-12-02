@@ -313,6 +313,9 @@ pub fn deinit(c: *Core) void {
     const own = Scheduler.seatNow();
     own.context.deinit(&c.home_stack);
     own.* = .{};
+    // The home processor's trim timer, on the loop this thread owns; each
+    // worker's stopped its own as it ended (`Scheduler.serveThread`).
+    c.scheduler.trims.stop(0);
     c.scheduler.trims.deinit(c.gpa);
     for (c.processors) |*p| p.loop.deinit();
     c.home_stack.deinit();

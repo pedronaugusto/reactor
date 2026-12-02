@@ -1441,6 +1441,8 @@ pub fn serveThread(s: *Scheduler, first: ?*Processor) void {
         p.schedule();
         // Still held: the runtime stops.
         if (heldNow() == p) {
+            // This thread owns the loop: its trim timer stops here.
+            p.scheduler.trims.stop(p.index);
             if (comptime builtin.os.tag == .linux) if (p.loop.backend == .io_uring) p.loop.backend.io_uring.drainListeners();
             leave();
             return;

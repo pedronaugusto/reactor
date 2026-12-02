@@ -985,6 +985,32 @@ test "native: shared idle trim survives head middle and tail candidate cancellat
     }
 }
 
+test "native: a runtime ended inside a worker's trim window stops that timer on the worker, the thread that owns its loop" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    // A trim timer outlives its candidate by up to a second. One armed on a
+    // worker's loop at the end was canceled from the thread ending the
+    // runtime, which does not own that loop. Rounds until a worker's is armed
+    // at the end (the tasks go where the scheduler puts them).
+    var armed_on_worker = false;
+    for (0..16) |_| {
+        var r: Runtime = undefined;
+        r.init(testing.allocator, .{ .workers = 1, .max_tasks = 8, .stack_size = .fromRaw(512 << 10), .offload = .none }) catch |err| switch (err) {
+            error.BackendUnavailable => return error.SkipZigTest,
+            else => |e| return e,
+        };
+        defer r.deinit();
+        try r.start();
+        var tasks: [4]Io.Future(@typeInfo(@TypeOf(shallowAfterDeep)).@"fn".return_type.?) = undefined;
+        for (&tasks) |*task| task.* = try r.io().concurrent(shallowAfterDeep, .{ r.io(), Io.Duration.fromMilliseconds(5) });
+        for (&tasks) |*task| try testing.expectEqual(@as(u8, 0x52), try task.await(r.io()));
+        if (r.core.scheduler.trims.buckets[1].armed) {
+            armed_on_worker = true;
+            break;
+        }
+    }
+    try testing.expect(armed_on_worker);
+}
+
 fn drainCanceledPayload(socket: Io.net.Socket) !void {
     var bytes: [4096]u8 = undefined;
     while (true) {
