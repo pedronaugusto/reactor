@@ -231,3 +231,23 @@ pub fn close(fd: Handle) void {
     if (is_windows) return sys_windows.close(fd);
     _ = posix.system.close(fd);
 }
+
+/// What a look at a socket found: nothing waiting, bytes, or its end.
+pub const Look = enum { idle, readable, closed };
+
+/// A look at `fd` that neither waits nor takes anything: one `recv` with
+/// `MSG_PEEK` and `MSG_DONTWAIT`. POSIX's: Windows and WASI have no such
+/// call.
+pub fn peek(fd: Handle) Look {
+    var byte: [1]u8 = undefined;
+    while (true) {
+        // recvfrom(2) writes the peeked byte; only its count is read
+        const rc = posix.system.recvfrom(fd, &byte, byte.len, posix.MSG.PEEK | posix.MSG.DONTWAIT, null, null);
+        switch (posix.errno(rc)) {
+            .SUCCESS => return if (rc == 0) .closed else .readable,
+            .AGAIN => return .idle,
+            .INTR => continue,
+            else => return .closed,
+        }
+    }
+}

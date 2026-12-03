@@ -12,13 +12,12 @@ const aegis = @import("aegis");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
-const receive = @import("../../sys/receive.zig");
+const door = @import("system.zig");
 const Scheduler = @import("../../Scheduler.zig");
 const Receive = @import("../../backend/uring/Receive.zig");
 const Registrations = @import("receiver/Registrations.zig");
 const Groups = @import("receiver/Groups.zig");
 const native = @import("../native.zig");
-const wait = @import("../wait.zig");
 const timed = @import("../../ops/timeout.zig");
 
 pool: *Pool,
@@ -146,14 +145,17 @@ pub fn next(r: *Receiver, io: Io, timeout: Io.Timeout) NextError![]const u8 {
         return r.native_state.?.next(io, timeout.toDeadline(io));
     };
     const deadline = timeout.toDeadline(io);
+    // Under a hooked `Io` (`reactor.testing`) its sockets are not the
+    // system's: the `Io` reads, and waits, itself.
+    const sys = door.of(io) orelse return r.through(io, deadline);
     while (true) {
-        wait.wait(io, .{ .readable = r.socket }, deadline) catch |err| return switch (err) {
+        sys.call(.wait, .{ io, door.Waitable{ .readable = r.socket }, deadline }) catch |err| return switch (err) {
             error.Timeout => error.Timeout,
             error.Canceled => error.Canceled,
             error.Unsupported, error.Unexpected => error.Unexpected,
         };
         const index = r.pool.take() orelse return error.SystemResources;
-        const n = (read(io, r.socket, r.pool.buffer(index), deadline) catch |err| {
+        const n = (read(sys, io, r.socket, r.pool.buffer(index), deadline) catch |err| {
             r.pool.give(index);
             return err;
         }) orelse {
@@ -168,6 +170,22 @@ pub fn next(r: *Receiver, io: Io, timeout: Io.Timeout) NextError![]const u8 {
         r.lent = index;
         return r.pool.buffer(index)[0..n];
     }
+}
+
+/// The next bytes as the `Io` reads them, until `deadline`: a hooked
+/// `Io`'s, which the system has no part in.
+fn through(r: *Receiver, io: Io, deadline: Io.Timeout) NextError![]const u8 {
+    const index = r.pool.take() orelse return error.SystemResources;
+    const n = readThrough(io, r.socket, r.pool.buffer(index), deadline) catch |err| {
+        r.pool.give(index);
+        return err;
+    };
+    if (n == 0) {
+        r.pool.give(index);
+        return error.EndOfStream;
+    }
+    r.lent = index;
+    return r.pool.buffer(index)[0..n];
 }
 
 /// Gives back the buffer `bytes` came in.
@@ -190,8 +208,13 @@ fn giveBack(r: *Receiver) void {
 }
 
 /// What the socket has now; null when nothing.
-fn read(io: Io, socket: Io.net.Socket.Handle, buffer: []u8, deadline: Io.Timeout) NextError!?usize {
-    if (builtin.os.tag != .windows) return receive.now(socket, buffer);
+fn read(sys: door.System, io: Io, socket: Io.net.Socket.Handle, buffer: []u8, deadline: Io.Timeout) NextError!?usize {
+    if (builtin.os.tag != .windows) return sys.call(.receive_now, .{ socket, buffer });
+    return try readThrough(io, socket, buffer, deadline);
+}
+
+/// A read through the `Io`, waiting until `deadline`: 0 is the end.
+fn readThrough(io: Io, socket: Io.net.Socket.Handle, buffer: []u8, deadline: Io.Timeout) NextError!usize {
     var data: [1][]u8 = .{buffer};
     const result = timed.operate(io, .{ .net_read = .{ .socket_handle = socket, .data = &data } }, deadline) catch |err| return switch (err) {
         error.ConcurrencyUnavailable => error.SystemResources,

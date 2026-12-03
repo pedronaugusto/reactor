@@ -29,7 +29,7 @@ test "off Windows a named pipe is NamedPipeUnsupported, and a read of one unboun
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     const io = testing.io;
     try testing.expectError(error.NamedPipeUnsupported, net.connectPipe(io, "\\\\.\\pipe\\x", .{}));
-    try testing.expectError(error.NamedPipeUnsupported, net.listenPipe("\\\\.\\pipe\\x", .{ .security = .token_default }));
+    try testing.expectError(error.NamedPipeUnsupported, net.listenPipe(io, "\\\\.\\pipe\\x", .{ .security = .token_default }));
 }
 
 const Served = struct {
@@ -56,10 +56,10 @@ const Served = struct {
 fn roundTrip(io: Io, security: pipe.Security) !void {
     var name_buffer: [64]u8 = undefined;
     const name = uniqueName(io, &name_buffer);
-    var listener = try net.listenPipe(name, .{ .security = security });
+    var listener = try net.listenPipe(io, name, .{ .security = security });
     defer listener.deinit(io);
     // A second server for the same name is refused.
-    try testing.expectError(error.AddressInUse, net.listenPipe(name, .{ .security = .token_default }));
+    try testing.expectError(error.AddressInUse, net.listenPipe(io, name, .{ .security = .token_default }));
     var served: anyerror!void = {};
     var task = io.concurrent(Served.echoOnce, .{ io, &listener, &served }) catch return error.SkipZigTest;
     var connected = try net.connectPipe(io, name, .{ .timeout = .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } } });
@@ -84,7 +84,7 @@ test "a pipe nobody made, a name outside the pipe namespace and SDDL the system 
     const io = testing.io;
     try testing.expectError(error.FileNotFound, net.connectPipe(io, "\\\\.\\pipe\\reactor-test-nobody-made-this", .{}));
     try testing.expectError(error.InvalidPipeName, net.connectPipe(io, "C:\\not\\a\\pipe", .{}));
-    try testing.expectError(error.InvalidSecurityDescriptor, net.listenPipe("\\\\.\\pipe\\reactor-test-bad-sddl", .{ .security = .{ .sddl = "not sddl" } }));
+    try testing.expectError(error.InvalidSecurityDescriptor, net.listenPipe(io, "\\\\.\\pipe\\reactor-test-bad-sddl", .{ .security = .{ .sddl = "not sddl" } }));
 }
 
 test "a server's disconnect ends its client's read under way" {
@@ -92,7 +92,7 @@ test "a server's disconnect ends its client's read under way" {
     const io = testing.io;
     var name_buffer: [64]u8 = undefined;
     const name = uniqueName(io, &name_buffer);
-    var listener = try net.listenPipe(name, .{ .security = .token_default });
+    var listener = try net.listenPipe(io, name, .{ .security = .token_default });
     defer listener.deinit(io);
     const Accepted = struct {
         fn run(task_io: Io, l: *net.PipeListener, out: *?net.owned.File) void {
@@ -125,7 +125,7 @@ test "off a runtime a pipe's readiness wait is unbounded, and a deadline ends it
     const io = testing.io;
     var name_buffer: [64]u8 = undefined;
     const name = uniqueName(io, &name_buffer);
-    var listener = try net.listenPipe(name, .{ .security = .token_default });
+    var listener = try net.listenPipe(io, name, .{ .security = .token_default });
     defer listener.deinit(io);
     var connected = try net.connectPipe(io, name, .{});
     defer connected.deinit(io);
@@ -156,7 +156,7 @@ test "on the IOCP runtime a pipe speaks, and a read waits a bounded time without
 
     var name_buffer: [64]u8 = undefined;
     const name = uniqueName(io, &name_buffer);
-    var listener = try net.listenPipe(name, .{ .security = .token_default });
+    var listener = try net.listenPipe(io, name, .{ .security = .token_default });
     defer listener.deinit(io);
     const Accepted = struct {
         fn run(task_io: Io, l: *net.PipeListener, out: *?net.owned.File) void {

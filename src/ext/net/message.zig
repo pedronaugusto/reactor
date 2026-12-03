@@ -29,14 +29,13 @@ const builtin = @import("builtin");
 const std = @import("std");
 const Io = std.Io;
 
-const sys = @import("../../sys/message.zig");
-const wait = @import("../wait.zig");
+const system = @import("system.zig");
 
 const is_windows = builtin.os.tag == .windows;
 
-pub const Received = sys.Received;
+pub const Received = system.Received;
 
-pub const Error = sys.Error || wait.WaitError;
+pub const Error = system.MessageError || system.WaitError;
 
 pub const Receive = struct {
     /// When the receive gives up waiting for the socket, and for new keys.
@@ -45,7 +44,7 @@ pub const Receive = struct {
     /// (`KeyExpired`), a wake its owner signals once they are installed, which
     /// the receive waits for; null: `KeyExpired` is answered at once. A signal
     /// with no receive stopped is kept and costs the next stop one more try.
-    rekey: ?*wait.Wake = null,
+    rekey: ?*system.Wake = null,
 };
 
 /// One receive: data into `data`, control data into `control`, waiting
@@ -60,33 +59,75 @@ pub const receive = if (is_windows) @compileError("socket messages are POSIX's")
 /// than all, and the rest goes in another send, with no control data again.
 pub const send = if (is_windows) @compileError("socket messages are POSIX's") else sendPosix;
 
-pub const max_pieces = sys.max_pieces;
+pub const max_pieces = system.max_pieces;
 
 fn receivePosix(io: Io, socket: Io.net.Socket.Handle, data: []const []u8, control: []u8, options: Receive) Error!Received {
+    const sys = system.of(io) orelse return receiveThrough(io, socket, data, control, options.timeout);
     const deadline = options.timeout.toDeadline(io);
     // The socket ended the last wait for new keys: a stop found again then
     // hides the socket's end or a failure.
     var socket_first = false;
     while (true) {
-        const result = sys.receive(socket, data, control) catch |err| switch (err) {
+        const result = sys.call(.message_receive, .{ socket, data, control }) catch |err| switch (err) {
             error.KeyExpired => {
                 const keys = options.rekey orelse return err;
                 if (socket_first) return err;
-                socket_first = try wait.waitAny(io, &.{ .{ .wake = keys }, .{ .readable = socket } }, deadline) == 1;
+                socket_first = try sys.call(.wait_any, .{ io, &[_]system.Waitable{ .{ .wake = keys }, .{ .readable = socket } }, deadline }) == 1;
                 continue;
             },
             else => return err,
         };
         socket_first = false;
         if (result) |received| return received;
-        try wait.wait(io, .{ .readable = socket }, deadline);
+        try sys.call(.wait, .{ io, system.Waitable{ .readable = socket }, deadline });
     }
 }
 
 fn sendPosix(io: Io, socket: Io.net.Socket.Handle, data: []const []const u8, control: []const u8, timeout: Io.Timeout) Error!usize {
+    const sys = system.of(io) orelse return sendThrough(io, socket, data, control, timeout);
     const deadline = timeout.toDeadline(io);
     while (true) {
-        if (try sys.send(socket, data, control)) |sent| return sent;
-        try wait.wait(io, .{ .writable = socket }, deadline);
+        if (try sys.call(.message_send, .{ socket, data, control })) |sent| return sent;
+        try sys.call(.wait, .{ io, system.Waitable{ .writable = socket }, deadline });
     }
+}
+
+// Under a hooked `Io` (`reactor.testing`) no raw call runs on its sockets,
+// which are not the kernel's and have no record layer under them: a
+// message is the `Io`'s own read or write, its control data carried as std
+// carries it.
+
+fn receiveThrough(io: Io, socket: Io.net.Socket.Handle, data: []const []u8, control: []u8, timeout: Io.Timeout) Error!Received {
+    var pieces: [max_pieces][]u8 = undefined;
+    const n = @min(data.len, max_pieces);
+    @memcpy(pieces[0..n], data[0..n]);
+    const result = io.operateTimeout(.{ .net_read = .{ .socket_handle = socket, .data = pieces[0..n], .control = control } }, timeout) catch |err| return switch (err) {
+        error.Canceled => error.Canceled,
+        error.Timeout => error.Timeout,
+        // An `Io` that bounds no wait of its own.
+        error.ConcurrencyUnavailable => error.Unexpected,
+    };
+    const read = try result.net_read;
+    return .{ .data_len = read.data_len, .control_len = read.control_len, .control_truncated = read.control_truncated };
+}
+
+fn sendThrough(io: Io, socket: Io.net.Socket.Handle, data: []const []const u8, control: []const u8, timeout: Io.Timeout) Error!usize {
+    const none = [1][]const u8{""};
+    const pieces = if (data.len == 0) none[0..] else data[0..@min(data.len, max_pieces)];
+    const result = io.operateTimeout(.{ .net_write = .{ .socket_handle = socket, .data = pieces, .control = control } }, timeout) catch |err| return switch (err) {
+        error.Canceled => error.Canceled,
+        error.Timeout => error.Timeout,
+        // An `Io` that bounds no wait of its own.
+        error.ConcurrencyUnavailable => error.Unexpected,
+    };
+    return result.net_write catch |err| switch (err) {
+        error.ConnectionResetByPeer => error.ConnectionResetByPeer,
+        error.SystemResources => error.SystemResources,
+        error.NetworkDown => error.NetworkDown,
+        error.SocketUnconnected => error.SocketUnconnected,
+        error.ConnectionTimedOut => error.ConnectionTimedOut,
+        // None is a connected stream's.
+        error.FastOpenAlreadyInProgress, error.NetworkUnreachable, error.HostUnreachable, error.ConnectionRefused, error.AddressFamilyUnsupported, error.SocketNotBound => error.Unexpected,
+        error.Unexpected => error.Unexpected,
+    };
 }

@@ -1,0 +1,201 @@
+//! The one door from reactor's networking to the system. Every raw call
+//! `ext/net` makes (a socket made, bound or set, a peek, a lookup through
+//! the C library, a named pipe made, a send or receive the kernel answers
+//! in its own words) is `System.call`, and a `System` is had only from
+//! `of`, which asks the `Io` for the seam's hook first: under a hooked `Io`
+//! (`reactor.testing`, a simulation's sockets) there is none, and the
+//! caller takes the `Io`'s own way or answers that it has none. So the
+//! seam's promise, that no raw call runs under a hooked `Io`, holds by the
+//! door and not by each entry point remembering to ask.
+//!
+//! Nothing else in `ext/net` imports `src/sys/` (the import rule in
+//! `ci/layers.zig`, but for the runtime's own rings in `receiver/`, reached
+//! only on a runtime's task), nor spells a raw call or the door's key (its
+//! owned tokens). What `ext/net` needs of the system's words that runs
+//! nothing (a constant, a type, a check on a path's length) is named here
+//! too, apart from the calls.
+const builtin = @import("builtin");
+const std = @import("std");
+const Io = std.Io;
+const seam = @import("seam");
+const aegis = @import("aegis");
+
+const sys_socket = @import("../../sys/socket.zig");
+const afd = @import("../../sys/afd.zig");
+const dial = @import("../../sys/dial.zig");
+const unix_windows = @import("../../sys/unix_windows.zig");
+const getaddrinfo = @import("../../sys/getaddrinfo.zig");
+const receive = @import("../../sys/receive.zig");
+const options = @import("../../sys/options.zig");
+const message = @import("../../sys/message.zig");
+const pipe_windows = @import("../../sys/pipe_windows.zig");
+const bounded = @import("system/bounded.zig");
+const wait = @import("../wait.zig");
+
+/// Leave to make raw calls: had only from `of`, under an `Io` with no hook.
+pub const System = struct {
+    door_key: Key,
+
+    /// One raw call, `c`, with `args`: what the system function returns.
+    pub fn call(_: System, comptime c: Call, args: anytype) Return(c) {
+        if (builtin.is_test) if (raw_calls.load(.acquire) == .forbidden) std.debug.panic("reactor: the raw call {t} under a test that forbids raw calls", .{c});
+        return @call(.auto, Target(c).function, args);
+    }
+};
+
+const Key = struct {};
+
+/// Leave to make raw calls on `io`'s sockets: null under a hooked `Io`,
+/// whose sockets are not the system's.
+pub fn of(io: Io) ?System {
+    if (seam.hookOf(io) != null) return null;
+    return .{ .door_key = .{} };
+}
+
+/// Set by a test that runs reactor's networking under a hooked `Io`: a raw
+/// call reached then stops the run, named.
+pub var raw_calls: aegis.Atomic(RawCalls) = .init(.allowed);
+
+/// Whether a raw call may run.
+pub const RawCalls = enum(u8) { allowed, forbidden };
+
+/// Every raw call `ext/net` makes.
+pub const Call = enum {
+    socket_open,
+    socket_close,
+    socket_set_blocking,
+    socket_local_address,
+    socket_bind_listen,
+    socket_peek,
+    afd_open,
+    afd_bind,
+    afd_listen,
+    dial_interface,
+    dial_bind,
+    dial_start,
+    dial_finish,
+    dial_windows_connect,
+    dial_local,
+    unix_windows_connect,
+    getaddrinfo_lookup,
+    receive_now,
+    option_set,
+    message_receive,
+    message_send,
+    bounded_operate,
+    pipe_create_file,
+    pipe_create_named,
+    pipe_security_descriptor,
+    pipe_local_free,
+    last_error,
+    wait,
+    wait_any,
+};
+
+/// The system function behind `c`; only the one asked is analyzed, so a
+/// call of another system's is named here and compiled nowhere else.
+fn Target(comptime c: Call) type {
+    return struct {
+        const function = switch (c) {
+            .socket_open => sys_socket.open,
+            .socket_close => sys_socket.close,
+            .socket_set_blocking => sys_socket.setBlocking,
+            .socket_local_address => sys_socket.localAddress,
+            .socket_bind_listen => sys_socket.bindListen,
+            .socket_peek => sys_socket.peek,
+            .afd_open => afd.open,
+            .afd_bind => afd.bind,
+            .afd_listen => afd.listen,
+            .dial_interface => dial.interface,
+            .dial_bind => dial.bind,
+            .dial_start => dial.start,
+            .dial_finish => dial.finish,
+            .dial_windows_connect => dial.windowsConnect,
+            .dial_local => dial.local,
+            .unix_windows_connect => unix_windows.connectUnix,
+            .getaddrinfo_lookup => getaddrinfo.lookup,
+            .receive_now => receive.now,
+            .option_set => options.set,
+            .message_receive => message.receive,
+            .message_send => message.send,
+            .bounded_operate => bounded.operate,
+            .pipe_create_file => pipe_windows.CreateFileW,
+            .pipe_create_named => pipe_windows.CreateNamedPipeW,
+            .pipe_security_descriptor => pipe_windows.ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            .pipe_local_free => pipe_windows.LocalFree,
+            .last_error => std.os.windows.GetLastError,
+            .wait => wait.wait,
+            .wait_any => wait.waitAny,
+        };
+    };
+}
+
+fn Return(comptime c: Call) type {
+    return @typeInfo(@TypeOf(Target(c).function)).@"fn".return_type.?;
+}
+
+// The system's words that run nothing.
+
+/// How a socket reactor makes starts: blocking or not.
+pub const SocketStart = sys_socket.Start;
+/// Whether a path fits a Unix socket's address here.
+pub const unixPathFits = sys_socket.unixPathFits;
+/// Whether a send here takes `MSG_DONTWAIT`.
+pub const send_honors_dontwait = sys_socket.send_honors_dontwait;
+/// What a look at a socket found (`socket_peek`).
+pub const Look = sys_socket.Look;
+/// Whether the C library's lookup is here.
+pub const getaddrinfo_available = getaddrinfo.available;
+/// A bind's port sharing on AFD.
+pub const AfdShare = afd.Share;
+/// A message's receive and its errors, and the pieces one call fills.
+pub const Received = message.Received;
+pub const MessageError = message.Error;
+pub const max_pieces = message.max_pieces;
+/// A deadline's operation's errors, and a write's first piece.
+pub const BoundedError = bounded.Error;
+pub const firstChunk = bounded.firstChunk;
+
+/// Why `option_set` set nothing.
+pub const OptionError = options.Error;
+
+/// The socket options `option_set` sets, each null where this system has
+/// none.
+pub const option = struct {
+    pub const no_sigpipe = options.no_sigpipe;
+    pub const nodelay = options.nodelay;
+    pub const keepalive = options.keepalive;
+    pub const keep_idle = options.keep_idle;
+    pub const keep_interval = options.keep_interval;
+    pub const keep_count = options.keep_count;
+    pub const send_buffer = options.send_buffer;
+    pub const receive_buffer = options.receive_buffer;
+    pub const tos = options.tos;
+    pub const tclass = options.tclass;
+    pub const reuse_address = options.reuse_address;
+    pub const reuse_port = options.reuse_port;
+};
+
+/// A named pipe's access, flags, modes and device controls.
+pub const pipe = struct {
+    pub const generic_read = pipe_windows.generic_read;
+    pub const generic_write = pipe_windows.generic_write;
+    pub const open_existing = pipe_windows.open_existing;
+    pub const file_flag_overlapped = pipe_windows.file_flag_overlapped;
+    pub const file_flag_first_pipe_instance = pipe_windows.file_flag_first_pipe_instance;
+    pub const pipe_access_duplex = pipe_windows.pipe_access_duplex;
+    pub const pipe_type_byte = pipe_windows.pipe_type_byte;
+    pub const pipe_readmode_byte = pipe_windows.pipe_readmode_byte;
+    pub const pipe_wait = pipe_windows.pipe_wait;
+    pub const pipe_reject_remote_clients = pipe_windows.pipe_reject_remote_clients;
+    pub const pipe_unlimited_instances = pipe_windows.pipe_unlimited_instances;
+    pub const fsctl_pipe_listen = pipe_windows.fsctl_pipe_listen;
+    pub const fsctl_pipe_disconnect = pipe_windows.fsctl_pipe_disconnect;
+    pub const sddl_revision_1 = pipe_windows.sddl_revision_1;
+};
+
+/// What a wait (`wait`, `wait_any`) watches, why one ends, and the wake a
+/// record layer's owner signals.
+pub const Waitable = wait.Waitable;
+pub const WaitError = wait.WaitError;
+pub const Wake = wait.Wake;

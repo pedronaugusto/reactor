@@ -128,7 +128,8 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/ext/net/abort.zig",
         "src/ext/net/peek.zig",
         "src/ext/net/Deadlines.zig",
-        "src/ext/net/bounded.zig",
+        "src/ext/net/system.zig",
+        "src/ext/net/system/bounded.zig",
         "src/ext/net/message.zig",
         "src/ext/net/Receiver.zig",
         "src/ext/net/receiver/Groups.zig",
@@ -167,6 +168,65 @@ pub const references: []const gantry.rules.ReferenceRule = &.{
         },
     },
     .{ .name = "source siblings", .suffix = ".zig", .relative = true, .except_targets = &.{"src/**"} },
+    // reactor's networking reaches the system through one door,
+    // `src/ext/net/system.zig`, which asks the seam's hook before any raw
+    // call: nothing else in `src/ext/net` imports a system binding, the
+    // door's own helpers or the waits that poll a handle. The receive
+    // groups are the runtime's own rings, reached only on a runtime's task,
+    // which no hooked `Io` is.
+    .{
+        .name = "networking's system calls through its door",
+        .from = "src/ext/net/**",
+        .target = "src/sys/**",
+        .except_from = &.{ "src/ext/net/system.zig", "src/ext/net/system/**", "src/ext/net/receiver/**" },
+    },
+    .{
+        .name = "networking's raw helpers behind its door",
+        .from = "src/ext/net/**",
+        .target = "src/ext/net/system/**",
+        .except_from = &.{ "src/ext/net/system.zig", "src/ext/net/system/**" },
+    },
+    .{
+        .name = "networking's waits through its door",
+        .from = "src/ext/net/**",
+        .target = "src/ext/wait.zig",
+        .except_from = &.{ "src/ext/net/system.zig", "src/ext/net/system/**" },
+    },
+};
+
+/// Tokens only their owners may spell: a raw call on a socket or a named
+/// pipe is the system bindings', the backends' and the networking door's,
+/// and the door's key is the door's alone, so no entry point makes leave
+/// for a raw call without asking the seam.
+pub const owned: []const gantry.rules.TokenRule = &.{
+    .{
+        .name = "raw socket and pipe calls",
+        .tokens = &.{
+            "sendto",
+            "recvfrom",
+            "recvmsg",
+            "sendmsg",
+            "setsockopt",
+            "NtDeviceIoControlFile",
+            "GetLastError",
+            "CreateFileW",
+            "CreateNamedPipeW",
+            "LocalFree",
+            "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+        },
+        .owners = &.{
+            "src/sys/**",
+            "src/backend/**",
+            "src/ext/net/system.zig",
+            "src/ext/net/system/**",
+            // Job objects and processes are Windows' own, apart from networking.
+            "src/ext/Job.zig",
+            "src/ext/Process.zig",
+            // Tests reach the system to check what reactor did there.
+            "src/*_test.zig",
+        },
+    },
+    .{ .name = "the networking door's key", .tokens = &.{"door_key"}, .owners = &.{"src/ext/net/system.zig"} },
 };
 
 pub const required = blk: {

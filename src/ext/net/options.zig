@@ -13,14 +13,14 @@
 const builtin = @import("builtin");
 const std = @import("std");
 const aegis = @import("aegis");
-const sys = @import("../../sys/options.zig");
+const system = @import("system.zig");
 const seam = @import("seam");
 const net = std.Io.net;
 
 /// Why an option was not set: the system has no such option or refuses its
 /// value (`OptionUnsupported`), or refuses it to this process
 /// (`AccessDenied`).
-pub const Error = sys.Error;
+pub const Error = system.OptionError;
 
 /// Seconds as TCP's keepalive timings take them, within Linux's bound.
 pub const KeepaliveSeconds = aegis.int.Ranged(u16, 1, 32767);
@@ -100,15 +100,21 @@ pub const Options = struct {
 /// makes is. Under an `Io` whose sockets are not the system's (a test's
 /// hook, `reactor.testing`) no raw call runs: the hook is told the options.
 pub fn setOptions(io: std.Io, socket: net.Socket, options: Options) Error!void {
-    if (seam.hookOf(io)) |hook| return hook.options(hook.ctx, socket.handle, told(options));
-    if (sys.no_sigpipe != null) try sys.set(socket.handle, sys.no_sigpipe, 1);
-    return apply(socket.handle, socket.address, options);
+    const sys = system.of(io) orelse return tell(io, socket.handle, options);
+    if (system.option.no_sigpipe != null) try sys.call(.option_set, .{ socket.handle, system.option.no_sigpipe, 1 });
+    return apply(sys, socket.handle, socket.address, options);
 }
 
 /// `apply` behind the seam, as `setOptions` is.
 pub fn applyThrough(io: std.Io, handle: net.Socket.Handle, family: net.IpAddress.Family, options: Options) Error!void {
-    if (seam.hookOf(io)) |hook| return hook.options(hook.ctx, handle, told(options));
-    return apply(handle, family, options);
+    const sys = system.of(io) orelse return tell(io, handle, options);
+    return apply(sys, handle, family, options);
+}
+
+/// The options told to the hook of `io`, which has no system.
+fn tell(io: std.Io, handle: net.Socket.Handle, options: Options) void {
+    const hook = seam.hookOf(io).?; // no system is had only under a hooked Io
+    hook.options(hook.ctx, handle, told(options));
 }
 
 /// `options` as the seam's hook is told them.
@@ -123,30 +129,30 @@ pub fn told(options: Options) seam.Asked {
 }
 
 /// Sets `options` on the socket `handle` of `family`'s address family.
-pub fn apply(handle: net.Socket.Handle, family: net.IpAddress.Family, options: Options) Error!void {
-    if (options.nodelay) |on| try sys.set(handle, sys.nodelay, @intFromBool(on));
+pub fn apply(sys: system.System, handle: net.Socket.Handle, family: net.IpAddress.Family, options: Options) Error!void {
+    if (options.nodelay) |on| try sys.call(.option_set, .{ handle, system.option.nodelay, @intFromBool(on) });
     if (options.keepalive) |k| switch (k) {
-        .off => try sys.set(handle, sys.keepalive, 0),
+        .off => try sys.call(.option_set, .{ handle, system.option.keepalive, 0 }),
         .on => |probes| {
-            try sys.set(handle, sys.keepalive, 1);
-            if (probes.idle) |s| try sys.set(handle, sys.keep_idle, s.raw());
-            if (probes.interval) |s| try sys.set(handle, sys.keep_interval, s.raw());
-            if (probes.count) |n| try sys.set(handle, sys.keep_count, n.raw());
+            try sys.call(.option_set, .{ handle, system.option.keepalive, 1 });
+            if (probes.idle) |s| try sys.call(.option_set, .{ handle, system.option.keep_idle, s.raw() });
+            if (probes.interval) |s| try sys.call(.option_set, .{ handle, system.option.keep_interval, s.raw() });
+            if (probes.count) |n| try sys.call(.option_set, .{ handle, system.option.keep_count, n.raw() });
         },
     };
-    if (options.send_buffer) |size| try sys.set(handle, sys.send_buffer, asked(size));
-    if (options.receive_buffer) |size| try sys.set(handle, sys.receive_buffer, asked(size));
-    if (options.traffic_class) |class| try sys.set(handle, switch (family) {
-        .ip4 => sys.tos,
-        .ip6 => sys.tclass,
-    }, class);
+    if (options.send_buffer) |size| try sys.call(.option_set, .{ handle, system.option.send_buffer, asked(size) });
+    if (options.receive_buffer) |size| try sys.call(.option_set, .{ handle, system.option.receive_buffer, asked(size) });
+    if (options.traffic_class) |class| try sys.call(.option_set, .{ handle, switch (family) {
+        .ip4 => system.option.tos,
+        .ip6 => system.option.tclass,
+    }, class });
 }
 
 /// Sets the options that let a bind share its local port: `SO_REUSEADDR`,
 /// and `SO_REUSEPORT` on POSIX, as std's `ListenOptions.reuse_address`.
-pub fn reuse(handle: net.Socket.Handle) Error!void {
-    try sys.set(handle, sys.reuse_address, 1);
-    if (sys.reuse_port != null) try sys.set(handle, sys.reuse_port, 1);
+pub fn reuse(sys: system.System, handle: net.Socket.Handle) Error!void {
+    try sys.call(.option_set, .{ handle, system.option.reuse_address, 1 });
+    if (system.option.reuse_port != null) try sys.call(.option_set, .{ handle, system.option.reuse_port, 1 });
 }
 
 fn asked(size: aegis.units.Bytes(u32)) c_int {

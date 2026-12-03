@@ -4,7 +4,8 @@
 //! calls, an `Io.File` with `nonblocking` set: a runtime finishes its reads
 //! and writes on its port, and std waits on them itself. Go's winio
 //! (`DialPipe`, `ListenPipe`) is the model. Off Windows each call says
-//! `NamedPipeUnsupported`.
+//! `NamedPipeUnsupported`, and so does each under a hooked `Io`
+//! (`reactor.testing`): a simulation has no named pipes.
 const builtin = @import("builtin");
 const std = @import("std");
 const aegis = @import("aegis");
@@ -13,7 +14,8 @@ const Io = std.Io;
 const windows = std.os.windows;
 
 const native = @import("../native.zig");
-const pipe_windows = @import("../../sys/pipe_windows.zig");
+const system = @import("system.zig");
+const pipe_windows = system.pipe;
 
 /// Whether this system has named pipes.
 pub const supported = builtin.os.tag == .windows;
@@ -52,18 +54,19 @@ pub const ConnectError = Io.Cancelable || error{
 /// opened for overlapped reads and writes, owned by the caller, who closes
 /// it with `deinit(io)`. A busy pipe is tried again until `options.timeout`.
 pub fn connectPipe(io: Io, path: []const u8, options: ConnectOptions) ConnectError!OwnedFile {
-    return if (supported) connectWindows(io, path, options) else error.NamedPipeUnsupported;
+    const sys = system.of(io) orelse return error.NamedPipeUnsupported;
+    return if (supported) connectWindows(sys, io, path, options) else error.NamedPipeUnsupported;
 }
 
-fn connectWindows(io: Io, path: []const u8, options: ConnectOptions) ConnectError!OwnedFile {
+fn connectWindows(sys: system.System, io: Io, path: []const u8, options: ConnectOptions) ConnectError!OwnedFile {
     var buffer: [max_path:0]u16 = undefined;
     const name = try pipeName(path, &buffer);
     const deadline = options.timeout.toTimestamp(io);
     while (true) {
         try io.checkCancel();
-        const handle = pipe_windows.CreateFileW(name, pipe_windows.generic_read | pipe_windows.generic_write, 0, null, pipe_windows.open_existing, pipe_windows.file_flag_overlapped, null);
+        const handle = sys.call(.pipe_create_file, .{ name, pipe_windows.generic_read | pipe_windows.generic_write, 0, null, pipe_windows.open_existing, pipe_windows.file_flag_overlapped, null });
         if (handle != windows.INVALID_HANDLE_VALUE) return .init(.{ .handle = handle, .flags = .{ .nonblocking = true } });
-        switch (windows.GetLastError()) {
+        switch (sys.call(.last_error, .{})) {
             .PIPE_BUSY => {
                 var wait = busy_retry;
                 if (deadline) |d| {
@@ -112,6 +115,8 @@ pub const ListenError = error{
 };
 
 pub const AcceptError = Io.Cancelable || error{
+    /// A hooked `Io` (`reactor.testing`), which has no named pipes.
+    NamedPipeUnsupported,
     SystemResources,
     Unexpected,
 };
@@ -129,10 +134,14 @@ pub const PipeListener = struct {
     /// The instance the next client connects to; null when making it
     /// failed after the last accept, and the next accept makes it.
     next: ?OwnedFile,
+    /// The system the listener was made on, which makes its instances.
+    sys: system.System,
 
     /// The next client: its instance, connected, an `Io.File` owned by the
     /// caller. A canceled accept leaves the instance waiting for the next.
+    /// Under a hooked `Io` `NamedPipeUnsupported`.
     pub fn accept(l: *PipeListener, io: Io) AcceptError!OwnedFile {
+        if (system.of(io) == null) return error.NamedPipeUnsupported;
         if (supported) return l.acceptWindows(io) else unreachable; // unreachable: a listener is made on Windows alone
     }
 
@@ -160,7 +169,7 @@ pub const PipeListener = struct {
     pub fn deinit(l: *PipeListener, io: Io) void {
         if (l.next) |*file| file.deinit(io);
         if (supported) if (l.descriptor) |d| {
-            _ = pipe_windows.LocalFree(d);
+            _ = l.sys.call(.pipe_local_free, .{d});
         };
         l.* = undefined;
     }
@@ -174,9 +183,9 @@ pub const PipeListener = struct {
         const open_mode = pipe_windows.pipe_access_duplex | pipe_windows.file_flag_overlapped |
             (if (first) pipe_windows.file_flag_first_pipe_instance else 0);
         const pipe_mode = pipe_windows.pipe_type_byte | pipe_windows.pipe_readmode_byte | pipe_windows.pipe_wait | pipe_windows.pipe_reject_remote_clients;
-        const handle = pipe_windows.CreateNamedPipeW(l.name[0..l.name_len :0], open_mode, pipe_mode, pipe_windows.pipe_unlimited_instances, l.buffer_size, l.buffer_size, 0, if (l.descriptor != null) &attributes else null);
+        const handle = l.sys.call(.pipe_create_named, .{ l.name[0..l.name_len :0], open_mode, pipe_mode, pipe_windows.pipe_unlimited_instances, l.buffer_size, l.buffer_size, 0, if (l.descriptor != null) &attributes else null });
         if (handle != windows.INVALID_HANDLE_VALUE) return .init(.{ .handle = handle, .flags = .{ .nonblocking = true } });
-        return switch (windows.GetLastError()) {
+        return switch (l.sys.call(.last_error, .{})) {
             .ACCESS_DENIED => if (first) error.AddressInUse else error.AccessDenied,
             .INVALID_NAME, .BAD_PATHNAME => error.InvalidPipeName,
             .NOT_ENOUGH_MEMORY => error.SystemResources,
@@ -187,13 +196,15 @@ pub const PipeListener = struct {
 
 /// A server's pipe at `path`, `\\.\pipe\<name>`, its first instance made
 /// at once, so a second server for the same name is `AddressInUse`.
-/// Clients of other machines are refused.
-pub fn listenPipe(path: []const u8, options: ListenOptions) ListenError!PipeListener {
-    return if (supported) listenWindows(path, options) else error.NamedPipeUnsupported;
+/// Clients of other machines are refused. Under a hooked `Io`
+/// `NamedPipeUnsupported`.
+pub fn listenPipe(io: Io, path: []const u8, options: ListenOptions) ListenError!PipeListener {
+    const sys = system.of(io) orelse return error.NamedPipeUnsupported;
+    return if (supported) listenWindows(sys, path, options) else error.NamedPipeUnsupported;
 }
 
-fn listenWindows(path: []const u8, options: ListenOptions) ListenError!PipeListener {
-    var l: PipeListener = .{ .name = undefined, .name_len = 0, .descriptor = null, .buffer_size = options.buffer_size, .next = null };
+fn listenWindows(sys: system.System, path: []const u8, options: ListenOptions) ListenError!PipeListener {
+    var l: PipeListener = .{ .name = undefined, .name_len = 0, .descriptor = null, .buffer_size = options.buffer_size, .next = null, .sys = sys };
     const name = pipeName(path, &l.name) catch return error.InvalidPipeName;
     l.name_len = name.len;
     switch (options.security) {
@@ -203,12 +214,12 @@ fn listenWindows(path: []const u8, options: ListenOptions) ListenError!PipeListe
             const n = std.unicode.utf8ToUtf16Le(&wide, text) catch return error.InvalidSecurityDescriptor;
             if (n >= wide.len) return error.InvalidSecurityDescriptor;
             wide[n] = 0;
-            if (pipe_windows.ConvertStringSecurityDescriptorToSecurityDescriptorW(wide[0..n :0], pipe_windows.sddl_revision_1, &l.descriptor, null) == .FALSE)
+            if (sys.call(.pipe_security_descriptor, .{ wide[0..n :0], pipe_windows.sddl_revision_1, &l.descriptor, null }) == .FALSE)
                 return error.InvalidSecurityDescriptor;
         },
     }
     errdefer if (l.descriptor) |d| {
-        _ = pipe_windows.LocalFree(d);
+        _ = sys.call(.pipe_local_free, .{d});
     };
     l.next = try l.instance(true);
     return l;
@@ -217,8 +228,10 @@ fn listenWindows(path: []const u8, options: ListenOptions) ListenError!PipeListe
 /// Ends a server instance's client, from any task: its reads and writes
 /// under way and after end with the pipe's disconnection, as `abort` ends
 /// a socket's. The instance stays open: its owner closes it. A refusal
-/// means it is ended already.
+/// means it is ended already. Under a hooked `Io` it does nothing: there
+/// is no named pipe to end.
 pub fn disconnect(io: Io, server_end: Io.File) void {
+    if (system.of(io) == null) return;
     if (supported) disconnectWindows(io, server_end);
 }
 

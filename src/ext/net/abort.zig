@@ -2,12 +2,15 @@
 const builtin = @import("builtin");
 const std = @import("std");
 const aegis = @import("aegis");
+const system = @import("system.zig");
 const Io = std.Io;
 
 /// A connection shut down both ways, which ends a read or write waiting on
 /// it and every one after it, and tells the peer; on Windows an abortive
 /// disconnect, since AFD's graceful one leaves a pending receive waiting for
-/// the peer. The socket stays open: its owner closes it.
+/// the peer. The socket stays open: its owner closes it. Under a hooked
+/// `Io` (`reactor.testing`) it is the `Io`'s shutdown on Windows too: a
+/// simulation's sockets take no AFD control.
 ///
 /// It ends waits on a connection only. A socket with none (a datagram
 /// socket, which answers that it is not connected) has nothing a shutdown
@@ -21,7 +24,7 @@ const Io = std.Io;
 /// server closing its connections, a deadline poisoning one), which is why
 /// it is a check and not an error returned.
 pub fn abort(io: Io, socket: Io.net.Socket.Handle) void {
-    if (builtin.os.tag == .windows) {
+    if (builtin.os.tag == .windows and system.of(io) != null) {
         const windows = std.os.windows;
         const info: windows.AFD.PARTIAL_DISCONNECT_INFO = .{
             .DisconnectMode = .{ .SEND = true, .RECEIVE = true, .ABORTIVE = true },

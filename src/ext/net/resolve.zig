@@ -14,7 +14,7 @@ const Io = std.Io;
 const IpAddress = Io.net.IpAddress;
 const HostName = Io.net.HostName;
 
-const getaddrinfo = @import("../../sys/getaddrinfo.zig");
+const system = @import("system.zig");
 const native = @import("../native.zig");
 const aegis = @import("aegis");
 
@@ -44,7 +44,8 @@ pub const Error = error{
     /// Memory or descriptors ran out.
     SystemResources,
     /// No task could run the lookup beside this one, and this target has no
-    /// lookup that runs without one.
+    /// lookup that runs without one, or the `Io` is hooked
+    /// (`reactor.testing`), where the system's is not asked.
     ConcurrencyUnavailable,
 } || Io.Cancelable;
 
@@ -69,7 +70,9 @@ pub fn resolve(io: Io, host: []const u8, port: u16, options: Options, out: []IpA
     }
     var queue: Io.Queue(HostName.LookupResult) = .init(&buffer);
     var future = io.concurrent(HostName.lookup, .{ name, io, &queue, lookup_options }) catch {
-        if (getaddrinfo.available) return (try getaddrinfo.lookup(host, port, options.family, out, null)).addresses;
+        // Under a hooked `Io` (`reactor.testing`) the system's resolver is
+        // not asked: its names are not the simulation's.
+        if (system.getaddrinfo_available) if (system.of(io)) |sys| return (try sys.call(.getaddrinfo_lookup, .{ host, port, options.family, out, null })).addresses;
         return error.ConcurrencyUnavailable;
     };
     const found = drain(io, &queue, options.family, out) catch |err| switch (err) {

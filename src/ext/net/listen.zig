@@ -4,9 +4,9 @@
 //! calls"), and its other options are the listener's, inherited.
 const builtin = @import("builtin");
 const std = @import("std");
-const sys_socket = @import("../../sys/socket.zig");
-const afd = @import("../../sys/afd.zig");
 const options_file = @import("options.zig");
+const seam = @import("seam");
+const system = @import("system.zig");
 const Io = std.Io;
 const net = Io.net;
 const owned = @import("owned.zig");
@@ -24,27 +24,33 @@ pub const Options = struct {
 };
 
 pub const Error = net.IpAddress.ListenError;
-
 /// A listener at `address`. With no socket option asked for it is std's
 /// `IpAddress.listen` on `io`; with any, reactor makes the socket itself,
-/// sets them, binds and listens. The listener is the caller's, closed with
-/// `deinit(io)`.
+/// sets them, binds and listens. Under a hooked `Io` (`reactor.testing`)
+/// no system socket is made: the `Io` listens, and the hook is told the
+/// options. The listener is the caller's, closed with `deinit(io)`.
 pub fn listen(io: Io, address: *const net.IpAddress, options: Options) Error!owned.Server {
     const plain: net.IpAddress.ListenOptions = .{ .kernel_backlog = options.kernel_backlog, .reuse_address = options.reuse_address, .mode = options.mode, .protocol = options.protocol };
     if (!options.socket.any()) return .init(try address.listen(io, plain));
     // A listener's send buffer would be dropped, unsaid (see the flag).
     if (options_file.send_buffer_when_connected and options.socket.send_buffer != null) return error.OptionUnsupported;
+    const sys = system.of(io) orelse {
+        const server = try address.listen(io, plain);
+        const hook = seam.hookOf(io).?; // no system is had only under a hooked Io
+        hook.options(hook.ctx, server.socket.handle, options_file.told(options.socket));
+        return .init(server);
+    };
     try io.checkCancel();
     const family = Io.Threaded.posixAddressFamily(address);
-    const handle = if (builtin.os.tag == .windows) try afd.open(family, options.mode, options.protocol) else try sys_socket.open(family, options.mode, options.protocol, .blocking);
-    errdefer sys_socket.close(handle);
-    if (options.reuse_address) try options_file.reuse(handle);
-    try options_file.apply(handle, address.*, options.socket);
+    const handle = if (builtin.os.tag == .windows) try sys.call(.afd_open, .{ family, options.mode, options.protocol }) else try sys.call(.socket_open, .{ family, options.mode, options.protocol, .blocking });
+    errdefer sys.call(.socket_close, .{handle});
+    if (options.reuse_address) try options_file.reuse(sys, handle);
+    try options_file.apply(sys, handle, address.*, options.socket);
     const bound = if (builtin.os.tag == .windows) bound: {
-        const at = try afd.bind(handle, address, .of(address, options.reuse_address));
-        try afd.listen(handle, options.kernel_backlog);
+        const at = try sys.call(.afd_bind, .{ handle, address, system.AfdShare.of(address, options.reuse_address) });
+        try sys.call(.afd_listen, .{ handle, options.kernel_backlog });
         break :bound at;
-    } else try sys_socket.bindListen(handle, address, options.kernel_backlog);
+    } else try sys.call(.socket_bind_listen, .{ handle, address, options.kernel_backlog });
     return .init(.{
         .socket = .{ .handle = handle, .address = bound },
         .options = if (net.Server.AcceptOptions != void) .{ .mode = options.mode, .protocol = options.protocol },

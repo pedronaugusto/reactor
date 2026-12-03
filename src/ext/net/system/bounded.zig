@@ -19,10 +19,10 @@ const Io = std.Io;
 const posix = std.posix;
 const windows = std.os.windows;
 
-const wait = @import("../wait.zig");
-const kernel = @import("../kernel.zig");
-const sys_socket = @import("../../sys/socket.zig");
-const poll = @import("../../sys/poll.zig");
+const wait = @import("../../wait.zig");
+const kernel = @import("../../kernel.zig");
+const sys_socket = @import("../../../sys/socket.zig");
+const poll = @import("../../../sys/poll.zig");
 const aegis = @import("aegis");
 
 const is_windows = builtin.os.tag == .windows;

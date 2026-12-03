@@ -4,6 +4,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
 const seam = @import("seam");
+const system = @import("system.zig");
 
 const os = builtin.target.os.tag;
 
@@ -17,17 +18,14 @@ pub const Peek = seam.Peek;
 /// sockets are not the system's (a test's hook answers then, null by
 /// default). A caller takes null as its cue to read through the `Io`.
 pub fn peek(io: Io, handle: Io.net.Socket.Handle) ?Peek {
-    if (seam.hookOf(io)) |hook| return hook.peek(hook.ctx, handle);
+    const sys = system.of(io) orelse {
+        const hook = seam.hookOf(io).?; // no system is had only under a hooked Io
+        return hook.peek(hook.ctx, handle);
+    };
     if (os == .windows or os == .wasi) return null;
-    var byte: [1]u8 = undefined;
-    while (true) {
-        // recvfrom(2) writes the peeked byte; only its count is read
-        const rc = std.posix.system.recvfrom(handle, &byte, byte.len, std.posix.MSG.PEEK | std.posix.MSG.DONTWAIT, null, null);
-        switch (std.posix.errno(rc)) {
-            .SUCCESS => return if (rc == 0) .closed else .readable,
-            .AGAIN => return .idle,
-            .INTR => continue,
-            else => return .closed,
-        }
-    }
+    return switch (sys.call(.socket_peek, .{handle})) {
+        .idle => .idle,
+        .readable => .readable,
+        .closed => .closed,
+    };
 }

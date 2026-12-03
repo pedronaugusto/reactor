@@ -14,7 +14,7 @@
 //! stream's read, where a shutdown ends only a connection's, and a pipe's
 //! read as well. With no task to spare, the `Io` bounds the operation where
 //! it can, and where it cannot (`Io.Threaded` on Windows) a stream socket's
-//! read or write is bounded on the calling thread (`bounded.zig`).
+//! read or write is bounded on the calling thread (`system/bounded.zig`).
 //!
 //! Either way a deadline that fires poisons the target: every later
 //! operation on it reports the deadline, and a socket's connection is shut
@@ -25,7 +25,7 @@ const Io = std.Io;
 const native = @import("../native.zig");
 const abort = @import("abort.zig").abort;
 const timeout = @import("../../ops/timeout.zig");
-const bounded = @import("bounded.zig");
+const system = @import("system.zig");
 const Raised = @import("../../sync/Raised.zig");
 
 /// One socket's or named pipe's operations under deadlines: whether one
@@ -82,10 +82,10 @@ pub const OperateError = Io.Cancelable || error{ Timeout, ConcurrencyUnavailable
 /// Off a runtime it races the operation in a task of its own. With no task
 /// to be had, the `Io` bounds it where it can (`operateTimeout`, a write
 /// sent a piece at a time, and so short), and where it cannot, a stream
-/// socket's read or write is bounded on the calling thread (`bounded.zig`).
+/// socket's read or write is bounded on the calling thread (`system/bounded.zig`).
 /// Anything else (a datagram send, a pipe's operation the `Io` cannot
-/// bound) returns `ConcurrencyUnavailable` before it starts, never run
-/// unbounded.
+/// bound, any operation under a hooked `Io`, `reactor.testing`) returns
+/// `ConcurrencyUnavailable` before it starts, never run unbounded.
 pub fn operate(io: Io, w: *Watch, operation: Io.Operation, deadline: Io.Clock.Timestamp) OperateError!Io.Operation.Result {
     if (w.fired.raised(.acquire)) return error.Timeout;
     if (native.runtimeOf(io) != null) {
@@ -116,12 +116,12 @@ const alone_write_max = 1024;
 /// (`operateTimeout`, a write capped at `alone_write_max`), which keeps an
 /// `Io` that is no system's (a simulation) to its own sockets; where the
 /// `Io` cannot (`Io.Threaded` on Windows), a stream socket's operation is
-/// bounded on the calling thread (`bounded.zig`).
+/// bounded on the calling thread (`system/bounded.zig`).
 fn alone(io: Io, w: *Watch, operation: Io.Operation, deadline: Io.Clock.Timestamp) OperateError!Io.Operation.Result {
     var first: [1][]const u8 = undefined;
     const asked: Io.Operation = switch (operation) {
         .net_write => |o| capped: {
-            first[0] = bounded.firstChunk(o);
+            first[0] = system.firstChunk(o);
             first[0] = first[0][0..@min(first[0].len, alone_write_max)];
             break :capped .{ .net_write = .{ .socket_handle = o.socket_handle, .data = &first, .control = o.control } };
         },
@@ -132,8 +132,11 @@ fn alone(io: Io, w: *Watch, operation: Io.Operation, deadline: Io.Clock.Timestam
         error.Timeout => return w.expire(io),
         error.ConcurrencyUnavailable => {},
     }
+    // Under a hooked `Io` (`reactor.testing`) no raw call runs on its
+    // handles, which are not the system's: not started.
+    const sys = system.of(io) orelse return error.ConcurrencyUnavailable;
     return switch (w.target) {
-        .socket => |socket| bounded.operate(io, socket, operation, deadline) catch |err| switch (err) {
+        .socket => |socket| sys.call(.bounded_operate, .{ io, socket, operation, deadline }) catch |err| switch (err) {
             error.Canceled => error.Canceled,
             error.ConcurrencyUnavailable => error.ConcurrencyUnavailable,
             error.Timeout => w.expire(io),

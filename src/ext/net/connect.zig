@@ -6,16 +6,12 @@
 //! given the timeout itself: Zig 0.17's panics on one.)
 const std = @import("std");
 const builtin = @import("builtin");
-const dial = @import("../../sys/dial.zig");
-const sys_socket = @import("../../sys/socket.zig");
-const afd = @import("../../sys/afd.zig");
 const options_file = @import("options.zig");
 const seam = @import("seam");
-const unix_windows = @import("../../sys/unix_windows.zig");
+const system = @import("system.zig");
 const Loop = @import("../../Loop.zig");
 const Scheduler = @import("../../Scheduler.zig");
 const perform = @import("../../ops/perform.zig");
-const wait = @import("../wait.zig");
 const Io = std.Io;
 const net = Io.net;
 const owned = @import("owned.zig");
@@ -135,14 +131,17 @@ pub const UnixError = net.UnixAddress.ConnectError || error{NameTooLong};
 /// every system but Windows, connects by `UnixAddress.connect`; on Windows
 /// any other `Io` connects through Winsock (`sys/unix_windows.zig`), where
 /// std 0.17's `Io.Threaded` drives AFD itself and the system refuses it.
+/// Under a hooked `Io` (`reactor.testing`) it is the `Io`'s connect on
+/// Windows too: a simulation's sockets are not Winsock's.
 /// The connect does not wait: a Unix socket is answered at once. A path
 /// that does not fit the system's socket address is `NameTooLong`, before
 /// any socket is made: std 0.17's `Io.Threaded` copies one past the room.
 pub fn connectUnix(io: Io, address: *const net.UnixAddress) UnixError!owned.Stream {
-    if (!sys_socket.unixPathFits(address.path)) return error.NameTooLong;
+    if (!system.unixPathFits(address.path)) return error.NameTooLong;
     if (builtin.os.tag != .windows or native.runtimeOf(io) != null) return .init(try address.connect(io));
+    const sys = system.of(io) orelse return .init(try address.connect(io));
     try io.checkCancel();
-    const handle = try unix_windows.connectUnix(address);
+    const handle = try sys.call(.unix_windows_connect, .{address});
     return .init(.{ .socket = .{ .handle = handle, .address = .{ .ip4 = .loopback(0) } } });
 }
 
@@ -162,7 +161,8 @@ fn made(io: Io, address: *const net.IpAddress, options: Options) Error!Connected
     // Under an `Io` whose sockets are not the system's (a test's hook,
     // `reactor.testing`) no socket is made here: the hook makes the
     // connection, told what this one would have done to its socket.
-    if (seam.hookOf(io)) |hook| {
+    const sys = system.of(io) orelse {
+        const hook = seam.hookOf(io).?; // no system is had only under a hooked Io
         const socket = try hook.connect(hook.ctx, address, .{
             .local_address = options.local_address,
             .reuse_address = options.reuse_address,
@@ -173,15 +173,15 @@ fn made(io: Io, address: *const net.IpAddress, options: Options) Error!Connected
             .asked = options_file.told(options.socket.unconnected()),
         });
         return .{ .stream = .init(.{ .socket = socket }) };
-    }
+    };
     const core = runtimeTask(io);
     // A readiness backend connects in non-blocking mode, as any other `Io`
     // does here: a socket made in it is spared the switch there and back,
     // as the runtime's own connect makes it (`netConnectIp`).
-    const start: sys_socket.Start = if (core) |c| (if (c.backendKind() == .epoll or c.backendKind() == .kqueue) .nonblocking else .blocking) else .nonblocking;
-    const socket: net.Socket = .{ .handle = try open(address, options, start), .address = address.* };
+    const start: system.SocketStart = if (core) |c| (if (c.backendKind() == .epoll or c.backendKind() == .kqueue) .nonblocking else .blocking) else .nonblocking;
+    const socket: net.Socket = .{ .handle = try open(sys, address, options, start), .address = address.* };
     errdefer socket.close(io);
-    try dial.interface(io, socket.handle, address.*, options.interface);
+    try sys.call(.dial_interface, .{ io, socket.handle, address.*, options.interface });
     if (core) |c| {
         const entered = native.enter();
         defer native.leave(entered);
@@ -202,8 +202,8 @@ fn made(io: Io, address: *const net.IpAddress, options: Options) Error!Connected
         };
         // Where a send ignores `MSG_DONTWAIT` (Darwin) a readiness loop
         // writes only to sockets in non-blocking mode: it stays so.
-        if (start == .nonblocking and sys_socket.send_honors_dontwait) try sys_socket.setBlocking(socket.handle);
-        return .{ .stream = .init(.{ .socket = .{ .handle = socket.handle, .address = try dial.local(io, socket.handle) } }) };
+        if (start == .nonblocking and system.send_honors_dontwait) try sys.call(.socket_set_blocking, .{socket.handle});
+        return .{ .stream = .init(.{ .socket = .{ .handle = socket.handle, .address = try sys.call(.dial_local, .{ io, socket.handle }) } }) };
     }
     if (builtin.os.tag == .windows) {
         const Race = union(enum) { connected: Error!void, expired: Io.Cancelable!void };
@@ -214,10 +214,10 @@ fn made(io: Io, address: *const net.IpAddress, options: Options) Error!Connected
         // kept. With no timeout asked the connect runs on this task when no
         // other can be had.
         if (options.timeout != .none) race.concurrent(.expired, Io.Timeout.sleep, .{ options.timeout.toDeadline(io), io }) catch return error.ConcurrencyUnavailable;
-        race.concurrent(.connected, dial.windowsConnect, .{ io, socket.handle, address }) catch {
+        race.concurrent(.connected, windowsConnect, .{ sys, io, socket.handle, address }) catch {
             if (options.timeout != .none) return error.ConcurrencyUnavailable;
-            try dial.windowsConnect(io, socket.handle, address);
-            return .{ .stream = .init(.{ .socket = .{ .handle = socket.handle, .address = try dial.local(io, socket.handle) } }) };
+            try windowsConnect(sys, io, socket.handle, address);
+            return .{ .stream = .init(.{ .socket = .{ .handle = socket.handle, .address = try sys.call(.dial_local, .{ io, socket.handle }) } }) };
         };
         switch (try race.await()) {
             .connected => |result| try result,
@@ -227,7 +227,7 @@ fn made(io: Io, address: *const net.IpAddress, options: Options) Error!Connected
                     // A late connect that failed: the timeout stands.
                     .connected => |connected| {
                         connected catch return error.Timeout;
-                        return .{ .stream = .init(.{ .socket = .{ .handle = socket.handle, .address = try dial.local(io, socket.handle) } }) };
+                        return .{ .stream = .init(.{ .socket = .{ .handle = socket.handle, .address = try sys.call(.dial_local, .{ io, socket.handle }) } }) };
                     },
                     .expired => {},
                 };
@@ -235,17 +235,17 @@ fn made(io: Io, address: *const net.IpAddress, options: Options) Error!Connected
             },
         }
     } else {
-        if (!try dial.start(socket.handle, address)) {
-            wait.wait(io, .{ .writable = socket.handle }, options.timeout) catch |err| return switch (err) {
+        if (!try sys.call(.dial_start, .{ socket.handle, address })) {
+            sys.call(.wait, .{ io, system.Waitable{ .writable = socket.handle }, options.timeout }) catch |err| return switch (err) {
                 error.Canceled => error.Canceled,
                 error.Timeout => error.Timeout,
                 else => error.Unexpected,
             };
-            try dial.finish(socket.handle);
+            try sys.call(.dial_finish, .{socket.handle});
         }
-        try sys_socket.setBlocking(socket.handle);
+        try sys.call(.socket_set_blocking, .{socket.handle});
     }
-    return .{ .stream = .init(.{ .socket = .{ .handle = socket.handle, .address = try dial.local(io, socket.handle) } }) };
+    return .{ .stream = .init(.{ .socket = .{ .handle = socket.handle, .address = try sys.call(.dial_local, .{ io, socket.handle }) } }) };
 }
 
 /// A socket for a connection to `peer`, its options set and its local end
@@ -254,38 +254,44 @@ fn made(io: Io, address: *const net.IpAddress, options: Options) Error!Connected
 /// across every destination, and many connections run the ephemeral range
 /// out, where a connect picks its port per destination. AFD binds a socket
 /// before it connects, as std binds it.
-fn open(peer: *const net.IpAddress, options: Options, start: sys_socket.Start) Error!net.Socket.Handle {
+fn open(sys: system.System, peer: *const net.IpAddress, options: Options, start: system.SocketStart) Error!net.Socket.Handle {
     const family = Io.Threaded.posixAddressFamily(peer);
     if (builtin.os.tag == .windows) if (options.local_address) |*local| {
-        const handle = try afd.open(family, options.mode, options.protocol);
-        errdefer sys_socket.close(handle);
-        try prepare(handle, peer.*, options);
-        _ = afd.bind(handle, local, .of(local, options.reuse_address)) catch |err| return switch (err) {
+        const handle = try sys.call(.afd_open, .{ family, options.mode, options.protocol });
+        errdefer sys.call(.socket_close, .{handle});
+        try prepare(sys, handle, peer.*, options);
+        _ = sys.call(.afd_bind, .{ handle, local, system.AfdShare.of(local, options.reuse_address) }) catch |err| return switch (err) {
             error.AddressInUse => error.AddressUnavailable,
             else => |e| e,
         };
         return handle;
     };
-    const handle = try sys_socket.open(family, options.mode, options.protocol, start);
-    errdefer sys_socket.close(handle);
-    try prepare(handle, peer.*, options);
-    if (builtin.os.tag != .windows) if (options.local_address) |*local| try dial.bind(handle, local);
+    const handle = try sys.call(.socket_open, .{ family, options.mode, options.protocol, start });
+    errdefer sys.call(.socket_close, .{handle});
+    try prepare(sys, handle, peer.*, options);
+    if (builtin.os.tag != .windows) if (options.local_address) |*local| try sys.call(.dial_bind, .{ handle, local });
     return handle;
 }
 
 /// What is set before the bind: the port's sharing and the options.
-fn prepare(handle: net.Socket.Handle, peer: net.IpAddress, options: Options) Error!void {
-    if (options.reuse_address) try options_file.reuse(handle);
-    try options_file.apply(handle, peer, options.socket.unconnected());
+fn prepare(sys: system.System, handle: net.Socket.Handle, peer: net.IpAddress, options: Options) Error!void {
+    if (options.reuse_address) try options_file.reuse(sys, handle);
+    try options_file.apply(sys, handle, peer, options.socket.unconnected());
+}
+
+/// AFD's connect, as a task of its own runs it.
+fn windowsConnect(sys: system.System, io: Io, handle: net.Socket.Handle, address: *const net.IpAddress) Error!void {
+    return sys.call(.dial_windows_connect, .{ io, handle, address });
 }
 
 test "a socket made for its options alone is not bound before its connect" {
     if (builtin.os.tag == .windows) return error.SkipZigTest; // AFD binds every socket before it connects
+    const sys = system.of(std.testing.io).?;
     const peer: net.IpAddress = .{ .ip4 = .loopback(9) };
-    const handle = try open(&peer, .{ .socket = .{ .nodelay = true } }, .blocking);
-    defer sys_socket.close(handle);
-    try std.testing.expectEqual(@as(u16, 0), (try sys_socket.localAddress(handle)).getPort());
-    const bound = try open(&peer, .{ .socket = .{ .nodelay = true }, .local_address = .{ .ip4 = .loopback(0) } }, .blocking);
-    defer sys_socket.close(bound);
-    try std.testing.expect((try sys_socket.localAddress(bound)).getPort() != 0);
+    const handle = try open(sys, &peer, .{ .socket = .{ .nodelay = true } }, .blocking);
+    defer sys.call(.socket_close, .{handle});
+    try std.testing.expectEqual(@as(u16, 0), (try sys.call(.socket_local_address, .{handle})).getPort());
+    const bound = try open(sys, &peer, .{ .socket = .{ .nodelay = true }, .local_address = .{ .ip4 = .loopback(0) } }, .blocking);
+    defer sys.call(.socket_close, .{bound});
+    try std.testing.expect((try sys.call(.socket_local_address, .{bound})).getPort() != 0);
 }
