@@ -27,6 +27,7 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/sys/message.zig",
         "src/sys/sendfile.zig",
         "src/sys/options.zig",
+        "src/sys/raw.zig",
     } },
     .{ .name = "time and lanes", .patterns = &.{
         "src/Wheel.zig",

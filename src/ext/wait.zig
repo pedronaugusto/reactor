@@ -28,27 +28,50 @@ const native = @import("native.zig");
 const Process = @import("Process.zig");
 const Notify = @import("../sys/Notify.zig");
 const Overlapped = @import("Overlapped.zig");
+const seam = @import("seam");
+const raw = @import("../sys/raw.zig");
 
 const is_windows = builtin.os.tag == .windows;
 
 /// A wake-up any thread can send to a task waiting on it: a member of a
 /// `waitAny` set beside descriptors, a process, a job. It stays set until
 /// the wait that reports it, which clears it; a signal while nobody waits
-/// is kept for the next wait. Any `Io`.
+/// is kept for the next wait. Any `Io`: under a hooked one (`reactor.testing`,
+/// a simulation's) it is a word of memory that `Io`'s futex waits on, and no
+/// kernel object, since that `Io`'s waits are not the system's. A wake is
+/// waited on under the `Io` it was made under, or one over the same system.
 pub const Wake = struct {
-    /// The kernel object waits include; not to be touched.
-    notify: Notify,
+    /// What a signal sets; not to be touched.
+    signaled: Signaled,
+
+    const Signaled = union(enum) {
+        /// The kernel object waits include.
+        system: Notify,
+        /// Under a hooked `Io`: the word its futex waits on, and that `Io`,
+        /// which a signal wakes the word's waiters through.
+        hooked: Hooked,
+    };
+
+    const Hooked = struct {
+        io: Io,
+        word: aegis.Atomic(Word) = .init(.clear),
+    };
+
+    const Word = enum(u32) { clear, set };
 
     pub const InitError = Notify.OpenError;
 
     pub fn init(io: Io) InitError!Wake {
-        _ = io;
-        return .{ .notify = try .open() };
+        if (seam.hookOf(io) != null) return .{ .signaled = .{ .hooked = .{ .io = io } } };
+        return .{ .signaled = .{ .system = try .open() } };
     }
 
     /// Once nothing waits on it.
     pub fn deinit(w: *Wake, io: Io) void {
-        w.notify.close(io);
+        switch (w.signaled) {
+            .system => |n| n.close(io),
+            .hooked => {},
+        }
         w.* = undefined;
     }
 
@@ -71,20 +94,49 @@ pub const Wake = struct {
 
     /// From any thread: the next wait that includes it returns it.
     pub fn signal(w: *Wake) void {
-        w.notify.set();
+        switch (w.signaled) {
+            .system => |n| n.set(),
+            .hooked => |*h| {
+                h.word.store(.set, .release);
+                h.word.wake(h.io, std.math.maxInt(u32));
+            },
+        }
     }
 
     /// The kernel object a signal sets, for a program with a wait loop of its own
     /// (`poll` for readability on POSIX, a wait on the handle on Windows). A wait
     /// of reactor's clears the signal it reports; a program that waits on this
-    /// itself calls `clear`.
-    pub fn handle(w: *const Wake) Io.File.Handle {
-        return w.notify.handle;
+    /// itself calls `clear`. Null for a wake made under a hooked `Io`, which
+    /// has no kernel object.
+    pub fn handle(w: *const Wake) ?Io.File.Handle {
+        return switch (w.signaled) {
+            .system => |n| n.handle,
+            .hooked => null,
+        };
     }
 
     /// Clears a signal that a wait outside reactor saw.
     pub fn clear(w: *Wake) void {
-        w.notify.clear();
+        switch (w.signaled) {
+            .system => |n| n.clear(),
+            .hooked => |*h| h.word.store(.clear, .release),
+        }
+    }
+
+    /// Whether it is signaled, without waiting or clearing it.
+    fn isSet(w: *const Wake) bool {
+        return switch (w.signaled) {
+            .system => |n| n.isSet(),
+            .hooked => |*h| h.word.load(.acquire) == .set,
+        };
+    }
+
+    /// The kernel object of a wake made over the system.
+    fn object(w: *const Wake) Io.File.Handle {
+        return switch (w.signaled) {
+            .system => |n| n.handle,
+            .hooked => unreachable, // unreachable: a hooked wake is waited on under its hooked Io, which `waitAny` routes before a kernel wait
+        };
     }
 };
 
@@ -132,6 +184,8 @@ pub const Waitable = union(enum) {
     /// A process, a Windows object and a `Wake` are waited on everywhere,
     /// and a wait with no room in its loop waits on the `wait` lane, so
     /// `Unexpected` is a failure no wait expects.
+    /// Under a hooked `Io` every member but a wake is `Unsupported`: none is
+    /// a handle of that `Io`'s.
     pub const Error = error{ Unsupported, Unexpected };
 };
 
@@ -143,19 +197,54 @@ pub fn wait(io: Io, what: Waitable, timeout: Io.Timeout) WaitError!void {
 }
 
 /// The lowest index of a member that is ready, waiting until one is or
-/// `timeout` passes. At most `max` members.
+/// `timeout` passes. At most `max` members. Under a hooked `Io`
+/// (`reactor.testing`) a wake is waited on through that `Io`'s futex, and
+/// any other member is `Unsupported`: none is a handle of that `Io`'s.
 pub fn waitAny(io: Io, set: []const Waitable, timeout: Io.Timeout) WaitError!usize {
     assert(set.len > 0, "set.len > 0");
     assert(set.len <= max, "set.len <= max");
     // A canceled task gets Canceled whether or not a member is ready, as std's operations
     // do (Threaded's `Syscall.start`): a loop on a set that stays ready is still canceled.
     try io.checkCancel();
-    const index = try waitFirst(io, set, timeout);
+    const index = if (seam.hookOf(io) != null) try hooked(io, set, timeout) else index: {
+        for (set) |m| if (m == .wake) assert(m.wake.signaled == .system, "a wake made under a hooked Io is waited on under it");
+        break :index try waitFirst(io, set, timeout);
+    };
     switch (set[index]) {
-        .wake => |w| w.notify.clear(),
+        .wake => |w| w.clear(),
         else => {},
     }
     return index;
+}
+
+/// A wait under a hooked `Io` (`reactor.testing`), whose handles are not the
+/// system's, so nothing here asks the system: a wake is a word that `Io`'s
+/// futex waits on. Readiness of a handle, a process, a priority event and a
+/// Windows object or call have no operation of an `Io` (a zero-length read
+/// or write is not one: an `Io` may complete it before the handle is
+/// ready), and a set with one is `Unsupported`.
+fn hooked(io: Io, set: []const Waitable, timeout: Io.Timeout) WaitError!usize {
+    for (set) |m| switch (m) {
+        .wake => |w| assert(w.signaled == .hooked, "a wake waited on under a hooked Io was made under one"),
+        .readable, .writable, .priority, .process, .object, .overlapped => return error.Unsupported,
+    };
+    const deadline = timeout.toDeadline(io);
+    if (set.len == 1) return hookedWake(io, &set[0].wake.signaled.hooked, deadline);
+    // Several words: no futex waits on more than one, so between slices.
+    while (true) {
+        for (set, 0..) |m, i| if (m.wake.isSet()) return i;
+        const next = sliceFor(deadline.toDurationFromNow(io)) orelse return error.Timeout;
+        try io.sleep(next.toIoDuration(), .awake);
+    }
+}
+
+/// A wait for one wake under a hooked `Io`, on its futex: the index, 0.
+fn hookedWake(io: Io, h: *const Wake.Hooked, deadline: Io.Timeout) WaitError!usize {
+    while (h.word.load(.acquire) != .set) {
+        if (deadline.toDurationFromNow(io)) |left| if (clock.spent(left.raw)) return error.Timeout;
+        try h.word.waitTimeout(io, .clear, deadline);
+    }
+    return 0;
 }
 
 fn waitFirst(io: Io, set: []const Waitable, timeout: Io.Timeout) WaitError!usize {
@@ -225,7 +314,7 @@ fn descriptors(set: []const Waitable, out: *[max]Loop.Waitable, kind: ?backend.K
             .writable => |h| .{ .writable = h },
             .priority => unreachable, // unreachable: `waitFirst` refused it, as Windows has no priority events
             .process => |p| .{ .object = p.watch },
-            .wake => |w| .{ .object = w.notify.handle },
+            .wake => |w| .{ .object = w.object() },
             .object => |h| .{ .object = h },
             .overlapped => |o| .{ .object = o.event },
         };
@@ -239,7 +328,7 @@ fn descriptors(set: []const Waitable, out: *[max]Loop.Waitable, kind: ?backend.K
             .descriptor => |h| .{ .readable = h },
             .ended, .asking, .exiting => return false,
         },
-        .wake => |w| .{ .readable = w.notify.handle },
+        .wake => |w| .{ .readable = w.object() },
         .object, .overlapped => return false,
     };
     return true;
@@ -281,7 +370,7 @@ fn batched(io: Io, set: []const Waitable, deadline: Io.Timeout) WaitError!?usize
         const handle: Io.File.Handle, const write = switch (m) {
             .readable => |h| .{ h, false },
             .writable => |h| .{ h, true },
-            .wake => |w| .{ w.notify.handle, false },
+            .wake => |w| .{ w.object(), false },
             .process => |p| switch (p.watch) {
                 .descriptor => |h| .{ h, false },
                 else => return null,
@@ -367,7 +456,7 @@ fn once(io: Io, set: []const Waitable, limit: poll.Millis) WaitError!?usize {
                     break;
                 } else .{ .handle = h, .interest = .readable },
             },
-            .wake => |w| .{ .handle = w.notify.handle, .interest = .readable },
+            .wake => |w| .{ .handle = w.object(), .interest = .readable },
             .object, .overlapped => unreachable, // unreachable: Windows' alone, which waits in `onceWindows`
         };
         entries[n] = entry;
@@ -398,6 +487,7 @@ fn once(io: Io, set: []const Waitable, limit: poll.Millis) WaitError!?usize {
 }
 
 fn onceWindows(io: Io, set: []const Waitable, limit: poll.Millis) WaitError!?usize {
+    raw.check("WaitForSingleObject");
     var handles: [max]windows.HANDLE = undefined;
     var map: [max]usize = undefined;
     var n: usize = 0;
@@ -421,7 +511,7 @@ fn onceWindows(io: Io, set: []const Waitable, limit: poll.Millis) WaitError!?usi
             n += 1;
         },
         .wake => |w| {
-            handles[n] = w.notify.handle;
+            handles[n] = w.object();
             map[n] = i;
             n += 1;
         },
@@ -433,7 +523,7 @@ fn onceWindows(io: Io, set: []const Waitable, limit: poll.Millis) WaitError!?usi
         .process => |p| if (win32.WaitForSingleObject(p.watch, 0) == win32.wait_object_0) return i,
         .object => |h| if (win32.WaitForSingleObject(h, 0) == win32.wait_object_0) return i,
         .overlapped => |o| if (win32.WaitForSingleObject(o.event, 0) == win32.wait_object_0) return i,
-        .wake => |w| if (win32.WaitForSingleObject(w.notify.handle, 0) == win32.wait_object_0) return i,
+        .wake => |w| if (win32.WaitForSingleObject(w.object(), 0) == win32.wait_object_0) return i,
     };
     if (n == 0) {
         try io.sleep(limit.toIoDuration(), .awake);
@@ -446,6 +536,7 @@ fn onceWindows(io: Io, set: []const Waitable, limit: poll.Millis) WaitError!?usi
 
 /// Whether a Windows socket is ready now: AFD's own poll, with no wait.
 fn socketReady(io: Io, socket: windows.HANDLE, interest: enum { readable, writable }) WaitError!bool {
+    raw.check("AFD poll");
     var info: win32.AfdPollInfo = .{ .Timeout = 0, .Handles = .{.{
         .Handle = socket,
         .Events = switch (interest) {

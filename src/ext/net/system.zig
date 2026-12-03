@@ -18,7 +18,6 @@ const builtin = @import("builtin");
 const std = @import("std");
 const Io = std.Io;
 const seam = @import("seam");
-const aegis = @import("aegis");
 
 const sys_socket = @import("../../sys/socket.zig");
 const afd = @import("../../sys/afd.zig");
@@ -28,6 +27,7 @@ const getaddrinfo = @import("../../sys/getaddrinfo.zig");
 const receive = @import("../../sys/receive.zig");
 const options = @import("../../sys/options.zig");
 const message = @import("../../sys/message.zig");
+const raw = @import("../../sys/raw.zig");
 const pipe_windows = @import("../../sys/pipe_windows.zig");
 const bounded = @import("system/bounded.zig");
 const wait = @import("../wait.zig");
@@ -52,12 +52,13 @@ pub fn of(io: Io) ?System {
     return .{ .door_key = .{} };
 }
 
-/// Set by a test that runs reactor's networking under a hooked `Io`: a raw
-/// call reached then stops the run, named.
-pub var raw_calls: aegis.Atomic(RawCalls) = .init(.allowed);
+/// Thrown by a test that runs reactor under a hooked `Io`: a raw call
+/// reached then stops the run, named. One switch for every raw call of
+/// reactor's (`sys/raw.zig`), the waits' as the networking's.
+pub const raw_calls = &raw.calls;
 
 /// Whether a raw call may run.
-pub const RawCalls = enum(u8) { allowed, forbidden };
+pub const RawCalls = raw.Calls;
 
 /// Every raw call `ext/net` makes.
 pub const Call = enum {

@@ -10,6 +10,7 @@
 //! handles are waitable as they are.
 const builtin = @import("builtin");
 const std = @import("std");
+const raw = @import("raw.zig");
 const posix = std.posix;
 const c = std.c;
 const Io = std.Io;
@@ -45,6 +46,7 @@ const child_signal: usize = switch (@typeInfo(@TypeOf(c.SIG.CHLD))) {
 
 /// A watch on `pid`, a child of this process that nobody has reaped yet.
 pub fn open(pid: posix.pid_t) OpenError!Watch {
+    raw.check("process.open");
     if (os == .linux) {
         const linux = std.os.linux;
         const rc = linux.pidfd_open(pid, 0);
@@ -92,6 +94,7 @@ pub fn open(pid: posix.pid_t) OpenError!Watch {
 /// watched before the process is asked about, so an end that comes after
 /// the answer "running" is never missed.
 pub fn exiting(pid: posix.pid_t) OpenError!Watch {
+    raw.check("process.exiting");
     if (!is_bsd) return asked(pid);
     const queue = c.kqueue();
     if (queue < 0) return error.SystemResources;
@@ -122,6 +125,7 @@ pub fn exiting(pid: posix.pid_t) OpenError!Watch {
 /// Takes what a signal watch has queued, so it is readable again only for
 /// the next signal.
 pub fn drain(queue: Io.File.Handle) void {
+    raw.check("process.drain");
     if (!is_bsd) return; // an `exiting` watch exists on the kqueue systems alone
     var events: [8]c.Kevent = undefined;
     var none: [0]c.Kevent = undefined;
@@ -166,6 +170,7 @@ pub const Ended = enum { ended, running, unknown };
 /// `waitid` with `WNOWAIT`, so the child stays unreaped and its pid stays
 /// its own. Never blocks.
 pub fn endedUnreaped(pid: posix.pid_t) Ended {
+    raw.check("process.endedUnreaped");
     if (os == .linux) {
         const linux = std.os.linux;
         while (true) {

@@ -360,3 +360,71 @@ test "every entry point of reactor.net under a hooked Io reaches no system call,
     defer sim.deinit();
     try finished(sim.run(everyEntry, .{sim.io()}));
 }
+
+fn signalLater(io: Io, wake: *reactor.Wake) Io.Cancelable!void {
+    try io.sleep(.fromMilliseconds(10), .awake);
+    wake.signal();
+}
+
+/// Every wait entry point of reactor on a hooked `Io` over a simulation,
+/// raw calls fatal: readiness and wakes are the simulation's, and what has
+/// no operation of an `Io` (a priority event, a process, a signal, a job,
+/// a Windows object) is refused by name.
+fn everyWait(base: Io) !void {
+    door.raw_calls.store(.forbidden, .release);
+    defer door.raw_calls.store(.allowed, .release);
+    var s: seam_testing.Seam = undefined;
+    s.init(base);
+    const io = s.io();
+    const short: Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(20), .clock = .awake } };
+
+    // A wake alone: signaled before the wait, by another task during it,
+    // and not at all.
+    var wake = try reactor.Wake.init(io);
+    defer wake.deinit(io);
+    try testing.expectEqual(@as(?Io.File.Handle, null), wake.handle());
+    wake.signal();
+    try wake.wait(io, .none);
+    try testing.expectError(error.Timeout, wake.wait(io, short));
+    var signaler = try io.concurrent(signalLater, .{ io, &wake });
+    try wake.wait(io, .none);
+    try signaler.await(io);
+    wake.signal();
+    wake.clear();
+    try testing.expectError(error.Timeout, wake.wait(io, short));
+
+    // Several wakes: the lowest set one, waited for between slices.
+    var other = try reactor.Wake.init(io);
+    defer other.deinit(io);
+    other.signal();
+    try testing.expectEqual(@as(usize, 1), try reactor.waitAny(io, &.{ .{ .wake = &wake }, .{ .wake = &other } }, .none));
+    var later = try io.concurrent(signalLater, .{ io, &other });
+    try testing.expectEqual(@as(usize, 1), try reactor.waitAny(io, &.{ .{ .wake = &wake }, .{ .wake = &other } }, .none));
+    try later.await(io);
+
+    // What no operation of an `Io` waits for: readiness of the
+    // simulation's sockets, alone or beside a wake, priority events,
+    // processes, signals, jobs and Windows objects.
+    const address: Io.net.IpAddress = try .parse("127.0.0.1", 90);
+    var server = try address.listen(base, .{});
+    defer server.deinit(base);
+    const client = try address.connect(base, .{ .mode = .stream });
+    defer client.close(base);
+    const accepted = try server.accept(base);
+    defer accepted.close(base);
+    try send(base, client.socket.handle, "x");
+    try testing.expectError(error.Unsupported, reactor.wait(io, .{ .readable = accepted.socket.handle }, .none));
+    try testing.expectError(error.Unsupported, reactor.wait(io, .{ .writable = accepted.socket.handle }, .none));
+    try testing.expectError(error.Unsupported, reactor.waitAny(io, &.{ .{ .wake = &wake }, .{ .readable = accepted.socket.handle } }, .none));
+    try testing.expectError(error.Unsupported, reactor.wait(io, .{ .priority = accepted.socket.handle }, .none));
+    try testing.expectError(error.Unsupported, reactor.Process.open(io, if (builtin.os.tag == .windows) std.os.windows.GetCurrentProcess() else 1));
+    try testing.expectError(error.Unsupported, reactor.Signals.start(io, &.{.interrupt}));
+    try testing.expectError(error.Unsupported, reactor.Job.attach(io, @ptrFromInt(8)));
+    if (builtin.os.tag == .windows) try testing.expectError(error.Unsupported, reactor.wait(io, .{ .object = @ptrFromInt(8) }, .none));
+}
+
+test "every wait of reactor under a hooked Io is the Io's own, reaching no system call, on every target" {
+    const sim = try shakedown.Sim.init(testing.allocator, .{ .watchdog = null });
+    defer sim.deinit();
+    try finished(sim.run(everyWait, .{sim.io()}));
+}

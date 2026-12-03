@@ -11,6 +11,7 @@ const Job = @This();
 
 const builtin = @import("builtin");
 const std = @import("std");
+const seam = @import("seam");
 const Io = std.Io;
 const clock = @import("../clock.zig");
 const windows = std.os.windows;
@@ -49,6 +50,8 @@ pub const AttachError = error{ AlreadyAttached, Unsupported, SystemResources, Un
 /// of the job handle. Detach after the last `next` has finished.
 pub fn attach(io: Io, job: windows.HANDLE) AttachError!Job {
     if (!is_windows) return error.Unsupported;
+    // A hooked `Io`'s processes are not the system's, nor their jobs.
+    if (seam.hookOf(io) != null) return error.Unsupported;
     var duplicate: windows.HANDLE = undefined;
     const process = windows.GetCurrentProcess();
     if (win32.DuplicateHandle(process, job, process, &duplicate, 0, .FALSE, 2) == .FALSE) return error.SystemResources;

@@ -9,6 +9,7 @@ const posix = std.posix;
 const Io = std.Io;
 const windows = std.os.windows;
 const win32 = @import("win32.zig");
+const raw = @import("raw.zig");
 
 const os = builtin.os.tag;
 
@@ -22,6 +23,7 @@ const Notify = @This();
 pub const OpenError = error{ SystemResources, Unexpected };
 
 pub fn open() OpenError!Notify {
+    raw.check("Notify.open");
     switch (os) {
         .windows => {
             const event = win32.CreateEventW(null, .TRUE, .FALSE, null) orelse return error.SystemResources;
@@ -57,6 +59,7 @@ pub fn close(n: Notify, io: Io) void {
 
 /// From any thread, or a signal handler: it stays set until `clear`.
 pub fn set(n: Notify) void {
+    raw.check("Notify.set");
     switch (os) {
         .windows => _ = win32.SetEvent(n.set_end),
         .linux => {
@@ -74,6 +77,7 @@ pub fn set(n: Notify) void {
 
 /// Clears it: a wait that follows waits again.
 pub fn clear(n: Notify) void {
+    raw.check("Notify.clear");
     switch (os) {
         .windows => _ = win32.ResetEvent(n.handle),
         .linux => {
@@ -89,6 +93,7 @@ pub fn clear(n: Notify) void {
 
 /// Whether it is set, without waiting or clearing it.
 pub fn isSet(n: Notify) bool {
+    raw.check("Notify.isSet");
     switch (os) {
         .windows => return win32.WaitForSingleObject(n.handle, 0) == win32.wait_object_0,
         else => {

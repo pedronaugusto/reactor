@@ -12,6 +12,7 @@ const Process = @This();
 
 const builtin = @import("builtin");
 const std = @import("std");
+const seam = @import("seam");
 const Io = std.Io;
 const windows = std.os.windows;
 const poll = @import("../sys/poll.zig");
@@ -25,15 +26,17 @@ watch: if (is_windows) windows.HANDLE else process.Watch,
 /// The process's id.
 id: std.process.Child.Id,
 
-pub const OpenError = error{ ProcessNotFound, SystemResources, Unexpected };
+pub const OpenError = error{ ProcessNotFound, SystemResources, Unsupported, Unexpected };
 
 /// POSIX: `id` is a child of this process, not yet reaped; with no
 /// descriptor to spare the watch asks about it, so `SystemResources` is
 /// the answer only for a process that is not a child, which a descriptor
 /// alone can watch. Windows: a process handle, duplicated here with the
-/// right to wait on it.
+/// right to wait on it. Under a hooked `Io` (`reactor.testing`), whose
+/// processes are not the system's, `Unsupported`.
 pub fn open(io: Io, id: std.process.Child.Id) OpenError!Process {
-    _ = io;
+    // A hooked `Io`'s processes are not the system's.
+    if (seam.hookOf(io) != null) return error.Unsupported;
     if (is_windows) {
         const me = windows.GetCurrentProcess();
         var copy: windows.HANDLE = undefined;

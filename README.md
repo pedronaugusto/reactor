@@ -171,10 +171,13 @@ counted by `reactor.fallbacks()`.
   an `Io` without concurrent batches. A descriptor that is not open is ready: the call that follows
   reports it. `priority` is `Unsupported` on Darwin and Windows; a process,
   a `Wake` and a Windows object are waited on everywhere, and a loop with no
-  room waits on the `wait` lane instead.
+  room waits on the `wait` lane instead. Under a hooked `Io`
+  (`reactor.testing`) a `Wake` is waited on through that `Io`'s futex and every
+  other member is `Unsupported`: none asks the system.
 - **`Wake`**: a wake-up any thread (or a signal handler) can send;
   `Wake.wait` waits for it alone, ending only at the signal, the timeout or a
-  cancel.
+  cancel. Made under a hooked `Io` it is a word of memory, with no kernel
+  object for `handle` to give.
 - **`Process`**: a child that a wait reports once `waitpid` can reap it,
   without reaping it; `ended` asks without waiting. With no descriptor to
   spare it asks `waitid` between slices. On Linux a runtime's `childWait` waits on the pidfd the same way.

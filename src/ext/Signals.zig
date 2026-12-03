@@ -14,6 +14,7 @@ const Signals = @This();
 const builtin = @import("builtin");
 const std = @import("std");
 const aegis = @import("aegis");
+const seam = @import("seam");
 const posix = std.posix;
 const Io = std.Io;
 const windows = std.os.windows;
@@ -65,7 +66,8 @@ pub const StartError = error{ TooManyListeners, Unsupported } || Notify.OpenErro
 /// A listener told of every delivery of each of `which`. Installs the
 /// process-wide handlers on first use.
 pub fn start(io: Io, which: []const Signal) StartError!Signals {
-    _ = io;
+    // A hooked `Io`'s processes are not the system's, nor are their signals.
+    if (seam.hookOf(io) != null) return error.Unsupported;
     for (which) |s| if (number(s) == null) return error.Unsupported;
     var held = registry.acquireUncancelable(system());
     defer held.deinit(system());
@@ -78,7 +80,7 @@ pub fn start(io: Io, which: []const Signal) StartError!Signals {
     var it = set.iterator();
     while (it.next()) |s| if (freeSlot(s) == null) return error.TooManyListeners;
     l.* = .{ .used = true, .notify = try .open(), .wanted = set };
-    l.wake = .{ .notify = l.notify };
+    l.wake = .{ .signaled = .{ .system = l.notify } };
     it = set.iterator();
     while (it.next()) |s| {
         const first = count(s) == 0;

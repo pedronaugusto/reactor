@@ -325,7 +325,7 @@ test "a wake's handle is readable while it is signaled, until it is cleared" {
     const io = testing.io;
     var w = try reactor.Wake.init(io);
     defer w.deinit(io);
-    var fds = [_]posix.pollfd{.{ .fd = w.handle(), .events = posix.POLL.IN, .revents = 0 }};
+    var fds = [_]posix.pollfd{.{ .fd = w.handle().?, .events = posix.POLL.IN, .revents = 0 }};
     try testing.expectEqual(@as(usize, 0), try posix.poll(&fds, 0));
     w.signal();
     try testing.expectEqual(@as(usize, 1), try posix.poll(&fds, 0));

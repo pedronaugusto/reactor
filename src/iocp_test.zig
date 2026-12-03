@@ -916,7 +916,7 @@ test "calls that signal one Wake are waited on as that Wake, and ended says whic
     var held: [3]reactor.kernel.Overlapped = undefined;
     for (&held, &receives, &pairs, &buffers) |*h, *q, p, *b| {
         q.* = .{ .handle = p[0].socket.handle, .buffer = b };
-        h.* = .signaling(changes.handle());
+        h.* = .signaling(changes.handle().?);
         try testing.expect(h.start(Receive.start, q.handle, q) == null);
     }
     try testing.expectError(error.Timeout, changes.wait(io, timeoutMs(20)));
