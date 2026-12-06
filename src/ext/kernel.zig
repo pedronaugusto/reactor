@@ -55,8 +55,12 @@ fn singleCompletion(sqe: std.os.linux.io_uring_sqe) bool {
     };
 }
 
-pub const Completion = Overlapped.Completion;
-pub const Overlapped = @import("Overlapped.zig");
+/// Windows: an NT overlapped call's completion (`Overlapped.Completion`); elsewhere an empty
+/// namespace, so a build for another system analyzes no call it has no kernel for.
+pub const Completion = if (is_windows) Overlapped.Completion else struct {};
+/// Windows: one NT overlapped call held across waits; elsewhere an empty namespace, as
+/// `Completion` is.
+pub const Overlapped = if (is_windows) @import("Overlapped.zig") else struct {};
 const aegis = @import("aegis");
 
 /// Issue an NT overlapped call on `handle`, `start(context, iosb,

@@ -782,8 +782,7 @@ const Injected = struct {
 
 /// Where a task was spawned: the address its spawn was called from.
 pub const Site = aegis.id.Id(Task, usize);
-/// Switches into and out of tasks on a processor: odd while one runs.
-const Passes = aegis.units.Count(Processor, u32);
+const Passes = Monitor.Passes;
 /// A number of tasks held at once.
 const Tasks = aegis.units.Count(Task, u32);
 /// A number of processors.

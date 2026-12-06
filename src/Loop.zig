@@ -454,9 +454,11 @@ pub fn wake(l: *Loop) void {
 /// `OVERLAPPED_ENTRY`).
 pub const PortEntry = if (builtin.target.os.tag == .windows) backends.Iocp.Entry else void;
 
-/// Windows: the completion key of reactor's entries, on any port.
-pub fn completionKey() usize {
-    if (builtin.target.os.tag != .windows) @compileError("completion keys are Windows'");
+/// Windows: the completion key of reactor's entries, on any port; elsewhere absent (`{}`), so a
+/// build for another system analyzes no port it has none of.
+pub const completionKey = if (builtin.target.os.tag == .windows) portKey else {};
+
+fn portKey() usize {
     return backends.Iocp.key();
 }
 

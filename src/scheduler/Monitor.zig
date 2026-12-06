@@ -33,13 +33,17 @@ const clocks = @import("../clock.zig");
 const Stage = @import("stage.zig").Stage;
 const Raised = @import("../sync/Raised.zig");
 
+/// Switches into and out of tasks on a processor: odd while one runs. The
+/// processors count them and the monitor samples them.
+pub const Passes = aegis.units.Count(Sample, u32);
+
 /// What the monitor remembers of one processor between samples.
 pub const Sample = struct {
     /// The owner's seat (an opaque `*Scheduler.Seat`) and its stage.
     owner: ?*const anyopaque = null,
     stage: Stage = .first,
     stage_since: clocks.Awake = .fromRaw(0),
-    passes: u32 = 0,
+    passes: Passes = .fromRaw(0),
     passes_since: clocks.Awake = .fromRaw(0),
     reported: bool = false,
 };
@@ -190,11 +194,11 @@ fn look(m: *Monitor, s: anytype, p: anytype, sample: *Sample, t: clocks.Awake) b
             }
         }
     }
-    const passes = p.passes.load(.acquire).raw();
+    const passes = p.passes.load(.acquire);
     // Odd while a task runs.
-    if (passes & 1 == 1) {
-        if (sample.passes == passes) watching = true;
-        if (sample.passes != passes) {
+    if (passes.raw() & 1 == 1) {
+        if (sample.passes.eql(passes)) watching = true;
+        if (!sample.passes.eql(passes)) {
             sample.passes = passes;
             sample.passes_since = t;
             sample.reported = false;

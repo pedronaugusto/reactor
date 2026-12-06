@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- `reactor.Loop.completionKey`, `reactor.kernel.Overlapped` and `reactor.kernel.Completion` (its fields `reactor.kernel.Completion.event` and `reactor.kernel.Completion.context`) are Windows': elsewhere each is absent, `completionKey` the empty value `{}` and `Overlapped` and `Completion` empty namespaces, so a build for another system analyzes no call it has no port or kernel for, where each was there and a call refused at compile time. On Windows each is as it was.
+
+### Changed
+
+- A processor's switch count (`Scheduler`'s, which the monitor samples) is one `aegis.units.Count` type, `Monitor.Passes`, the processors' and the monitor's alike: the monitor compares two samples with the count's own `eql`, where it compared their bare values.
+
 ## [0.10.0] - 2026-12-01
 
 ### Breaking

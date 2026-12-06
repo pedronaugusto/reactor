@@ -13,15 +13,12 @@
 //! block.
 const Overlapped = @This();
 
-const builtin = @import("builtin");
 const std = @import("std");
 const windows = std.os.windows;
 const assert = aegis.assert.invariant;
 const win32 = @import("../sys/win32.zig");
 const sys_windows = @import("../sys/windows.zig");
 const aegis = @import("aegis");
-
-const is_windows = builtin.target.os.tag == .windows;
 
 /// What an NT overlapped call is told to signal when it ends: pass
 /// `event` as its `Event`, null as its APC routine, `context` as its APC
@@ -45,7 +42,6 @@ outstanding: bool = false,
 pub const InitError = error{SystemResources};
 
 pub fn init() InitError!Overlapped {
-    if (!is_windows) @compileError("an overlapped call is Windows'");
     const event = win32.CreateEventW(null, .TRUE, .FALSE, null) orelse return error.SystemResources;
     return .{ .event = event, .owns_event = true };
 }
@@ -55,7 +51,6 @@ pub fn init() InitError!Overlapped {
 /// have ended, and clears it, after which `ended` says which. `event`
 /// outlives it.
 pub fn signaling(event: windows.HANDLE) Overlapped {
-    if (!is_windows) @compileError("an overlapped call is Windows'");
     return .{ .event = event, .owns_event = false };
 }
 
