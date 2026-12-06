@@ -144,8 +144,12 @@ test "the root stuck in a blocking file call lends the home processor to a spare
         try testing.expectEqual(home, current_thread.now());
     }
     const stats = r.stats();
-    try testing.expect(stats.handoffs >= 3);
-    try testing.expect(stats.lanes[@backingInt(Runtime.Lane.general)].threads > 0);
+    // One handoff for each of the root's three opens; none for the task's.
+    try testing.expectEqual(@as(u64, 3), stats.handoffs);
+    // The task's open and its writer's, both tasks on the home thread, wait
+    // on the general lane at once: two threads for each call it runs and
+    // three more (`Lanes`), and a lane never shrinks.
+    try testing.expectEqual(@as(u32, 7), stats.lanes[@backingInt(Runtime.Lane.general)].threads);
 }
 
 /// A task that computes without calling into the runtime until a task it

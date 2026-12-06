@@ -44,7 +44,8 @@ pub const Wake = struct {
     /// What a signal sets; not to be touched.
     signaled: Signaled,
 
-    const Signaled = union(enum) {
+    /// How a wake is signaled: a kernel object, or a word under a hooked `Io`.
+    pub const Signaled = union(enum) {
         /// The kernel object waits include.
         system: Notify,
         /// Under a hooked `Io`: the word its futex waits on, and that `Io`,
@@ -52,12 +53,14 @@ pub const Wake = struct {
         hooked: Hooked,
     };
 
-    const Hooked = struct {
+    /// A wake under a hooked `Io`: the word its futex waits on, and that `Io`.
+    pub const Hooked = struct {
         io: Io,
         word: aegis.Atomic(Word) = .init(.clear),
     };
 
-    const Word = enum(u32) { clear, set };
+    /// Whether a hooked wake is set.
+    pub const Word = enum(u32) { clear, set };
 
     pub const InitError = Notify.OpenError;
 
