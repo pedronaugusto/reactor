@@ -115,7 +115,7 @@ fn fifoRuntime(r: *Runtime, workers: u16) !void {
     try r.start();
 }
 
-test "the root stuck in a blocking file call lends the home processor to a spare, and has it back" {
+test "the root stuck in a blocking file call lends the home processor to a spare, and has it back; a task's call on the home thread goes to a lane" {
     var r: Runtime = undefined;
     try fifoRuntime(&r, 1);
     defer r.deinit();
@@ -135,13 +135,17 @@ test "the root stuck in a blocking file call lends the home processor to a spare
         try readSide(io, &rendezvous);
         try testing.expectEqual(@as(u16, 0), rendezvous.blocked_on);
         try testing.expectEqual(home, current_thread.now());
-        // A task on the home processor: it leaves the home thread, which
-        // gets the processor back for the root.
+        // A task on the home processor: its call goes to a lane, where the
+        // task waits, and the home thread goes back to the root beneath it,
+        // which only it can resume (a call that blocked the thread would
+        // hold the root until it returned).
         var task = try io.concurrent(readSide, .{ io, &rendezvous });
         try task.await(io);
         try testing.expectEqual(home, current_thread.now());
     }
-    try testing.expect(r.stats().handoffs >= 6);
+    const stats = r.stats();
+    try testing.expect(stats.handoffs >= 3);
+    try testing.expect(stats.lanes[@backingInt(Runtime.Lane.general)].threads > 0);
 }
 
 /// A task that computes without calling into the runtime until a task it

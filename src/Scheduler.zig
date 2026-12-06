@@ -1349,6 +1349,13 @@ pub fn enterBlocking() ?Blocking {
     const p = own.held orelse return null;
     if (!p.lends) return null;
     const t = p.current orelse return null;
+    // On the home thread a task other than the root runs while the root
+    // waits beneath it, and only this thread can go on with the root: a call
+    // that blocked here would hold the root until it returned, whichever
+    // thread the monitor handed the processor to (a reader waiting on stdin
+    // for a reply its root has not sent). Such a call goes to a lane, where
+    // the task waits and the thread goes back to the root.
+    if (p.on_home_thread and t.kind != .root) return null;
     lendFrom(own, .blocked);
     // The monitor sleeps long while nothing is lent for long: a blocking
     // call is worth watching from its start.
