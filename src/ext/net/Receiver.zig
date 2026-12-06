@@ -24,7 +24,7 @@ pool: *Pool,
 socket: Io.net.Socket.Handle,
 /// The buffer the last `next` lent; not to be touched.
 lent: ?u32 = null,
-native_state: if (builtin.os.tag == .linux) ?Native else void = if (builtin.os.tag == .linux) null else {},
+native_state: if (builtin.target.os.tag == .linux) ?Native else void = if (builtin.target.os.tag == .linux) null else {},
 
 /// Buffers of one length, all allocated at `init`, taken and given back
 /// from any thread without a lock.
@@ -41,8 +41,8 @@ pub const Pool = struct {
     /// The free buffers, linked through `links`.
     free: FreeList = .{},
     lengths: []u32,
-    groups: if (builtin.os.tag == .linux) ?Groups else void = if (builtin.os.tag == .linux) null else {},
-    fixed: if (builtin.os.tag == .linux) ?Registrations else void = if (builtin.os.tag == .linux) null else {},
+    groups: if (builtin.target.os.tag == .linux) ?Groups else void = if (builtin.target.os.tag == .linux) null else {},
+    fixed: if (builtin.target.os.tag == .linux) ?Registrations else void = if (builtin.target.os.tag == .linux) null else {},
     receivers: aegis.Atomic(Receivers) = .init(.fromRaw(0)),
 
     pub const Options = struct {
@@ -68,11 +68,11 @@ pub const Pool = struct {
         errdefer gpa.free(lengths);
         var p: Pool = .{ .memory = memory, .buffer_len = options.buffer_len.raw(), .links = links, .lengths = lengths };
         if (options.registered) {
-            if (builtin.os.tag != .linux) return error.Unsupported;
+            if (builtin.target.os.tag != .linux) return error.Unsupported;
             p.fixed = try Registrations.init(gpa, io, memory);
         }
-        errdefer if (builtin.os.tag == .linux) if (p.fixed) |*fixed| fixed.deinit(gpa, io);
-        if (builtin.os.tag == .linux) p.groups = try Groups.init(gpa, io, memory, options.buffer_len, options.buffers);
+        errdefer if (builtin.target.os.tag == .linux) if (p.fixed) |*fixed| fixed.deinit(gpa, io);
+        if (builtin.target.os.tag == .linux) p.groups = try Groups.init(gpa, io, memory, options.buffer_len, options.buffers);
         var i = options.buffers;
         while (i > 0) {
             i -= 1;
@@ -84,7 +84,7 @@ pub const Pool = struct {
     /// Every buffer given back; before the owning runtime stops.
     pub fn deinit(p: *Pool, gpa: Allocator, io: Io) void {
         aegis.assert.invariant(p.receivers.load(.acquire).eql(.fromRaw(0)), "p.receivers.load(.acquire).eql(.fromRaw(0))");
-        if (builtin.os.tag == .linux) {
+        if (builtin.target.os.tag == .linux) {
             if (p.groups) |*groups| groups.deinit(gpa, io);
             if (p.fixed) |*fixed| fixed.deinit(gpa, io);
         }
@@ -100,7 +100,7 @@ pub const Pool = struct {
     }
 
     fn take(p: *Pool) ?u32 {
-        if (builtin.os.tag == .linux) if (p.groups != null) return null;
+        if (builtin.target.os.tag == .linux) if (p.groups != null) return null;
         return p.free.pop(p.links);
     }
 
@@ -118,7 +118,7 @@ pub fn init(io: Io, pool: *Pool, socket: Io.net.Socket.Handle) Receiver {
 /// Gives back a buffer still lent.
 pub fn deinit(r: *Receiver, io: Io) void {
     r.giveBack();
-    if (builtin.os.tag == .linux) if (r.native_state) |*state| state.close(io);
+    if (builtin.target.os.tag == .linux) if (r.native_state) |*state| state.close(io);
     _ = r.pool.receivers.fetchSubWrapping(.fromRaw(1), .release);
     r.* = undefined;
 }
@@ -133,7 +133,7 @@ pub fn next(r: *Receiver, io: Io, timeout: Io.Timeout) NextError![]const u8 {
     // do (Threaded's `Syscall.start`): a loop on a socket that keeps sending is still canceled.
     try io.checkCancel();
     r.giveBack();
-    if (builtin.os.tag == .linux) if (r.pool.groups) |*groups| {
+    if (builtin.target.os.tag == .linux) if (r.pool.groups) |*groups| {
         const core = native.runtimeOf(io) orelse return error.Unexpected;
         if (!native.taskRuntime(core)) return error.Unexpected;
         if (r.native_state == null) {
@@ -200,7 +200,7 @@ pub fn release(r: *Receiver, bytes: []const u8) void {
 fn giveBack(r: *Receiver) void {
     const index = r.lent orelse return;
     r.lent = null;
-    if (builtin.os.tag == .linux) if (r.native_state) |*state| {
+    if (builtin.target.os.tag == .linux) if (r.native_state) |*state| {
         state.group.give(r.pool.memory, r.pool.buffer_len, index - state.group.first);
         return;
     };
@@ -209,7 +209,7 @@ fn giveBack(r: *Receiver) void {
 
 /// What the socket has now; null when nothing.
 fn read(sys: door.System, io: Io, socket: Io.net.Socket.Handle, buffer: []u8, deadline: Io.Timeout) NextError!?usize {
-    if (builtin.os.tag != .windows) return sys.call(.receive_now, .{ socket, buffer });
+    if (builtin.target.os.tag != .windows) return sys.call(.receive_now, .{ socket, buffer });
     return try readThrough(io, socket, buffer, deadline);
 }
 

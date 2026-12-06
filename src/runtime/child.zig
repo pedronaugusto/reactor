@@ -18,14 +18,14 @@ const process = @import("../sys/process.zig");
 pub fn childWait(userdata: ?*anyopaque, child: *Child) Child.WaitError!Child.Term {
     const r = Core.running(userdata);
     if (r.backendKind() == null or Scheduler.processor() == null) return onLane(r, child);
-    if (builtin.os.tag == .windows) {
+    if (builtin.target.os.tag == .windows) {
         _ = readiness.first(&r.scheduler, &.{.{ .object = child.id.? }}, null) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             else => return onLane(r, child),
         };
         return reap(r, child);
     }
-    if (builtin.os.tag == .linux and Scheduler.processor().?.loop.backend == .io_uring and Scheduler.processor().?.loop.backend.io_uring.features.waitid) {
+    if (builtin.target.os.tag == .linux and Scheduler.processor().?.loop.backend == .io_uring and Scheduler.processor().?.loop.backend.io_uring.features.waitid) {
         const linux = std.os.linux;
         const Request = struct {
             const Self = @This();

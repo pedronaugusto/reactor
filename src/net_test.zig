@@ -145,7 +145,7 @@ test "a name with more addresses than a lookup queue holds resolves without wait
     // Without a task, libc's lookup on this one, or none at all: std's run
     // inline would fill its queue and wait forever.
     var serial: SerialMany = .init(testing.io, 0);
-    if (builtin.link_libc and builtin.os.tag != .windows) {
+    if (builtin.link_libc and builtin.target.os.tag != .windows) {
         const local = try net.resolve(serial.io(), "localhost", 80, .{}, &storage);
         try testing.expectEqual(@as(u16, 80), local[0].getPort());
     } else {
@@ -498,7 +498,7 @@ test "connect binds its requested local endpoint" {
 /// Windows' daemons listen (std 0.17's Windows listen drives AFD itself,
 /// which the system refuses in a process that has not used AF_UNIX through
 /// Winsock).
-const UnixListener = if (builtin.os.tag == .windows) struct {
+const UnixListener = if (builtin.target.os.tag == .windows) struct {
     handle: Socket,
 
     const Socket = std.os.windows.HANDLE;
@@ -570,7 +570,7 @@ test "connectUnix reaches a listener, and names a refused connect and a missing 
     // On POSIX from the working directory, where tmpDir made it, so the path
     // fits a socket address wherever the tree is. AFD takes an absolute
     // path, written with /, as git writes a socket path; Windows takes either.
-    const root = if (builtin.os.tag == .windows) root: {
+    const root = if (builtin.target.os.tag == .windows) root: {
         const real = try tmp.dir.realPathFileAlloc(io, ".", gpa);
         std.mem.replaceScalar(u8, real, '\\', '/');
         break :root real;
@@ -586,7 +586,7 @@ test "connectUnix reaches a listener, and names a refused connect and a missing 
         return error.TestUnexpectedResult;
     } else |err| switch (err) {
         error.FileNotFound => {},
-        error.ConnectionRefused => if (builtin.os.tag != .windows) return err,
+        error.ConnectionRefused => if (builtin.target.os.tag != .windows) return err,
         else => return err,
     }
     // A directory not there on the way.
@@ -616,7 +616,7 @@ test "a Unix socket connect on the runtime reaches its listener and carries byte
     const gpa = testing.allocator;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    const root = if (builtin.os.tag == .windows) root: {
+    const root = if (builtin.target.os.tag == .windows) root: {
         const real = try tmp.dir.realPathFileAlloc(testing.io, ".", gpa);
         std.mem.replaceScalar(u8, real, '\\', '/');
         break :root real;
@@ -649,7 +649,7 @@ test "a Unix socket connect on the runtime reaches its listener and carries byte
 }
 
 test "connectUnix names a path past the system's socket address NameTooLong before std copies it, on Threaded too" {
-    if (!Io.net.has_unix_sockets or builtin.os.tag == .windows) return error.SkipZigTest;
+    if (!Io.net.has_unix_sockets or builtin.target.os.tag == .windows) return error.SkipZigTest;
     const io = testing.io;
     const room = @typeInfo(@FieldType(std.posix.sockaddr.un, "path")).array.len;
     // std's limit is Linux's 108 everywhere; macOS and the BSDs hold 104.

@@ -138,7 +138,7 @@ pub const UnixError = net.UnixAddress.ConnectError || error{NameTooLong};
 /// any socket is made: std 0.17's `Io.Threaded` copies one past the room.
 pub fn connectUnix(io: Io, address: *const net.UnixAddress) UnixError!owned.Stream {
     if (!system.unixPathFits(address.path)) return error.NameTooLong;
-    if (builtin.os.tag != .windows or native.runtimeOf(io) != null) return .init(try address.connect(io));
+    if (builtin.target.os.tag != .windows or native.runtimeOf(io) != null) return .init(try address.connect(io));
     const sys = system.of(io) orelse return .init(try address.connect(io));
     try io.checkCancel();
     const handle = try sys.call(.unix_windows_connect, .{address});
@@ -205,7 +205,7 @@ fn made(io: Io, address: *const net.IpAddress, options: Options) Error!Connected
         if (start == .nonblocking and system.send_honors_dontwait) try sys.call(.socket_set_blocking, .{socket.handle});
         return .{ .stream = .init(.{ .socket = .{ .handle = socket.handle, .address = try sys.call(.dial_local, .{ io, socket.handle }) } }) };
     }
-    if (builtin.os.tag == .windows) {
+    if (builtin.target.os.tag == .windows) {
         const Race = union(enum) { connected: Error!void, expired: Io.Cancelable!void };
         var buffer: [2]Race = undefined;
         var race: Io.Select(Race) = .init(io, &buffer);
@@ -256,7 +256,7 @@ fn made(io: Io, address: *const net.IpAddress, options: Options) Error!Connected
 /// before it connects, as std binds it.
 fn open(sys: system.System, peer: *const net.IpAddress, options: Options, start: system.SocketStart) Error!net.Socket.Handle {
     const family = Io.Threaded.posixAddressFamily(peer);
-    if (builtin.os.tag == .windows) if (options.local_address) |*local| {
+    if (builtin.target.os.tag == .windows) if (options.local_address) |*local| {
         const handle = try sys.call(.afd_open, .{ family, options.mode, options.protocol });
         errdefer sys.call(.socket_close, .{handle});
         try prepare(sys, handle, peer.*, options);
@@ -269,7 +269,7 @@ fn open(sys: system.System, peer: *const net.IpAddress, options: Options, start:
     const handle = try sys.call(.socket_open, .{ family, options.mode, options.protocol, start });
     errdefer sys.call(.socket_close, .{handle});
     try prepare(sys, handle, peer.*, options);
-    if (builtin.os.tag != .windows) if (options.local_address) |*local| try sys.call(.dial_bind, .{ handle, local });
+    if (builtin.target.os.tag != .windows) if (options.local_address) |*local| try sys.call(.dial_bind, .{ handle, local });
     return handle;
 }
 
@@ -285,7 +285,7 @@ fn windowsConnect(sys: system.System, io: Io, handle: net.Socket.Handle, address
 }
 
 test "a socket made for its options alone is not bound before its connect" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest; // AFD binds every socket before it connects
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest; // AFD binds every socket before it connects
     const sys = system.of(std.testing.io).?;
     const peer: net.IpAddress = .{ .ip4 = .loopback(9) };
     const handle = try open(sys, &peer, .{ .socket = .{ .nodelay = true } }, .blocking);

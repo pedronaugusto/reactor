@@ -31,7 +31,7 @@ const Overlapped = @import("Overlapped.zig");
 const seam = @import("seam");
 const raw = @import("../sys/raw.zig");
 
-const is_windows = builtin.os.tag == .windows;
+const is_windows = builtin.target.os.tag == .windows;
 
 /// A wake-up any thread can send to a task waiting on it: a member of a
 /// `waitAny` set beside descriptors, a process, a job. It stays set until
@@ -146,7 +146,7 @@ const waitOne = wait;
 pub const max = 64;
 
 /// Whether this system can report a priority event: `poll` says `POLLPRI`.
-pub const has_priority = switch (builtin.os.tag) {
+pub const has_priority = switch (builtin.target.os.tag) {
     .windows, .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos => false,
     else => true,
 };

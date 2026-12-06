@@ -145,7 +145,7 @@ pub fn run(s: *Scheduler, o: *Loop.Op, options: Options) Error!void {
     if (options.cancelable) try t.enterWait(&w.hook);
     const fd = descriptorOf(o.backend.kind);
     if (fd) |d| p.hold(d);
-    if (builtin.os.tag == .linux) o.backend.linked = .of(options.deadline);
+    if (builtin.target.os.tag == .linux) o.backend.linked = .of(options.deadline);
     const done = p.loop.start(o) catch {
         if (fd) |d| p.release(d);
         Scheduler.leaveWait(t);
@@ -265,11 +265,11 @@ pub fn descriptorOf(kind: Loop.Op.Kind) ?Io.File.Handle {
         .sync => |fd| fd,
         .wait => |w| switch (w) {
             .readable, .writable, .priority => |fd| fd,
-            .object => |h| if (builtin.os.tag == .windows) h else unreachable, // unreachable: only Windows has objects
+            .object => |h| if (builtin.target.os.tag == .windows) h else unreachable, // unreachable: only Windows has objects
         },
         .raw => |raw| switch (raw) {
             .uring => null,
-            .windows => |request| if (builtin.os.tag == .windows) request.handle else unreachable, // unreachable: only Windows issues overlapped requests
+            .windows => |request| if (builtin.target.os.tag == .windows) request.handle else unreachable, // unreachable: only Windows issues overlapped requests
         },
         .close, .abort, .timer => null,
     };

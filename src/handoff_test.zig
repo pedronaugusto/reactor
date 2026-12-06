@@ -14,7 +14,7 @@ const Loop = @import("Loop.zig");
 const Scheduler = @import("Scheduler.zig");
 const supported = @import("Scheduler.zig").supported;
 
-const readiness: ?Loop.Backend = switch (builtin.os.tag) {
+const readiness: ?Loop.Backend = switch (builtin.target.os.tag) {
     .linux => .epoll,
     .macos, .ios, .tvos, .watchos, .visionos, .freebsd, .netbsd, .openbsd, .dragonfly => .kqueue,
     else => null,
@@ -27,7 +27,7 @@ const libc = struct {
 /// A named pipe at `path`: opening it for reading waits, in the kernel,
 /// until someone opens it for writing.
 fn makeFifo(path: [:0]const u8) !void {
-    const rc = switch (builtin.os.tag) {
+    const rc = switch (builtin.target.os.tag) {
         .linux => std.os.linux.mknodat(std.os.linux.AT.FDCWD, path, std.os.linux.S.IFIFO | 0o600, 0),
         .windows => return error.SkipZigTest,
         else => libc.mkfifo(path, 0o600),
@@ -306,7 +306,7 @@ const Pipe = struct {
 };
 
 test "a synchronous Windows pipe read hands its IOCP processor to a spare" {
-    if (builtin.os.tag != .windows or !supported) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows or !supported) return error.SkipZigTest;
     var r: Runtime = undefined;
     try r.init(testing.allocator, .{ .workers = 1, .max_tasks = 64, .stack_size = .fromRaw(256 << 10) });
     defer r.deinit();

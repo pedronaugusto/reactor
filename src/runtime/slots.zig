@@ -22,7 +22,7 @@ const io_ops = @import("io_ops.zig");
 const send_file = @import("send_file.zig");
 
 const general = .general;
-const is_windows = builtin.os.tag == .windows;
+const is_windows = builtin.target.os.tag == .windows;
 
 /// The slots as they work, before the brackets `vtable` puts around them.
 pub const raw: Io.VTable = .{

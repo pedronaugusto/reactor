@@ -13,14 +13,14 @@ const win32 = @import("../sys/win32.zig");
 const assert = aegis.assert.invariant;
 const windows = std.os.windows;
 
-const is_windows = builtin.os.tag == .windows;
+const is_windows = builtin.target.os.tag == .windows;
 
 pub const Error = error{ Unsupported, Timeout, SystemResources } || Io.Cancelable;
 
 /// Prepare one SQE; the loop replaces its user_data with its own token.
 /// Multishot and notification requests use a dedicated owner API instead.
 pub fn submit(io: Io, comptime prepare: anytype, context: anytype, timeout: Io.Timeout) Error!i32 {
-    if (builtin.os.tag != .linux) return error.Unsupported;
+    if (builtin.target.os.tag != .linux) return error.Unsupported;
     const core = native.runtimeOf(io) orelse return error.Unsupported;
     const entered = native.enter();
     defer native.leave(entered);

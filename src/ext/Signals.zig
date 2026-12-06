@@ -24,7 +24,7 @@ const win32 = @import("../sys/win32.zig");
 const wait = @import("wait.zig");
 const Wake = wait.Wake;
 
-const is_windows = builtin.os.tag == .windows;
+const is_windows = builtin.target.os.tag == .windows;
 
 pub const Signal = enum(u4) {
     /// SIGINT; Ctrl+C on Windows.

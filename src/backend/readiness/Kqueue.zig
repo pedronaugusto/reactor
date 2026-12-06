@@ -42,7 +42,7 @@ pub const rearms = true;
 /// to come back in.
 const max_changes = max_events - 1;
 
-const darwin = builtin.os.tag.isDarwin();
+const darwin = builtin.target.os.tag.isDarwin();
 const Event = if (darwin) c.kevent64_s else c.Kevent;
 const has_user = @hasDecl(c.EVFILT, "USER");
 /// Events of these keys are reactor's own, never a record's.

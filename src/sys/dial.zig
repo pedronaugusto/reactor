@@ -11,12 +11,12 @@ pub const Error = net.IpAddress.ConnectError;
 
 pub fn interface(io: Io, socket: net.Socket.Handle, family: net.IpAddress.Family, selected: net.Interface) Error!void {
     if (selected.isNone()) return;
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         const index: u32 = selected.index;
         return option(io, socket, posix.SOL.SOCKET, posix.SO.BINDTOIFINDEX, std.mem.asBytes(&index));
     }
-    const index: u32 = if (builtin.os.tag == .windows and family == .ip4) std.mem.nativeToBig(u32, selected.index) else selected.index;
-    const code: u32 = switch (builtin.os.tag) {
+    const index: u32 = if (builtin.target.os.tag == .windows and family == .ip4) std.mem.nativeToBig(u32, selected.index) else selected.index;
+    const code: u32 = switch (builtin.target.os.tag) {
         .macos, .ios, .tvos, .watchos, .visionos => if (family == .ip4) 25 else 125,
         .windows => 31, // IP_UNICAST_IF / IPV6_UNICAST_IF
         else => return error.OptionUnsupported,
@@ -25,7 +25,7 @@ pub fn interface(io: Io, socket: net.Socket.Handle, family: net.IpAddress.Family
 }
 
 fn option(io: Io, socket: net.Socket.Handle, level: i32, code: u32, bytes: []const u8) Error!void {
-    if (builtin.os.tag == .windows) {
+    if (builtin.target.os.tag == .windows) {
         const windows = std.os.windows;
         const info: windows.AFD.SOCKOPT_INFO = .{ .mode = .set, .level = level, .optname = code, .optval = bytes.ptr, .optlen = bytes.len };
         const result = try io.operate(.{ .device_io_control = .{ .file = .{ .handle = socket, .flags = .{ .nonblocking = true } }, .code = windows.IOCTL.AFD.SOCKOPT, .in = std.mem.asBytes(&info), .out = &.{} } });
@@ -115,7 +115,7 @@ pub fn windowsConnect(io: Io, socket: net.Socket.Handle, address: *const net.IpA
 
 pub fn local(io: Io, socket: net.Socket.Handle) Error!net.IpAddress {
     var address: Io.Threaded.PosixAddress = undefined;
-    if (builtin.os.tag == .windows) {
+    if (builtin.target.os.tag == .windows) {
         const windows = std.os.windows;
         const result = try io.operate(.{ .device_io_control = .{ .file = .{ .handle = socket, .flags = .{ .nonblocking = true } }, .code = windows.IOCTL.AFD.GET_ADDRESS, .in = &.{}, .out = std.mem.asBytes(&address) } });
         if (result.device_io_control.u.Status != .SUCCESS) return error.Unexpected;

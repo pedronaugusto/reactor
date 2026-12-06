@@ -17,7 +17,7 @@ const afd = @import("sys/afd.zig");
 const sys_socket = @import("sys/socket.zig");
 
 fn skipOffWindows() !void {
-    if (builtin.os.tag != .windows or !supported) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows or !supported) return error.SkipZigTest;
 }
 
 fn runtime(r: *Runtime, workers: u16) !void {
@@ -219,7 +219,7 @@ test "a cancelled accept loses no connection: the next accept takes it" {
 
 test "a listen or a bind the system refuses is named: a port held exclusively, an address not this machine's" {
     // AFD's calls exist only there.
-    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 1);
     defer r.deinit();
@@ -248,7 +248,7 @@ test "a listen or a bind the system refuses is named: a port held exclusively, a
 
 test "a listener shares its port only when it asked to, as Winsock's binds do" {
     // AFD's calls exist only there.
-    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 1);
     defer r.deinit();
@@ -429,7 +429,7 @@ fn joinedOnWorker(io: Io, job: *reactor.Job, done: *Done, out: *anyerror!void) v
 }
 
 test "a job's messages reach a worker's task while the root is away from the runtime" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 1);
     defer r.deinit();
@@ -505,7 +505,7 @@ test "a 1 ms sleep on the precise timer" {
 }
 
 test "the loop alone on IOCP: a timer, a real-clock timer, a wake" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     var l: Loop = undefined;
     try l.init(testing.allocator, .{});
     defer l.deinit();
@@ -531,7 +531,7 @@ test "the loop alone on IOCP: a timer, a real-clock timer, a wake" {
 }
 
 test "a host's own port: the loop's entries handed back through complete" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     const port = try sys.createPort();
     defer sys.close(port);
     var l: Loop = undefined;
@@ -641,7 +641,7 @@ test "several datagrams in one send, one request each" {
 }
 
 test "device control through the port: a socket's own address, asked of AFD" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 1);
     defer r.deinit();
@@ -659,7 +659,7 @@ test "device control through the port: a socket's own address, asked of AFD" {
 }
 
 test "the loop alone: a socket's readiness through AFD's poll" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     var l: Loop = undefined;
     try l.init(testing.allocator, .{});
     defer l.deinit();
@@ -753,7 +753,7 @@ fn timeoutMs(n: i64) Io.Timeout {
 }
 
 test "native Job messages arrive through IOCP and a detached record can be reused" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 0);
     defer r.deinit();
@@ -787,7 +787,7 @@ fn rawRead(io: Io, socket: net.Socket.Handle, buffer: []u8) reactor.kernel.Error
 }
 
 test "a timed out native overlapped request drains before its frame is overwritten" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 0);
     defer r.deinit();
@@ -806,7 +806,7 @@ test "a timed out native overlapped request drains before its frame is overwritt
 }
 
 test "waitAny consumes one auto-reset object on a native runtime" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 0);
     defer r.deinit();
@@ -837,7 +837,7 @@ const Receive = struct {
 };
 
 test "off a runtime an overlapped call completes, times out, and hands back what came as it was canceled" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     const io = testing.io;
     const pair = try tcpPair(io);
     defer pair[0].close(io);
@@ -863,7 +863,7 @@ test "off a runtime an overlapped call completes, times out, and hands back what
 }
 
 test "held overlapped calls and a Wake wait together, on a runtime and off one" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 0);
     defer r.deinit();
@@ -901,7 +901,7 @@ test "held overlapped calls and a Wake wait together, on a runtime and off one" 
 }
 
 test "calls that signal one Wake are waited on as that Wake, and ended says which" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     const io = testing.io;
     var changes = try reactor.Wake.init(io);
     defer changes.deinit(io);

@@ -7,7 +7,7 @@ const Raised = @This();
 const std = @import("std");
 const aegis = @import("aegis");
 
-const Order = std.builtin.AtomicOrder;
+const Order = std.lang.AtomicOrder;
 
 const State = enum(u8) { clear, raised };
 

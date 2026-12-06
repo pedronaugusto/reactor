@@ -17,7 +17,7 @@ const Threads = @import("testing/Threads.zig");
 const Fake = @import("testing/Fake.zig");
 const op = @import("backend/op.zig");
 
-const is_windows = builtin.os.tag == .windows;
+const is_windows = builtin.target.os.tag == .windows;
 
 fn skipWithoutFibers() !void {
     if (!supported) return error.SkipZigTest;
@@ -200,7 +200,7 @@ test "a process still running times out; one that ended before it was opened is 
 
 const process_sys = @import("sys/process.zig");
 
-const is_bsd = switch (builtin.os.tag) {
+const is_bsd = switch (builtin.target.os.tag) {
     .driverkit, .ios, .maccatalyst, .macos, .tvos, .visionos, .watchos, .dragonfly, .freebsd, .netbsd, .openbsd => true,
     else => false,
 };
@@ -740,7 +740,7 @@ fn reapableAfterWait(io: Io) !void {
 
 /// `waitpid` with `WNOHANG`: whether it took `pid`.
 fn reapNow(pid: posix.pid_t) bool {
-    if (builtin.os.tag == .linux) {
+    if (builtin.target.os.tag == .linux) {
         const linux = std.os.linux;
         var status: i32 = 0;
         const rc = linux.waitpid(pid, &status, linux.W.NOHANG);

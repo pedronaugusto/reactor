@@ -14,7 +14,7 @@ const afd = @import("afd.zig");
 const aegis = @import("aegis");
 const sys_windows = @import("windows.zig");
 
-const is_windows = builtin.os.tag == .windows;
+const is_windows = builtin.target.os.tag == .windows;
 
 pub const Handle = net.Socket.Handle;
 
@@ -44,7 +44,7 @@ const nonblock_flag: usize = 1 << @bitOffsetOf(posix.O, "NONBLOCK");
 /// which on a loop whose reader is another task of that thread is forever.
 /// Where this is false a readiness loop writes only to sockets in
 /// non-blocking mode, and a socket it connects stays in it.
-pub const send_honors_dontwait = !builtin.os.tag.isDarwin();
+pub const send_honors_dontwait = !builtin.target.os.tag.isDarwin();
 
 /// A socket of `family`, close-on-exec; on Darwin, where a send has no
 /// `MSG_NOSIGNAL` on every path, one that never raises `SIGPIPE`.

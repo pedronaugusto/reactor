@@ -9,7 +9,7 @@ const windows = std.os.windows;
 const ws2_32 = windows.ws2_32;
 const afd = @import("afd.zig");
 
-const os = builtin.os.tag;
+const os = builtin.target.os.tag;
 const is_windows = os == .windows;
 
 pub const Handle = net.Socket.Handle;
@@ -32,7 +32,7 @@ pub const nodelay: ?Option = if (is_windows) .{ .level = ws2_32.IPPROTO.TCP, .na
 pub const keepalive: ?Option = if (is_windows) .{ .level = ws2_32.SOL.SOCKET, .name = ws2_32.SO.KEEPALIVE } else if (posixHas("SO", "KEEPALIVE")) .{ .level = posix.SOL.SOCKET, .name = posix.SO.KEEPALIVE } else null;
 /// The idle time before the first probe, in seconds. Linux and the BSDs
 /// name it `TCP_KEEPIDLE`; Apple's systems and Windows, `TCP_KEEPALIVE`.
-pub const keep_idle: ?Option = if (is_windows) .{ .level = ws2_32.IPPROTO.TCP, .name = ws2_32.TCP.KEEPALIVE } else if (posixHas("TCP", "KEEPIDLE")) .{ .level = posix.IPPROTO.TCP, .name = posix.TCP.KEEPIDLE } else if (builtin.os.tag.isDarwin()) .{ .level = posix.IPPROTO.TCP, .name = posix.TCP.KEEPALIVE } else null;
+pub const keep_idle: ?Option = if (is_windows) .{ .level = ws2_32.IPPROTO.TCP, .name = ws2_32.TCP.KEEPALIVE } else if (posixHas("TCP", "KEEPIDLE")) .{ .level = posix.IPPROTO.TCP, .name = posix.TCP.KEEPIDLE } else if (builtin.target.os.tag.isDarwin()) .{ .level = posix.IPPROTO.TCP, .name = posix.TCP.KEEPALIVE } else null;
 pub const keep_interval: ?Option = if (is_windows) .{ .level = ws2_32.IPPROTO.TCP, .name = ws2_32.TCP.KEEPINTVL } else if (posixHas("TCP", "KEEPINTVL")) .{ .level = posix.IPPROTO.TCP, .name = posix.TCP.KEEPINTVL } else null;
 pub const keep_count: ?Option = if (is_windows) .{ .level = ws2_32.IPPROTO.TCP, .name = ws2_32.TCP.KEEPCNT } else if (posixHas("TCP", "KEEPCNT")) .{ .level = posix.IPPROTO.TCP, .name = posix.TCP.KEEPCNT } else null;
 /// Windows keeps the send buffer in AFD, not the transport: Winsock's

@@ -96,7 +96,7 @@ fn place(k: *const Kept, fd: std.posix.fd_t) ?struct { word: usize, bit: Word } 
 }
 
 test "a number is kept between its record and its forgetting, and none past the limit" {
-    if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag != .linux) return error.SkipZigTest;
     var k = try Kept.init(std.testing.allocator);
     defer k.deinit(std.testing.allocator);
     try std.testing.expect(!k.contains(5));

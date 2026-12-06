@@ -31,7 +31,7 @@ const Io = std.Io;
 
 const system = @import("system.zig");
 
-const is_windows = builtin.os.tag == .windows;
+const is_windows = builtin.target.os.tag == .windows;
 
 pub const Received = system.Received;
 

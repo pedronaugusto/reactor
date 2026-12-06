@@ -23,7 +23,7 @@ const borrowed = [_][]const u8{
     "fileMemoryMapDestroy",        "processCurrentPath",      "progressParentFile",    "inheritParentDir",
     "inheritParentFile",           "randomSecure",            "netListenUnix",         "netSocketCreatePair",
     "netShutdown",                 "netInterfaceNameResolve", "netInterfaceName",
-} ++ (if (builtin.os.tag == .windows) [_][]const u8{} else [_][]const u8{ "netListenIp", "netBindIp" });
+} ++ (if (builtin.target.os.tag == .windows) [_][]const u8{} else [_][]const u8{ "netListenIp", "netBindIp" });
 
 /// The file slots that run std's code on a worker inside a blocking
 /// bracket under `files = .auto` on epoll and kqueue (route.files), and the

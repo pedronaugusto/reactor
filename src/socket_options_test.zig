@@ -14,7 +14,7 @@ const sys = @import("sys/options.zig");
 
 const small: reactor.Runtime.Options = .{ .max_tasks = 64, .stack_size = .fromRaw(256 << 10), .offload = .none };
 
-const backends: []const reactor.Runtime.Backend = switch (builtin.os.tag) {
+const backends: []const reactor.Runtime.Backend = switch (builtin.target.os.tag) {
     .linux => &.{ .io_uring, .epoll },
     .windows => &.{.iocp},
     else => &.{.kqueue},
@@ -30,7 +30,7 @@ const asked: net.SocketOptions = .{
     .send_buffer = .fromRaw(96 << 10),
     .receive_buffer = .fromRaw(96 << 10),
     // Windows has no traffic class to set (see `SocketOptions`).
-    .traffic_class = if (builtin.os.tag == .windows) null else 0x20,
+    .traffic_class = if (builtin.target.os.tag == .windows) null else 0x20,
 };
 
 /// What `asked` reads back as on `handle`, all but the send buffer on a
@@ -44,7 +44,7 @@ fn expectAsked(handle: Io.net.Socket.Handle, role: enum { listener, connection }
     try testing.expectEqual(@as(c_int, 4), try sys.get(handle, sys.keep_count));
     if (role == .connection or !net.send_buffer_when_connected) try testing.expect(try sys.get(handle, sys.send_buffer) >= 96 << 10);
     try testing.expect(try sys.get(handle, sys.receive_buffer) >= 96 << 10);
-    if (builtin.os.tag != .windows) try testing.expectEqual(@as(c_int, 0x20), try sys.get(handle, sys.tos));
+    if (builtin.target.os.tag != .windows) try testing.expectEqual(@as(c_int, 0x20), try sys.get(handle, sys.tos));
 }
 
 /// A connect and a listen with every option, each read back; an accepted
@@ -92,7 +92,7 @@ test "a connect and a listen set every option before they connect and listen, on
 }
 
 test "IPv6 takes its traffic class as IPV6_TCLASS" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const io = testing.io;
     var server = (IpAddress{ .ip6 = .loopback(0) }).listen(io, .{}) catch |err| switch (err) {
         error.AddressUnavailable, error.AddressFamilyUnsupported => return error.SkipZigTest,
@@ -111,14 +111,14 @@ test "an option the system has none of is OptionUnsupported, and fails the conne
     const stream = try server.socket.address.connect(io, .{ .mode = .stream });
     defer stream.close(io);
     try testing.expectError(error.OptionUnsupported, sys.set(stream.socket.handle, .{ .level = sys.keepalive.?.level, .name = 0x7ff0 }, 1));
-    if (builtin.os.tag == .windows) {
+    if (builtin.target.os.tag == .windows) {
         try testing.expectError(error.OptionUnsupported, net.setOptions(io, stream.socket, .{ .traffic_class = 0x20 }));
         try testing.expectError(error.OptionUnsupported, net.connect(io, &server.socket.address, .{ .socket = .{ .traffic_class = 0x20 } }));
     }
 }
 
 test "a fixed local port binds twice with reuse_address, and is AddressUnavailable without it" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest; // Windows shares a port only with SO_REUSEADDR set by each, and refuses a second active bind to one port and peer
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest; // Windows shares a port only with SO_REUSEADDR set by each, and refuses a second active bind to one port and peer
     const io = testing.io;
     var first_server = try (IpAddress{ .ip4 = .loopback(0) }).listen(io, .{});
     defer first_server.deinit(io);

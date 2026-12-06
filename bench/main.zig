@@ -165,7 +165,7 @@ pub fn main(init: std.process.Init) !void {
     defer runtime.deinit();
     try runtime.start();
     if (c.only != null and std.mem.eql(u8, c.only.?, "info")) {
-        if (comptime builtin.os.tag == .linux) {
+        if (comptime builtin.target.os.tag == .linux) {
             const backend = &runtime.core.processors[0].loop.backend;
             if (backend.* != .io_uring) return error.BackendUnavailable;
             const ring = backend.io_uring;
@@ -265,25 +265,25 @@ fn idleAccept(io: Io, server: *Io.net.Server, count: usize, readers: *Io.Group) 
 
 /// Peak resident bytes of this process so far.
 fn peakResident() usize {
-    if (comptime builtin.os.tag == .windows) return 0;
+    if (comptime builtin.target.os.tag == .windows) return 0;
     const usage = std.posix.getrusage(std.posix.rusage.SELF);
     const raw: usize = @intCast(usage.maxrss);
     // Darwin reports bytes, the others KiB.
-    return if (comptime builtin.os.tag.isDarwin()) raw else raw * 1024;
+    return if (comptime builtin.target.os.tag.isDarwin()) raw else raw * 1024;
 }
 
 /// As many descriptors as the hard limit allows: two per connection.
 fn raiseDescriptorLimit() void {
-    if (comptime builtin.os.tag == .windows) return;
+    if (comptime builtin.target.os.tag == .windows) return;
     var limit = std.posix.getrlimit(.NOFILE) catch return;
-    const cap: std.posix.rlim_t = if (comptime builtin.os.tag.isDarwin()) @min(limit.max, 245_760) else limit.max;
+    const cap: std.posix.rlim_t = if (comptime builtin.target.os.tag.isDarwin()) @min(limit.max, 245_760) else limit.max;
     if (limit.cur >= cap) return;
     limit.cur = cap;
     std.posix.setrlimit(.NOFILE, limit) catch {};
 }
 
 fn idle(r: Report, gpa: std.mem.Allocator, io: Io, c: Config) !void {
-    if (comptime builtin.os.tag == .windows) return;
+    if (comptime builtin.target.os.tag == .windows) return;
     raiseDescriptorLimit();
     const n: usize = if (c.smoke) 16 else c.connections;
     const before = peakResident();
@@ -622,7 +622,7 @@ const WakeTurns = struct {
 };
 
 fn waits(r: Report, io: Io, c: Config) !void {
-    if (builtin.os.tag == .windows) return;
+    if (builtin.target.os.tag == .windows) return;
     const rounds: u32 = if (c.smoke) 100 else 100_000;
     var p: PipeTurns = .{ .a = try Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true }), .b = try Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true }), .rounds = rounds };
     // These descriptors were registered by wait: announce their closes

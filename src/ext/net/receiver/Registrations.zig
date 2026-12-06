@@ -12,7 +12,7 @@ pub const Item = struct { owner: *Scheduler.Processor, index: u16 };
 items: []Item,
 
 pub fn init(gpa: std.mem.Allocator, io: Io, memory: []u8) Error!Registrations {
-    if (comptime builtin.os.tag != .linux) return error.Unsupported;
+    if (comptime builtin.target.os.tag != .linux) return error.Unsupported;
     const core = native.runtimeOf(io) orelse return error.Unsupported;
     if (core.backendKind() != .io_uring) return error.Unsupported;
     const items = try gpa.alloc(Item, core.processors.len);
@@ -48,7 +48,7 @@ const Command = struct {
     result: Buffers.Error!u16 = undefined,
 
     fn run(e: *Scheduler.Errand, p: *Scheduler.Processor) void {
-        if (comptime builtin.os.tag != .linux) unreachable; // unreachable: registration is Linux only
+        if (comptime builtin.target.os.tag != .linux) unreachable; // unreachable: registration is Linux only
         const command: *Command = @alignCast(@fieldParentPtr("errand", e)); // safe: embedded command
         const ring = p.loop.backend.io_uring;
         switch (command.action) {
@@ -60,7 +60,7 @@ const Command = struct {
     }
 
     fn execute(command: *Command, owner: *Scheduler.Processor) void {
-        if (comptime builtin.os.tag != .linux) unreachable; // unreachable: registration is Linux only
+        if (comptime builtin.target.os.tag != .linux) unreachable; // unreachable: registration is Linux only
         const core = native.runtimeOf(command.io).?;
         if (Scheduler.processor() == owner or (!core.started.raised(.acquire) and !owner.loop.backend.io_uring.enabled)) run(&command.errand, owner) else {
             command.awaiting = true;
