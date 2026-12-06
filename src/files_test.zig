@@ -7,7 +7,7 @@ const Files = @import("backend/uring/Files.zig");
 const Kept = @import("backend/uring/Kept.zig");
 
 test "a positional read of a write-only file reports its missing read capability" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     const Runtime = @import("Runtime.zig");
     var runtime: Runtime = undefined;
     runtime.init(testing.allocator, .{ .backend = .io_uring, .workers = 0, .max_tasks = 32 }) catch |err| switch (err) {
@@ -26,7 +26,7 @@ test "a positional read of a write-only file reports its missing read capability
 }
 
 test "removing a fixed file preserves requests not submitted yet" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var owner: struct {
         const Self = @This();
         ring: linux.IoUring,
@@ -150,7 +150,7 @@ const Migration = struct {
 };
 
 test "a close removes the file from every ring that held it, whichever processor its aborts resume the task on, so a reused number reads its own file" {
-    if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag != .linux) return error.SkipZigTest;
     const Runtime = @import("Runtime.zig");
     var runtime: Runtime = undefined;
     runtime.init(testing.allocator, .{ .backend = .io_uring, .workers = 2, .monitor = false, .max_tasks = 32, .stack_size = .fromRaw(256 << 10) }) catch |err| switch (err) {
@@ -184,7 +184,7 @@ test "a close removes the file from every ring that held it, whichever processor
 // EIO), then a second file opened outside it that gets the same number:
 // the second's writes through the `Io` go to the second file.
 test "a descriptor number another file reuses, opened and closed outside the Io, writes to its own file" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     const Runtime = @import("Runtime.zig");
     var runtime: Runtime = undefined;
     runtime.init(testing.allocator, .{ .backend = .io_uring, .workers = 0, .max_tasks = 32 }) catch |err| switch (err) {
@@ -215,7 +215,7 @@ test "a descriptor number another file reuses, opened and closed outside the Io,
 }
 
 test "a file the runtime opens is held as a fixed file, and its close lets go of the number" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     const Runtime = @import("Runtime.zig");
     var runtime: Runtime = undefined;
     runtime.init(testing.allocator, .{ .backend = .io_uring, .workers = 0, .max_tasks = 32 }) catch |err| switch (err) {

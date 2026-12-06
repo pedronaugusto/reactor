@@ -39,7 +39,7 @@ pub fn onLane(comptime lane: Lanes.Lane, comptime name: []const u8) *const SlotF
 /// and the frames it takes outgrow a task's stack (an open by path 1.3 MiB
 /// in a Debug build, `wToPrefixedFileW` alone 1 MiB; a rename 512 KiB in
 /// ReleaseSafe), so there they run on a lane's thread.
-const files_on_task = builtin.os.tag != .windows;
+const files_on_task = builtin.target.os.tag != .windows;
 
 /// A file call per `Options.files`: std's code on the worker inside a
 /// blocking bracket, where the monitor can hand the worker's processor on
@@ -69,7 +69,7 @@ pub fn opening(comptime name: []const u8, comptime slot: *const SlotFn(name)) *c
     const Impl = struct {
         fn go(userdata: ?*anyopaque, rest: anytype) Return(name) {
             const opened = try @call(.auto, slot, .{userdata} ++ rest);
-            if (comptime builtin.os.tag == .linux) Core.running(userdata).kept.record(fileOf(opened).handle);
+            if (comptime builtin.target.os.tag == .linux) Core.running(userdata).kept.record(fileOf(opened).handle);
             return opened;
         }
         fn fileOf(opened: anytype) Io.File {

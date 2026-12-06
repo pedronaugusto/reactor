@@ -15,7 +15,7 @@ const posix = std.posix;
 const c = std.c;
 const Io = std.Io;
 
-const os = builtin.os.tag;
+const os = builtin.target.os.tag;
 
 pub const Watch = union(enum) {
     /// Readable once the process has ended.

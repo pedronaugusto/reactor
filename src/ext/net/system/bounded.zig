@@ -25,7 +25,7 @@ const sys_socket = @import("../../../sys/socket.zig");
 const poll = @import("../../../sys/poll.zig");
 const aegis = @import("aegis");
 
-const is_windows = builtin.os.tag == .windows;
+const is_windows = builtin.target.os.tag == .windows;
 
 /// `Timeout` when the deadline came first. `ConcurrencyUnavailable` for an
 /// operation this cannot bound (a datagram send, a file's), or a socket a

@@ -21,7 +21,7 @@ const name = "R1 guard overflow terminates the isolated child";
 test "R1 guard overflow terminates the isolated child" {
     if (builtin.sanitize_thread) return error.SkipZigTest;
     if (try testing.environ.contains(testing.allocator, "REACTOR_OVERFLOW_CHILD")) {
-        if (builtin.os.tag != .windows) {
+        if (builtin.target.os.tag != .windows) {
             const action: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.DFL }, .mask = std.posix.sigemptyset(), .flags = 0 };
             std.posix.sigaction(.SEGV, &action, null);
             std.posix.sigaction(.BUS, &action, null);
@@ -69,7 +69,7 @@ test "R1 guard overflow terminates the isolated child" {
     var reader = child.stdout.?.readerStreaming(testing.io, &read_buffer);
     try testing.expectEqualStrings("overflow armed", try reader.interface.takeDelimiterExclusive('\n'));
     const term = try child.wait(testing.io);
-    if (builtin.os.tag == .windows) {
+    if (builtin.target.os.tag == .windows) {
         try testing.expect(term == .exited and (term.exited == 5 or term.exited == 253));
     } else {
         try testing.expect(term == .signal and (term.signal == .SEGV or term.signal == .BUS));

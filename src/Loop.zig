@@ -58,7 +58,7 @@ pub const Options = struct {
     /// waits on it and hands the entries that carry `completionKey()` to
     /// `complete`; `run` then waits on nothing, so the host calls
     /// `run(.nowait)` for timers and work queued meanwhile.
-    port: if (builtin.os.tag == .windows) ?std.os.windows.HANDLE else void = if (builtin.os.tag == .windows) null else {},
+    port: if (builtin.target.os.tag == .windows) ?std.os.windows.HANDLE else void = if (builtin.target.os.tag == .windows) null else {},
 };
 
 pub const Owner = enum {
@@ -151,7 +151,7 @@ woken: Raised = .{},
 batch_sink: ?BatchSink = null,
 /// Where the io_uring backend hands the completions it drains under
 /// pressure (`installPressure`).
-pressure: if (builtin.os.tag == .linux) backends.Uring.Pressure else void = if (builtin.os.tag == .linux) .{ .complete = Pressure.dispatch } else {},
+pressure: if (builtin.target.os.tag == .linux) backends.Uring.Pressure else void = if (builtin.target.os.tag == .linux) .{ .complete = Pressure.dispatch } else {},
 owner: std.Thread.Id,
 
 pub const List = struct {
@@ -178,18 +178,18 @@ pub const List = struct {
 /// the BSDs. io_uring: the calling thread is the ring's only submitter for
 /// the loop's life.
 pub fn init(l: *Loop, gpa: Allocator, options: Options) InitError!void {
-    if (options.sqpoll != null and (builtin.os.tag != .linux or (options.backend != .auto and options.backend != .io_uring))) return error.BackendUnavailable;
+    if (options.sqpoll != null and (builtin.target.os.tag != .linux or (options.backend != .auto and options.backend != .io_uring))) return error.BackendUnavailable;
     const native: backends.Backend = switch (options.backend) {
-        .auto => if (builtin.os.tag == .linux)
+        .auto => if (builtin.target.os.tag == .linux)
             initUring(gpa, options) catch |err| switch (err) {
                 error.BackendUnavailable => if (options.sqpoll != null) return error.BackendUnavailable else try initEpoll(gpa, options),
                 else => |e| return e,
             }
-        else if (has_kqueue) try initKqueue(gpa, options) else if (builtin.os.tag == .windows) try iocpBackend(gpa, options) else return error.BackendUnavailable,
+        else if (has_kqueue) try initKqueue(gpa, options) else if (builtin.target.os.tag == .windows) try iocpBackend(gpa, options) else return error.BackendUnavailable,
         .io_uring => try initUring(gpa, options),
         .epoll => try initEpoll(gpa, options),
         .kqueue => try initKqueue(gpa, options),
-        .iocp => if (builtin.os.tag == .windows) try iocpBackend(gpa, options) else return error.BackendUnavailable,
+        .iocp => if (builtin.target.os.tag == .windows) try iocpBackend(gpa, options) else return error.BackendUnavailable,
     };
     l.* = .{
         .gpa = gpa,
@@ -205,7 +205,7 @@ pub fn init(l: *Loop, gpa: Allocator, options: Options) InitError!void {
 const has_kqueue = backends.Kqueue != void;
 
 fn initUring(gpa: Allocator, options: Options) InitError!backends.Backend {
-    if (builtin.os.tag != .linux) return error.BackendUnavailable;
+    if (builtin.target.os.tag != .linux) return error.BackendUnavailable;
     const entries = options.submission_entries orelse ringEntries(options.max_ops);
     const engine = try gpa.create(backends.Uring);
     errdefer gpa.destroy(engine);
@@ -261,7 +261,7 @@ pub fn adopt(l: *Loop) void {
     l.installPressure();
     l.owner = std.Thread.getCurrentId();
     switch (l.backend) {
-        .io_uring => |u| if (builtin.os.tag == .linux) u.enable(),
+        .io_uring => |u| if (builtin.target.os.tag == .linux) u.enable(),
         // A poller serves whichever thread waits on it.
         .epoll, .kqueue, .iocp, .custom => {},
     }
@@ -345,7 +345,7 @@ pub fn start(l: *Loop, o: *Op) SubmitError!bool {
 /// for another file unannounced, a loop would wait on a registration that
 /// is gone. Nothing to do on io_uring.
 pub fn closing(fd: Io.File.Handle) void {
-    if (builtin.os.tag == .windows) return;
+    if (builtin.target.os.tag == .windows) return;
     backends.readiness.forget(fd);
 }
 
@@ -452,11 +452,11 @@ pub fn wake(l: *Loop) void {
 
 /// Windows: one entry a host took from its completion port (laid out as
 /// `OVERLAPPED_ENTRY`).
-pub const PortEntry = if (builtin.os.tag == .windows) backends.Iocp.Entry else void;
+pub const PortEntry = if (builtin.target.os.tag == .windows) backends.Iocp.Entry else void;
 
 /// Windows: the completion key of reactor's entries, on any port.
 pub fn completionKey() usize {
-    if (builtin.os.tag != .windows) @compileError("completion keys are Windows'");
+    if (builtin.target.os.tag != .windows) @compileError("completion keys are Windows'");
     return backends.Iocp.key();
 }
 
@@ -468,7 +468,7 @@ pub fn complete(l: *Loop, entries: []const PortEntry) u32 {
     l.assertOwner();
     var counted: Counted = .{ .loop = l };
     switch (l.backend) {
-        .iocp => |b| if (builtin.os.tag == .windows) b.complete(entries, &counted),
+        .iocp => |b| if (builtin.target.os.tag == .windows) b.complete(entries, &counted),
         .io_uring, .epoll, .kqueue, .custom => {},
     }
     return counted.count + l.deliverReady();
@@ -477,7 +477,7 @@ pub fn complete(l: *Loop, entries: []const PortEntry) u32 {
 // The loop's own.
 
 fn assertOwner(l: *const Loop) void {
-    if (builtin.mode == .debug) assert(l.owner == std.Thread.getCurrentId(), "l.owner == std.Thread.getCurrentId()");
+    if (builtin.optimize == .debug) assert(l.owner == std.Thread.getCurrentId(), "l.owner == std.Thread.getCurrentId()");
 }
 
 /// The result of an operation that moves no bytes, which needs no
@@ -601,7 +601,7 @@ const Fired = struct {
 /// Backend pressure can release kernel references during submission, but
 /// user callbacks remain owned by run's ready queue.
 fn installPressure(l: *Loop) void {
-    if (comptime builtin.os.tag == .linux) if (l.backend == .io_uring) {
+    if (comptime builtin.target.os.tag == .linux) if (l.backend == .io_uring) {
         const engine = l.backend.io_uring;
         engine.pressure = &l.pressure;
     };

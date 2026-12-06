@@ -76,7 +76,7 @@ test "getaddrinfo's and Winsock's codes are named as std names a lookup's failur
         try testing.expectEqual(error.SystemResources, getaddrinfo.failure(.MEMORY));
         if (@hasField(std.c.EAI, "NODATA")) try testing.expectEqual(error.UnknownHostName, getaddrinfo.failure(@field(std.c.EAI, "NODATA")));
     }
-    if (@import("builtin").os.tag == .windows) {
+    if (@import("builtin").target.os.tag == .windows) {
         const windows = @import("sys/lookup_windows.zig");
         try testing.expectEqual(error.UnknownHostName, windows.failure(11001)); // WSAHOST_NOT_FOUND
         try testing.expectEqual(error.UnknownHostName, windows.failure(11004)); // WSANO_DATA
@@ -87,7 +87,7 @@ test "getaddrinfo's and Winsock's codes are named as std names a lookup's failur
 }
 
 test "resolv.conf absent means the local server; there but unreadable, or a cancel, is said so" {
-    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const FaultIo = shakedown.FaultIo;
     for ([_]struct { fault: anyerror, want: anyerror }{
         .{ .fault = error.AccessDenied, .want = error.DetectingNetworkConfigurationFailed },

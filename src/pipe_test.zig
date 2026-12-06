@@ -15,7 +15,7 @@ const Runtime = @import("Runtime.zig");
 const supported = @import("Scheduler.zig").supported;
 
 fn skipOffWindows() !void {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
 }
 
 /// A pipe name of this run's own, so runs side by side do not meet.
@@ -26,7 +26,7 @@ fn uniqueName(io: Io, buffer: []u8) []const u8 {
 }
 
 test "off Windows a named pipe is NamedPipeUnsupported, and a read of one unbounded" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const io = testing.io;
     try testing.expectError(error.NamedPipeUnsupported, net.connectPipe(io, "\\\\.\\pipe\\x", .{}));
     try testing.expectError(error.NamedPipeUnsupported, net.listenPipe(io, "\\\\.\\pipe\\x", .{ .security = .token_default }));

@@ -316,32 +316,32 @@ fn tokenOf(g: *Io.Group) TokenWord {
 const TokenWord = struct {
     word: *std.atomic.Value(usize),
 
-    fn load(w: TokenWord, comptime order: std.builtin.AtomicOrder) GroupToken {
+    fn load(w: TokenWord, comptime order: std.lang.AtomicOrder) GroupToken {
         return @fromBackingInt(w.word.load(order));
     }
 
-    fn store(w: TokenWord, token: GroupToken, comptime order: std.builtin.AtomicOrder) void {
+    fn store(w: TokenWord, token: GroupToken, comptime order: std.lang.AtomicOrder) void {
         w.word.store(@backingInt(token), order);
     }
 
-    fn cmpxchgWeak(w: TokenWord, expected: GroupToken, new: GroupToken, comptime success: std.builtin.AtomicOrder, comptime failure: std.builtin.AtomicOrder) ?GroupToken {
+    fn cmpxchgWeak(w: TokenWord, expected: GroupToken, new: GroupToken, comptime success: std.lang.AtomicOrder, comptime failure: std.lang.AtomicOrder) ?GroupToken {
         const found = w.word.cmpxchgWeak(@backingInt(expected), @backingInt(new), success, failure) orelse return null;
         return @fromBackingInt(found);
     }
 
     /// Adds `delta`, wrapping at the word's width; the token as it was.
-    fn fetchAddWrapping(w: TokenWord, delta: GroupToken, comptime order: std.builtin.AtomicOrder) GroupToken {
+    fn fetchAddWrapping(w: TokenWord, delta: GroupToken, comptime order: std.lang.AtomicOrder) GroupToken {
         return @fromBackingInt(w.word.fetchAdd(@backingInt(delta), order));
     }
 
     /// Subtracts `delta`, wrapping at the word's width; the token as it was.
-    fn fetchSubWrapping(w: TokenWord, delta: GroupToken, comptime order: std.builtin.AtomicOrder) GroupToken {
+    fn fetchSubWrapping(w: TokenWord, delta: GroupToken, comptime order: std.lang.AtomicOrder) GroupToken {
         return @fromBackingInt(w.word.fetchSub(@backingInt(delta), order));
     }
 };
 
 /// Sets `bit` in `g`'s token.
-fn markGroup(g: *Io.Group, bit: usize, comptime order: std.builtin.AtomicOrder) GroupToken {
+fn markGroup(g: *Io.Group, bit: usize, comptime order: std.lang.AtomicOrder) GroupToken {
     const cell = tokenOf(g);
     var seen = cell.load(.monotonic);
     while (cell.cmpxchgWeak(seen, seen.with(bit), order, .monotonic)) |found| seen = found;

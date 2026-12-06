@@ -21,7 +21,7 @@ const win32 = @import("../sys/win32.zig");
 const sys_windows = @import("../sys/windows.zig");
 const aegis = @import("aegis");
 
-const is_windows = builtin.os.tag == .windows;
+const is_windows = builtin.target.os.tag == .windows;
 
 /// What an NT overlapped call is told to signal when it ends: pass
 /// `event` as its `Event`, null as its APC routine, `context` as its APC

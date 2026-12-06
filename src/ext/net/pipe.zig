@@ -18,7 +18,7 @@ const system = @import("system.zig");
 const pipe_windows = system.pipe;
 
 /// Whether this system has named pipes.
-pub const supported = builtin.os.tag == .windows;
+pub const supported = builtin.target.os.tag == .windows;
 
 /// The longest pipe path taken, in UTF-16 code units: the system's limit
 /// on a pipe's name is 256 after its `\\.\pipe\`.

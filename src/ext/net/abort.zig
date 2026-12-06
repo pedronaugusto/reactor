@@ -24,7 +24,7 @@ const Io = std.Io;
 /// server closing its connections, a deadline poisoning one), which is why
 /// it is a check and not an error returned.
 pub fn abort(io: Io, socket: Io.net.Socket.Handle) void {
-    if (builtin.os.tag == .windows and system.of(io) != null) {
+    if (builtin.target.os.tag == .windows and system.of(io) != null) {
         const windows = std.os.windows;
         const info: windows.AFD.PARTIAL_DISCONNECT_INFO = .{
             .DisconnectMode = .{ .SEND = true, .RECEIVE = true, .ABORTIVE = true },

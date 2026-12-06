@@ -128,5 +128,5 @@ fn failed(e: posix.E) Error {
 test "the kernel's answers keep their names" {
     try std.testing.expectEqual(error.BadMessage, failed(.BADMSG));
     try std.testing.expectEqual(error.InputOutput, failed(.IO));
-    if (builtin.os.tag == .linux) try std.testing.expectEqual(error.KeyExpired, failed(.KEYEXPIRED));
+    if (builtin.target.os.tag == .linux) try std.testing.expectEqual(error.KeyExpired, failed(.KEYEXPIRED));
 }

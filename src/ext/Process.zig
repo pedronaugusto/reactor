@@ -19,7 +19,7 @@ const poll = @import("../sys/poll.zig");
 const process = @import("../sys/process.zig");
 const win32 = @import("../sys/win32.zig");
 
-const is_windows = builtin.os.tag == .windows;
+const is_windows = builtin.target.os.tag == .windows;
 
 /// What a wait waits on; not to be touched.
 watch: if (is_windows) windows.HANDLE else process.Watch,

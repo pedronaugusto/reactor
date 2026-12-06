@@ -31,7 +31,7 @@ const Harness = struct {
 };
 
 test "accept-ahead listener cancellation releases its task before the listener record" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var table = try Accept.init(testing.allocator, 2, true);
     defer table.deinit(testing.allocator);
     var h: Harness = .{};
@@ -59,7 +59,7 @@ fn accept(io: Io, server: *Io.net.Server) !Io.net.Stream {
 }
 
 test "closing one listener keeps a colliding listener reachable" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var table = try Accept.init(testing.allocator, 2, true);
     defer table.deinit(testing.allocator);
     var h: Harness = .{};
@@ -79,7 +79,7 @@ test "closing one listener keeps a colliding listener reachable" {
 }
 
 test "a ring keeps at most eight accepted sockets between accepts" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var runtime: Runtime = undefined;
     runtime.init(testing.allocator, .{ .backend = .io_uring, .workers = 0, .max_tasks = 32, .stack_size = .fromRaw(256 << 10) }) catch |err| switch (err) {
         error.BackendUnavailable => return error.SkipZigTest,
@@ -121,7 +121,7 @@ test "a ring keeps at most eight accepted sockets between accepts" {
 }
 
 test "accepting a burst keeps every connected peer" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     const perform = @import("ops/perform.zig");
     const Scheduler = @import("Scheduler.zig");
     var runtime: Runtime = undefined;
@@ -156,7 +156,7 @@ test "accepting a burst keeps every connected peer" {
 }
 
 test "a reserved listener slot survives an earlier slot being released" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var table = try Accept.init(testing.allocator, 2, true);
     defer table.deinit(testing.allocator);
     table.records[0].fd = 4;
@@ -175,7 +175,7 @@ test "a reserved listener slot survives an earlier slot being released" {
 }
 
 test "closing a listener before its first submit releases its reservation" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var table = try Accept.init(testing.allocator, 2, true);
     defer table.deinit(testing.allocator);
     var h: Harness = .{};

@@ -220,7 +220,7 @@ fn record(m: *Monitor, stall: Stall) void {
     m.records[m.next_record] = stall;
     m.next_record +%= 1;
     m.stalls.store(n.add(.fromRaw(1)) catch aegis.assert.never("no program records 2^64 stalls"), .release);
-    if (builtin.mode != .debug and builtin.mode != .safe) return;
+    if (builtin.optimize != .debug and builtin.optimize != .safe) return;
     for (&m.logged) |*site| {
         if (site.* == stall.site) return;
         if (site.* == no_site) {

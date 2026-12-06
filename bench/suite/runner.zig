@@ -71,7 +71,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         try output.interface.print("{{\"event\":\"result\",\"test\":{f},\"status\":\"{s}\",\"parked_high_water\":{d},\"stack_high_water\":{d},\"leaks\":{d}}}\n", .{ std.json.fmt(test_fn.name, .{}), status, stats.parked_high_water, stats.stack_high_water.?, leaks });
         try output.interface.flush();
     }
-    try output.interface.print("{{\"event\":\"summary\",\"tests\":{d},\"passed\":{d},\"skipped\":{d},\"failed\":{d},\"parked_high_water\":{d},\"stack_high_water\":{d},\"stack_size\":1048576,\"workers\":0,\"os\":\"{s}\",\"arch\":\"{s}\"}}\n", .{ builtin.test_functions.len, passed, skipped, failed, parked, overall, @tagName(builtin.os.tag), @tagName(builtin.cpu.arch) });
+    try output.interface.print("{{\"event\":\"summary\",\"tests\":{d},\"passed\":{d},\"skipped\":{d},\"failed\":{d},\"parked_high_water\":{d},\"stack_high_water\":{d},\"stack_size\":1048576,\"workers\":0,\"os\":\"{s}\",\"arch\":\"{s}\"}}\n", .{ builtin.test_functions.len, passed, skipped, failed, parked, overall, @tagName(builtin.target.os.tag), @tagName(builtin.target.cpu.arch) });
     try output.interface.flush();
     if (failed != 0) return error.SuiteFailed;
 }

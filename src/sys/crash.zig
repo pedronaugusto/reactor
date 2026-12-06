@@ -6,7 +6,7 @@ const windows = std.os.windows;
 extern "kernel32" fn WriteFile(handle: windows.HANDLE, buffer: [*]const u8, length: windows.DWORD, written: *windows.DWORD, overlapped: ?*anyopaque) callconv(.winapi) windows.BOOL;
 
 pub fn write(bytes: []const u8) void {
-    if (builtin.os.tag == .windows) {
+    if (builtin.target.os.tag == .windows) {
         var written: windows.DWORD = 0;
         _ = WriteFile(std.Io.File.stderr().handle, bytes.ptr, @intCast(bytes.len), &written, null);
         return;

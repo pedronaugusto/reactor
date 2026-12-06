@@ -11,7 +11,7 @@ const windows = std.os.windows;
 const win32 = @import("win32.zig");
 const raw = @import("raw.zig");
 
-const os = builtin.os.tag;
+const os = builtin.target.os.tag;
 
 /// Waited on: readable (POSIX) or signaled (Windows) while set.
 handle: Io.File.Handle,

@@ -12,14 +12,14 @@ const aegis = @import("aegis");
 const posix = std.posix;
 const Io = std.Io;
 
-const is_darwin = builtin.os.tag.isDarwin();
+const is_darwin = builtin.target.os.tag.isDarwin();
 
-pub const supported = builtin.os.tag == .linux or is_darwin;
+pub const supported = builtin.target.os.tag == .linux or is_darwin;
 
 /// Whether a send must name where in the file it starts: Darwin's call
 /// never moves the file's own position, so only a positional reader is sent
 /// there.
-pub const needs_offset = builtin.os.tag.isDarwin();
+pub const needs_offset = builtin.target.os.tag.isDarwin();
 
 /// The most one call is asked to send: what Linux moves at most in one call
 /// (and Darwin's length is an `off_t` its kernel checks against `INT_MAX`).

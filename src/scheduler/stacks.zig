@@ -70,7 +70,7 @@ const paint_byte = 0xa5;
 /// The lowest byte a thread other than the stack's own can make usable:
 /// on Windows the page below what is committed is the stack's guard page.
 fn lowest(stack: shuttle.Stack) usize {
-    return stack.bottom + if (builtin.os.tag == .windows) std.heap.pageSize() else @as(usize, 0);
+    return stack.bottom + if (builtin.target.os.tag == .windows) std.heap.pageSize() else @as(usize, 0);
 }
 
 /// Diagnostic painting: the stack below `until` filled with a pattern,
