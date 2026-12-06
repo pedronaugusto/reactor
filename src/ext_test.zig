@@ -782,3 +782,21 @@ test "Wake.wait ends at a signal, which it clears, or at its timeout, on Threade
     var task = try r.io().concurrent(wakeWaits, .{r.io()});
     try task.await(r.io());
 }
+
+test "off Windows an overlapped call and the completion key are refused without reaching the system" {
+    if (is_windows) return error.SkipZigTest;
+    try testing.expectError(error.Unsupported, reactor.kernel.Overlapped.init());
+    try testing.expectError(error.Unsupported, Loop.completionKey());
+    // Any event: none is signaled, and no call is made.
+    var cell: u8 = 0;
+    var call: reactor.kernel.Overlapped = .signaling(&cell);
+    const Begin = struct {
+        fn begin(_: void, _: *std.os.windows.IO_STATUS_BLOCK, _: reactor.kernel.Completion) std.os.windows.NTSTATUS {
+            unreachable; // unreachable: off Windows `start` never makes the call
+        }
+    };
+    const ended = call.start(Begin.begin, &cell, {}).?;
+    try testing.expectEqual(std.os.windows.NTSTATUS.NOT_SUPPORTED, ended.u.Status);
+    try testing.expect(!call.ended());
+    call.deinit();
+}

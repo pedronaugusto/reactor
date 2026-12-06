@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Breaking
 
-- `reactor.Loop.completionKey`, `reactor.kernel.Overlapped` and `reactor.kernel.Completion` (its fields `reactor.kernel.Completion.event` and `reactor.kernel.Completion.context`) are Windows': elsewhere each is absent, `completionKey` the empty value `{}` and `Overlapped` and `Completion` empty namespaces, so a build for another system analyzes no call it has no port or kernel for, where each was there and a call refused at compile time. On Windows each is as it was.
+- `Loop.completionKey` returns `error{Unsupported}!usize`, where it returned `usize`, and `kernel.Overlapped.InitError` gains `Unsupported`: off Windows `completionKey` and `kernel.Overlapped.init` return `error.Unsupported`, and `kernel.Overlapped.start` ends the call at once with `NOT_SUPPORTED`, none of them reaching the system, where each was refused at compile time. `kernel.Overlapped` and `kernel.Completion` are data on every system, so a program that holds one compiles anywhere and a root that compiles every public declaration analyzes them off Windows. On Windows each call is as it was; write `try Loop.completionKey()` where `Loop.completionKey()` was.
 
 ### Changed
 

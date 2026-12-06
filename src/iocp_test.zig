@@ -555,7 +555,7 @@ test "a host's own port: the loop's entries handed back through complete" {
     var entries: [4]Loop.PortEntry = undefined;
     const taken = try sys.remove(port, &entries, null);
     try testing.expectEqual(@as(usize, 1), taken.len);
-    try testing.expectEqual(Loop.completionKey(), taken[0].key);
+    try testing.expectEqual(try Loop.completionKey(), taken[0].key);
     try testing.expectEqual(@as(u32, 1), l.complete(taken));
     var out: [1]*Loop.Op = undefined;
     const done = l.reap(&out);

@@ -8,17 +8,22 @@
 //! says which calls it was for), so a wait on any number of calls is a wait
 //! on one member. Nothing is canceled at a wait's timeout, so nothing a read
 //! brought in is lost to one; `cancel` asks the call to end, and it then
-//! ends as any does, with what it completed with first if it did. Windows
-//! only. Not moved while a call is outstanding: the kernel writes its status
-//! block.
+//! ends as any does, with what it completed with first if it did. Windows'
+//! calls: the values are data on every system, and elsewhere `init` is
+//! refused (`error.Unsupported`) and `start` ends at once, `NOT_SUPPORTED`,
+//! without reaching the system. Not moved while a call is outstanding: the
+//! kernel writes its status block.
 const Overlapped = @This();
 
+const builtin = @import("builtin");
 const std = @import("std");
 const windows = std.os.windows;
 const assert = aegis.assert.invariant;
 const win32 = @import("../sys/win32.zig");
 const sys_windows = @import("../sys/windows.zig");
 const aegis = @import("aegis");
+
+const is_windows = builtin.target.os.tag == .windows;
 
 /// What an NT overlapped call is told to signal when it ends: pass
 /// `event` as its `Event`, null as its APC routine, `context` as its APC
@@ -39,9 +44,14 @@ iosb: windows.IO_STATUS_BLOCK = undefined,
 handle: windows.HANDLE = undefined,
 outstanding: bool = false,
 
-pub const InitError = error{SystemResources};
+pub const InitError = error{
+    SystemResources,
+    /// The system is not Windows, which alone has overlapped calls.
+    Unsupported,
+};
 
 pub fn init() InitError!Overlapped {
+    if (!is_windows) return error.Unsupported;
     const event = win32.CreateEventW(null, .TRUE, .FALSE, null) orelse return error.SystemResources;
     return .{ .event = event, .owns_event = true };
 }
@@ -57,7 +67,8 @@ pub fn signaling(event: windows.HANDLE) Overlapped {
 /// Once no call is outstanding.
 pub fn deinit(o: *Overlapped) void {
     assert(!o.outstanding, "!o.outstanding");
-    if (o.owns_event) windows.CloseHandle(o.event);
+    // Off Windows `init` is refused, so no event is its own.
+    if (is_windows and o.owns_event) windows.CloseHandle(o.event);
     o.* = undefined;
 }
 
@@ -66,6 +77,8 @@ pub fn deinit(o: *Overlapped) void {
 /// failed); null while it is outstanding, until a wait reports it.
 pub fn start(o: *Overlapped, comptime begin: anytype, handle: windows.HANDLE, context: anytype) ?windows.IO_STATUS_BLOCK {
     assert(!o.outstanding, "!o.outstanding");
+    // Off Windows the call is never made: it ended at once, refused.
+    if (!is_windows) return .{ .u = .{ .Status = .NOT_SUPPORTED }, .Information = 0 };
     // A `Wake`'s event is left as it is: other calls may have set it.
     if (o.owns_event) _ = win32.ResetEvent(o.event);
     o.iosb = .{ .u = .{ .Status = .PENDING }, .Information = 0 };
@@ -103,5 +116,6 @@ pub fn take(o: *Overlapped) windows.IO_STATUS_BLOCK {
 /// its buffers the kernel's.
 pub fn cancel(o: *Overlapped) void {
     assert(o.outstanding, "o.outstanding");
-    sys_windows.cancel(o.handle, &o.iosb);
+    // Off Windows no call is ever outstanding.
+    if (is_windows) sys_windows.cancel(o.handle, &o.iosb);
 }
