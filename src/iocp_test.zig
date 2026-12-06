@@ -931,3 +931,73 @@ test "calls that signal one Wake are waited on as that Wake, and ended says whic
     }
     for (&held) |*h| h.deinit();
 }
+
+/// What a reader of a synchronous pipe took, or that its deadline passed.
+const Taken = Io.Queue(u8);
+
+/// Takes one byte from `file`, a handle opened for synchronous calls, as a
+/// program reads the standard input it inherits.
+fn takeInherited(io: Io, file: Io.File, taken: *Taken) !void {
+    var buffer: [16]u8 = undefined;
+    var reader = file.readerStreaming(io, &buffer);
+    try taken.putOne(io, try reader.interface.takeByte());
+}
+
+/// Writes one byte to `server` from a thread outside the runtime, once the
+/// reader has had time to wait in its read.
+fn writeLater(server: std.os.windows.HANDLE) void {
+    testing.io.sleep(.fromMilliseconds(200), .awake) catch {};
+    const file: Io.File = .{ .handle = server, .flags = .{ .nonblocking = false } };
+    file.writeStreamingAll(testing.io, "x") catch {};
+}
+
+/// Ends the root's wait once 10 s have passed: a read that never ends fails
+/// the test rather than hangs it.
+fn closeLate(io: Io, taken: *Taken) Io.Cancelable!void {
+    try io.sleep(.fromSeconds(10), .awake);
+    taken.close(io);
+}
+
+/// A program's standard input as conduit and std's spawn give it: the
+/// client end of a pipe opened for synchronous calls, inherited, read by a
+/// task while the root waits for what it takes (comlink's reader and
+/// dispatcher). `workers`: null for the runtime's default.
+fn readsInheritedPipe(workers: ?u16) !void {
+    // std's pipe is analyzed only for Windows.
+    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    try skipOffWindows();
+    var r: Runtime = undefined;
+    try r.init(testing.allocator, .{ .workers = workers, .environ = testing.environ });
+    defer r.deinit();
+    try r.start();
+    const io = r.io();
+    var threaded: Io.Threaded = .init(testing.allocator, .{});
+    defer threaded.deinit();
+    const ends = try threaded.windowsCreatePipe(.{
+        .server = .{ .mode = .{ .IO = .SYNCHRONOUS_NONALERT } },
+        .client = .{ .attributes = .{ .INHERIT = true }, .mode = .{ .IO = .SYNCHRONOUS_NONALERT } },
+        .outbound = true,
+    });
+    defer for (ends) |handle| std.os.windows.CloseHandle(handle);
+    var storage: [1]u8 = undefined;
+    var taken: Taken = .init(&storage);
+    var deadline = try io.concurrent(closeLate, .{ io, &taken });
+    defer deadline.cancel(io) catch {};
+    var reading = try io.concurrent(takeInherited, .{ io, Io.File{ .handle = ends[1], .flags = .{ .nonblocking = false } }, &taken });
+    defer reading.cancel(io) catch {};
+    const writer = try std.Thread.spawn(.{}, writeLater, .{ends[0]});
+    defer writer.join();
+    try testing.expectEqual(@as(u8, 'x'), taken.getOne(io) catch |err| switch (err) {
+        error.Closed => return error.InheritedPipeNeverRead,
+        error.Canceled => return error.Canceled,
+    });
+    try reading.await(io);
+}
+
+test "a task reads a synchronous pipe it inherits while the root waits for it, on two workers" {
+    try readsInheritedPipe(2);
+}
+
+test "a task reads a synchronous pipe it inherits while the root waits for it, on the default workers" {
+    try readsInheritedPipe(null);
+}
