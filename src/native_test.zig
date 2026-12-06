@@ -88,7 +88,7 @@ test "native: linked timeout and zero-copy notifications retain every completion
 fn fakeRequest(io: Io) anyerror!usize {
     const core = Runtime.recognize(io).?;
     var byte: [1]u8 = undefined;
-    const handle: Io.File.Handle = if (builtin.os.tag == .windows) @ptrFromInt(42) else 42; // safe: the fake never dereferences a descriptor
+    const handle: Io.File.Handle = if (builtin.target.os.tag == .windows) @ptrFromInt(42) else 42; // safe: the fake never dereferences a descriptor
     var op: Loop.Op = .{ .backend = .{ .kind = .{ .read_at = .{ .file = handle, .buffer = &byte, .offset = 0 } } } };
     try perform.run(&core.core.scheduler, &op, .{});
     return op.backend.result.read_at;
@@ -182,7 +182,7 @@ test "native: each failed submission leaves no operation or frame retained" {
 }
 
 test "native: a registered pool uses fixed reads and writes and unregisters after draining" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var r: Runtime = undefined;
     try native(&r, .io_uring);
     defer r.deinit();
@@ -230,7 +230,7 @@ test "native: a registered pool uses fixed reads and writes and unregisters afte
 }
 
 test "native: explicitly requested SQPOLL stays enabled and wakes after idle" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var loop: Loop = undefined;
     loop.init(testing.allocator, .{ .backend = .io_uring, .max_ops = 8, .sqpoll = .{ .idle_ms = 1 } }) catch |err| switch (err) {
         error.BackendUnavailable => return error.SkipZigTest,
@@ -268,7 +268,7 @@ fn boundPair(io: Io, interface: Io.net.Interface) !void {
 }
 
 test "native: native and foreign dialing bind the requested address and interface" {
-    const name = if (builtin.os.tag == .linux) "lo" else if (builtin.os.tag == .macos) "lo0" else return error.SkipZigTest;
+    const name = if (builtin.target.os.tag == .linux) "lo" else if (builtin.target.os.tag == .macos) "lo0" else return error.SkipZigTest;
     const interface_name = try Io.net.Interface.Name.fromSlice(name);
     const selected = try interface_name.resolve(testing.io);
     try boundPair(testing.io, selected);
@@ -357,7 +357,7 @@ fn onPipe(io: Io, lane: Io, file: Io.File, begun: *Io.Event) !usize {
     return reactor.blocking(io, .wait, blockedPipe, .{ lane, io, file, begun });
 }
 test "V3 owned lane cancellation interrupts a blocked Threaded pipe read" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var r: Runtime = undefined;
     try native(&r, .auto);
     defer r.deinit();
@@ -375,7 +375,7 @@ test "V3 owned lane cancellation interrupts a blocked Threaded pipe read" {
 }
 
 test "native: cross-ring message wake reaches the target CQ and disabled support uses eventfd" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var source: Loop = undefined;
     source.init(testing.allocator, .{ .backend = .io_uring, .max_ops = 8 }) catch |err| switch (err) {
         error.BackendUnavailable => return error.SkipZigTest,
@@ -471,7 +471,7 @@ test "native: a spawner that never returns to its loop still wakes a sleeping wo
 }
 
 test "native: full SQ and CQ drain ownership without invoking callbacks during submit" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     // A host may return an initialized empty loop by value before entry.
     var loop = pressureLoop() catch |err| switch (err) {
         error.BackendUnavailable => return error.SkipZigTest,
@@ -510,7 +510,7 @@ test "native: full SQ and CQ drain ownership without invoking callbacks during s
 }
 
 test "native: native linked connect deadline drains timer and socket before releasing the frame" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var r: Runtime = undefined;
     try native(&r, .io_uring);
     defer r.deinit();
@@ -545,7 +545,7 @@ test "native: native linked connect deadline drains timer and socket before rele
 }
 
 test "native: a read under a deadline drains timer and read before releasing the frame" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var r: Runtime = undefined;
     try native(&r, .io_uring);
     defer r.deinit();
@@ -585,7 +585,7 @@ fn drainPayload(socket: Io.net.Socket, total: usize) !void {
     }
 }
 test "native: native zero-copy send completes ownership before payload reuse" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var loop: Loop = undefined;
     loop.init(testing.allocator, .{ .backend = .io_uring, .max_ops = 8, .zero_copy_min = .fromRaw(1) }) catch |err| switch (err) {
         error.BackendUnavailable => return error.SkipZigTest,
@@ -696,7 +696,7 @@ test "native: diagnostic overall depth includes returned frames and survives tas
 }
 
 test "V3 owned Windows lane cancellation interrupts a synchronous pipe read" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     var child = try std.process.spawn(testing.io, .{ .argv = &.{ "cmd.exe", "/d", "/c", "ping -n 6 127.0.0.1 >nul" }, .stdout = .pipe });
     defer child.kill(testing.io);
     var r: Runtime = undefined;
@@ -730,7 +730,7 @@ fn networkSequence(io: Io, payload: []const u8) !NetObservation {
     // Threaded's Windows batch supports files, not network operations.
     // Compare shared stream semantics there with operate, and still assert
     // reactor's generated native batch timeout/retry below on every OS.
-    const batches = builtin.os.tag != .windows or Runtime.recognize(io) != null;
+    const batches = builtin.target.os.tag != .windows or Runtime.recognize(io) != null;
     defer if (batches) batch.cancel(io);
     if (batches) {
         _ = batch.add(.{ .net_read = .{ .socket_handle = stream.socket.handle, .data = &data } });
@@ -778,7 +778,7 @@ fn networkDifferential(backend: Loop.Backend, c: *shakedown.Case) !void {
     try testing.expectEqual(@as(u32, 0), r.core.processors[0].loop.in_flight);
 }
 test "native: generated streams EOF batch retry and futex cancellation match Threaded" {
-    for (if (builtin.os.tag == .linux) @as([]const Loop.Backend, &.{ .io_uring, .epoll }) else @as([]const Loop.Backend, &.{.auto})) |backend| {
+    for (if (builtin.target.os.tag == .linux) @as([]const Loop.Backend, &.{ .io_uring, .epoll }) else @as([]const Loop.Backend, &.{.auto})) |backend| {
         var probe: Runtime = undefined;
         native(&probe, backend) catch |err| switch (err) {
             error.SkipZigTest => continue,
@@ -790,7 +790,7 @@ test "native: generated streams EOF batch retry and futex cancellation match Thr
 }
 
 test "native: canceled fixed-buffer pipe read drains before unregister and a full table rolls back" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var r: Runtime = undefined;
     r.init(testing.allocator, .{ .workers = 0, .backend = .io_uring, .max_tasks = 8, .registered_pools = 1 }) catch |err| switch (err) {
         error.BackendUnavailable => return error.SkipZigTest,
@@ -845,7 +845,7 @@ fn fixedRead(io: Io, file: Io.File, bytes: []u8) !usize {
     return file.readPositionalAll(io, bytes, 0);
 }
 test "native: fixed-buffer registrations survive worker adoption and owner teardown" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var runtime: Runtime = undefined;
     runtime.init(testing.allocator, .{ .workers = 2, .backend = .io_uring, .max_tasks = 8 }) catch |err| switch (err) {
         error.BackendUnavailable => return error.SkipZigTest,
@@ -874,7 +874,7 @@ test "native: fixed-buffer registrations survive worker adoption and owner teard
 }
 
 test "native: SQPOLL close captures published fixed-file references before unregister" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var kept = try Loop.Kept.init(testing.allocator);
     defer kept.deinit(testing.allocator);
     var loop: Loop = undefined;
@@ -927,7 +927,7 @@ noinline fn deepLive(io: Io, address: *usize) !u8 {
     return bytes[31];
 }
 test "native: idle trimming preserves live bytes and skips short shallow parks" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     for ([_]Io.Duration{ .fromMilliseconds(500), .fromMilliseconds(1500) }, 0..) |duration, at| {
         var driver: Driver = undefined;
         try driver.init(testing.allocator, 7, .{ .max_tasks = 8, .stack_size = .fromRaw(512 << 10), .offload = .none });
@@ -939,7 +939,7 @@ test "native: idle trimming preserves live bytes and skips short shallow parks" 
 }
 
 test "native: waking an idle trim candidate unlinks it before stack reuse" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var driver: Driver = undefined;
     try driver.init(testing.allocator, 7, .{ .max_tasks = 1, .stack_size = .fromRaw(512 << 10), .offload = .none });
     defer driver.deinit();
@@ -961,7 +961,7 @@ test "native: waking an idle trim candidate unlinks it before stack reuse" {
 }
 
 test "native: shared idle trim survives head middle and tail candidate cancellation" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     for ([_]usize{ 0, 1, 3 }) |canceled| {
         var driver: Driver = undefined;
         try driver.init(testing.allocator, 7, .{ .max_tasks = 4, .stack_size = .fromRaw(512 << 10), .offload = .none });
@@ -986,7 +986,7 @@ test "native: shared idle trim survives head middle and tail candidate cancellat
 }
 
 test "native: a runtime ended inside a worker's trim window stops that timer on the worker, the thread that owns its loop" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     // A trim timer outlives its candidate by up to a second. One armed on a
     // worker's loop at the end was canceled from the thread ending the
     // runtime, which does not own that loop. Rounds until a worker's is armed
@@ -1021,7 +1021,7 @@ fn drainCanceledPayload(socket: Io.net.Socket) !void {
     }
 }
 test "native: canceling native zero-copy sends drains ownership before poisoning payloads" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var loop: Loop = undefined;
     loop.init(testing.allocator, .{ .backend = .io_uring, .max_ops = 8, .zero_copy_min = .fromRaw(1) }) catch |err| switch (err) {
         error.BackendUnavailable => return error.SkipZigTest,

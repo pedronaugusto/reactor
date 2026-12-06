@@ -16,7 +16,7 @@ fn run(io: Io) !void {
     try testing.expectEqual(@as(u32, 3), marker);
 }
 test "V6 SEH unwinds finally and finds its handler after a fiber suspension" {
-    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     var runtime: Runtime = undefined;
     try runtime.init(testing.allocator, .{ .workers = 0, .max_tasks = 8 });
     defer runtime.deinit();

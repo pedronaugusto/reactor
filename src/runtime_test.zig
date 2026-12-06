@@ -70,7 +70,7 @@ test "a stack the system refuses to make usable refuses the spawn, and a later s
     // first commit's mprotect fails there with EACCES. (A hole in the range
     // is no refusal on FreeBSD, whose mprotect skips it.) Windows releases
     // a reservation only whole, and OpenBSD commits by mapping in place.
-    if (builtin.os.tag == .windows or builtin.os.tag == .openbsd) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows or builtin.target.os.tag == .openbsd) return error.SkipZigTest;
     var d: Driver = undefined;
     try d.init(testing.allocator, 3, .{ .max_tasks = 2, .stack_size = .fromRaw(256 << 10), .offload = .none });
     defer d.deinit();
@@ -402,7 +402,7 @@ fn connectBriefly(io: Io, rounds: usize, failures: *std.atomic.Value(u32)) Io.Ca
 test "a deadline's timer is disarmed on the processor that armed it, wherever its task was woken" {
     try skipWithoutFibers();
     // The runtime makes its own sockets only where it has a backend.
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var t: Threads = undefined;
     try t.init(testing.allocator, .{ .workers = 3, .max_tasks = 128, .stack_size = .fromRaw(256 << 10) });
     defer t.deinit();
@@ -491,7 +491,7 @@ test "process spawn on a lane has space for std's temporary arena" {
     try t.init(testing.allocator, .{ .workers = 0, .max_tasks = 16, .stack_size = .fromRaw(256 << 10) });
     defer t.deinit();
     const io = t.io();
-    var child = try std.process.spawn(io, .{ .argv = if (builtin.os.tag == .windows) &.{ "C:\\Windows\\System32\\cmd.exe", "/c", @as([4096]u8, @splat(' ')) ++ "exit 0" } else &.{ "/bin/sh", "-c", @as([4096]u8, @splat(' ')) ++ "exit 0" } });
+    var child = try std.process.spawn(io, .{ .argv = if (builtin.target.os.tag == .windows) &.{ "C:\\Windows\\System32\\cmd.exe", "/c", @as([4096]u8, @splat(' ')) ++ "exit 0" } else &.{ "/bin/sh", "-c", @as([4096]u8, @splat(' ')) ++ "exit 0" } });
     errdefer child.kill(io);
     try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(io));
 }
@@ -580,9 +580,9 @@ test "global lane completions wake a host driving the home loop" {
 
 fn capturedChild(io: Io) !void {
     for (0..4) |mask| {
-        const commands = if (builtin.os.tag == .windows) [_][]const u8{ "exit 0", "echo output", "echo error 1>&2", "echo output & echo error 1>&2" } else [_][]const u8{ "exit 0", "printf output", "printf error >&2", "printf output; printf error >&2" };
+        const commands = if (builtin.target.os.tag == .windows) [_][]const u8{ "exit 0", "echo output", "echo error 1>&2", "echo output & echo error 1>&2" } else [_][]const u8{ "exit 0", "printf output", "printf error >&2", "printf output; printf error >&2" };
         const result = try std.process.run(testing.allocator, io, .{
-            .argv = if (builtin.os.tag == .windows) &.{ "cmd.exe", "/c", commands[mask] } else &.{ "/bin/sh", "-c", commands[mask] },
+            .argv = if (builtin.target.os.tag == .windows) &.{ "cmd.exe", "/c", commands[mask] } else &.{ "/bin/sh", "-c", commands[mask] },
             .timeout = .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } },
         });
         defer testing.allocator.free(result.stdout);

@@ -18,7 +18,7 @@ const small: reactor.Runtime.Options = .{ .max_tasks = 64, .stack_size = .fromRa
 
 const size = 1 << 20;
 
-const backends: []const reactor.Runtime.Options = switch (builtin.os.tag) {
+const backends: []const reactor.Runtime.Options = switch (builtin.target.os.tag) {
     .linux => &.{ with(.io_uring), with(.epoll) },
     else => &.{with(.kqueue)},
 };

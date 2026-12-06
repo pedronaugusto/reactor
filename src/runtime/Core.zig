@@ -45,14 +45,14 @@ root: Task,
 futex: futexes.Table = .{},
 lanes: Lanes,
 lookup: Lookup,
-jobs: if (builtin.os.tag == .windows) Notifications else void,
+jobs: if (builtin.target.os.tag == .windows) Notifications else void,
 /// The home processor's scheduler runs here while the root waits.
 started: Raised = .{},
 stderr: Stderr = .{},
 csprngs: []Io.Threaded.Csprng,
 /// io_uring: the files this runtime opened and has not closed, which alone
 /// its rings hold as fixed files.
-kept: if (builtin.os.tag == .linux) Loop.Kept else void,
+kept: if (builtin.target.os.tag == .linux) Loop.Kept else void,
 
 const home_stack_size = 256 << 10;
 
@@ -98,7 +98,7 @@ pub const Backends = struct {
 /// thread. The calling thread becomes the home thread. `c` must not move.
 pub fn init(c: *Core, gpa: Allocator, options: Options, how: Construction, vtable: *const Io.VTable) InitError!void {
     if (comptime !Scheduler.supported) return error.BackendUnavailable;
-    const workers: u16 = options.workers orelse options_.defaultWorkers(builtin.os.tag, std.Thread.getCpuCount() catch 1);
+    const workers: u16 = options.workers orelse options_.defaultWorkers(builtin.target.os.tag, std.Thread.getCpuCount() catch 1);
     // The home processor and one for each worker: the count is the caller's, to its top.
     const count = (aegis.int.Checked(u16).init(workers).add(1) catch return error.SystemResources).raw();
     c.* = .{
@@ -112,9 +112,9 @@ pub fn init(c: *Core, gpa: Allocator, options: Options, how: Construction, vtabl
         .lookup = undefined,
         .jobs = undefined,
         .csprngs = undefined,
-        .kept = if (builtin.os.tag == .linux) try .init(gpa) else {},
+        .kept = if (builtin.target.os.tag == .linux) try .init(gpa) else {},
     };
-    errdefer if (builtin.os.tag == .linux) c.kept.deinit(gpa);
+    errdefer if (builtin.target.os.tag == .linux) c.kept.deinit(gpa);
     errdefer gpa.free(c.processors);
     c.csprngs = try gpa.alloc(Io.Threaded.Csprng, count);
     errdefer gpa.free(c.csprngs);
@@ -145,13 +145,13 @@ pub fn init(c: *Core, gpa: Allocator, options: Options, how: Construction, vtabl
     };
 
     var made: usize = 0;
-    if (builtin.os.tag == .windows) c.jobs = try Notifications.init(gpa, options.max_jobs);
-    errdefer if (builtin.os.tag == .windows) c.jobs.deinit(gpa);
+    if (builtin.target.os.tag == .windows) c.jobs = try Notifications.init(gpa, options.max_jobs);
+    errdefer if (builtin.target.os.tag == .windows) c.jobs.deinit(gpa);
     errdefer for (c.processors[0..made]) |*p| p.loop.backend.deinit(gpa);
     for (c.processors, 0..) |*p, i| {
         p.* = .{ .scheduler = &c.scheduler, .index = @intCast(i), .loop = undefined };
         try c.buildLoop(p, how);
-        if (comptime builtin.os.tag == .windows and Scheduler.supported) if (p.loop.backend == .iocp) {
+        if (comptime builtin.target.os.tag == .windows and Scheduler.supported) if (p.loop.backend == .iocp) {
             p.loop.backend.iocp.notifications = &c.jobs;
         };
         loop_internal.setBatchSink(&p.loop, .{ .context = c, .complete = batch.completed });
@@ -160,7 +160,7 @@ pub fn init(c: *Core, gpa: Allocator, options: Options, how: Construction, vtabl
     // A handle's entries arrive on one port for its life; the home loop's
     // is served only while the root waits in the runtime. With workers,
     // the handles it binds go to the first worker's port.
-    if (comptime builtin.os.tag == .windows and Scheduler.supported) if (c.processors.len > 1 and c.processors[0].loop.backend == .iocp) {
+    if (comptime builtin.target.os.tag == .windows and Scheduler.supported) if (c.processors.len > 1 and c.processors[0].loop.backend == .iocp) {
         c.processors[0].loop.backend.iocp.binds_to = c.processors[1].loop.backend.iocp.port;
     };
 
@@ -232,7 +232,7 @@ fn buildLoop(c: *Core, p: *Processor, how: Construction) InitError!void {
             .sqpoll = c.options.sqpoll,
             .zero_copy_min = c.options.zero_copy_min,
             .registered_pools = c.options.registered_pools,
-            .kept = if (builtin.os.tag == .linux) &c.kept else null,
+            .kept = if (builtin.target.os.tag == .linux) &c.kept else null,
             .owner = if (p.index == 0) .caller else .adopter,
         }),
         .custom => |custom| loop_internal.initWith(&p.loop, c.gpa, .{ .custom = custom.backends.backendFor(custom.backends, p.index) }, custom.clock, 1 << 16),
@@ -321,8 +321,8 @@ pub fn deinit(c: *Core) void {
     c.home_stack.deinit();
     c.scheduler.stacks.deinit();
     c.scheduler.records.deinit(c.gpa);
-    if (builtin.os.tag == .windows) c.jobs.deinit(c.gpa);
-    if (builtin.os.tag == .linux) c.kept.deinit(c.gpa);
+    if (builtin.target.os.tag == .windows) c.jobs.deinit(c.gpa);
+    if (builtin.target.os.tag == .linux) c.kept.deinit(c.gpa);
     c.gpa.free(c.csprngs);
     c.gpa.free(c.processors);
     c.* = undefined;

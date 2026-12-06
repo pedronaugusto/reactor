@@ -49,7 +49,7 @@ pub const Keepalive = union(enum) {
 /// it once connected, and a listen asking for it is `OptionUnsupported`
 /// (`setOptions` gives an accepted socket its own). Winsock applies
 /// `SO_SNDBUF` once connected too.
-pub const send_buffer_when_connected = builtin.os.tag == .windows;
+pub const send_buffer_when_connected = builtin.target.os.tag == .windows;
 
 /// The options to set; a null field leaves the system's setting.
 pub const Options = struct {

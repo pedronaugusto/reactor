@@ -15,7 +15,7 @@ fn Return(comptime name: []const u8) type {
 }
 
 pub fn call(comptime name: []const u8, core: *Core, args: anytype) ?Return(name) {
-    if (comptime builtin.os.tag != .linux) return null;
+    if (comptime builtin.target.os.tag != .linux) return null;
     const opening = comptime std.mem.eql(u8, name, "dirOpenFile") or std.mem.eql(u8, name, "dirCreateFile") or std.mem.eql(u8, name, "dirOpenDir");
     const metadata = comptime std.mem.eql(u8, name, "dirStat") or std.mem.eql(u8, name, "dirStatFile") or std.mem.eql(u8, name, "fileStat");
     if (comptime !opening and !metadata) return null;

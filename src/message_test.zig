@@ -12,7 +12,7 @@ const reactor = @import("reactor.zig");
 const message = reactor.net.message;
 const supported = @import("Scheduler.zig").supported;
 
-const is_windows = builtin.os.tag == .windows;
+const is_windows = builtin.target.os.tag == .windows;
 
 fn ms(n: i64) Io.Timeout {
     return .{ .duration = .{ .raw = .fromMilliseconds(n), .clock = .awake } };
@@ -22,7 +22,7 @@ const small: reactor.Runtime.Options = .{ .max_tasks = 256, .stack_size = .fromR
 
 /// Where a control message's data starts, as `CMSG_DATA` puts it: the header
 /// rounded up to a long, or to four bytes on Darwin.
-const data_at = std.mem.alignForward(usize, @sizeOf(posix.system.cmsghdr), if (is_windows or builtin.os.tag.isDarwin()) 4 else @sizeOf(c_long));
+const data_at = std.mem.alignForward(usize, @sizeOf(posix.system.cmsghdr), if (is_windows or builtin.target.os.tag.isDarwin()) 4 else @sizeOf(c_long));
 
 /// A control message holding one descriptor.
 const Rights = extern struct {

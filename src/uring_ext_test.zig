@@ -19,7 +19,7 @@ const native = @import("ext/native.zig");
 const shakedown = @import("shakedown");
 
 fn runtime(r: *Runtime, workers: u16) !void {
-    if (builtin.os.tag != .linux or !supported) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux or !supported) return error.SkipZigTest;
     r.init(testing.allocator, .{ .workers = workers, .max_tasks = 512, .stack_size = .fromRaw(256 << 10) }) catch |err| switch (err) {
         error.BackendUnavailable => return error.SkipZigTest,
         else => |e| return e,
@@ -46,7 +46,7 @@ fn writeSoon(io: Io, fd: posix.fd_t) Io.Cancelable!void {
 }
 
 test "a native wait on io_uring reports the member another task made ready" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 2);
     defer r.deinit();
@@ -76,7 +76,7 @@ fn waitWake(io: Io, w: *reactor.Wake) reactor.WaitError!void {
 }
 
 test "a Wake from a thread outside the runtime ends a task's native wait; a cancel ends another" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 1);
     defer r.deinit();
@@ -92,7 +92,7 @@ test "a Wake from a thread outside the runtime ends a task's native wait; a canc
 }
 
 test "a process is waited for on its pidfd in the loop, and a child's own wait reaps it there" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 1);
     defer r.deinit();
@@ -108,7 +108,7 @@ test "a process is waited for on its pidfd in the loop, and a child's own wait r
 }
 
 test "a signal is delivered to a runtime task waiting for it" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 1);
     defer r.deinit();
@@ -133,7 +133,7 @@ fn tcpPair(io: Io) ![2]Io.net.Stream {
 }
 
 test "a receiver on io_uring reads into the pool once the socket is readable" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 1);
     defer r.deinit();
@@ -153,7 +153,7 @@ test "a receiver on io_uring reads into the pool once the socket is readable" {
 }
 
 test "native provided buffers survive a receive timeout and return after detach" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 0);
     defer r.deinit();
@@ -177,7 +177,7 @@ test "native provided buffers survive a receive timeout and return after detach"
 }
 
 test "closing a file removes an idle registration on another ring" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     const Cached = struct {
         const Self = @This();
         errand: Scheduler.Errand = .{ .run = run },
@@ -215,7 +215,7 @@ test "closing a file removes an idle registration on another ring" {
 }
 
 test "a native deadline ends a read in the kernel, poisons the socket, and nothing writes the buffer after" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 0);
     defer r.deinit();
@@ -240,7 +240,7 @@ test "a native deadline ends a read in the kernel, poisons the socket, and nothi
 }
 
 test "resolve on a runtime is bounded inline; blocking runs on a lane" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 1);
     defer r.deinit();
@@ -272,7 +272,7 @@ fn laneTask(io: Io, done: *std.atomic.Value(bool)) void {
 }
 
 test "a host waiting on the runtime's handle is woken when a lane call ends" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 0);
     defer r.deinit();
@@ -335,7 +335,7 @@ fn conformance(io: Io, failure: *shakedown.conformance.Failure, done: *std.atomi
 }
 
 test "a runtime with no thread of its own runs the conformance suite in 1 ms frames, and starts no thread" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     if (!supported) return error.SkipZigTest;
     const before = try threadSnapshot();
     var r: Runtime = undefined;
@@ -381,7 +381,7 @@ fn rawMultishot(_: void, sqe: *std.os.linux.io_uring_sqe) void {
 }
 
 test "kernel submit returns one completion and rejects a multishot lifetime" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 0);
     defer r.deinit();
@@ -390,7 +390,7 @@ test "kernel submit returns one completion and rejects a multishot lifetime" {
 }
 
 test "kernel submit reaps a timed out read before its buffer is poisoned" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 0);
     defer r.deinit();
@@ -412,7 +412,7 @@ fn pendingRead(io: Io, socket: Io.net.Socket.Handle, timeout: Io.Timeout) !usize
 }
 
 test "a socket close reports EOF while unrelated reads remain pending" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 0);
     defer r.deinit();
@@ -457,7 +457,7 @@ fn acceptOnProcessor(io: Io, server: *Io.net.Server, owner: *Scheduler.Processor
 }
 
 test "a listener's queued connection follows a consumer on another processor" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var r: Runtime = undefined;
     try runtime(&r, 1);
     defer r.deinit();
@@ -480,7 +480,7 @@ test "a listener's queued connection follows a consumer on another processor" {
 }
 
 test "a native receive alone returns from a loop waiting for a completion" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     const linux = std.os.linux;
     const Loop = @import("Loop.zig");
     const BufferRing = @import("sys/BufferRing.zig");
@@ -527,7 +527,7 @@ test "a native receive alone returns from a loop waiting for a completion" {
 }
 
 test "provided buffer pools register before startup and during worker adoption" {
-    if (builtin.os.tag != .linux or !supported) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux or !supported) return error.SkipZigTest;
     for (0..16) |_| {
         var r: Runtime = undefined;
         r.init(testing.allocator, .{ .workers = 3, .max_tasks = 8 }) catch |err| switch (err) {
@@ -548,7 +548,7 @@ test "provided buffer pools register before startup and during worker adoption" 
 }
 
 test "a completion whose key names nothing of the ring's is refused, counted, and never followed" {
-    if (builtin.os.tag != .linux or !supported) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux or !supported) return error.SkipZigTest;
     const Loop = @import("Loop.zig");
     const Uring = @import("backend/Uring.zig");
     const op = @import("backend/op.zig");

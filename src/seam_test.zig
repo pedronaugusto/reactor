@@ -38,7 +38,7 @@ test "a peek under a hooked Io answers nothing; on the system it looks" {
     var s: seam_testing.Seam = undefined;
     s.init(io);
     try testing.expectEqual(@as(?reactor.net.Peek, null), reactor.net.peek(s.io(), accepted.socket.handle));
-    const system: ?reactor.net.Peek = if (builtin.os.tag == .windows or builtin.os.tag == .wasi) null else .idle;
+    const system: ?reactor.net.Peek = if (builtin.target.os.tag == .windows or builtin.target.os.tag == .wasi) null else .idle;
     try testing.expectEqual(system, reactor.net.peek(io, accepted.socket.handle));
 }
 
@@ -244,7 +244,7 @@ fn messagesThrough(base: Io) !void {
 }
 
 test "messages under a hooked Io are the simulation's reads and writes: no raw call on its sockets" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     const sim = try shakedown.Sim.init(testing.allocator, .{ .watchdog = null });
     defer sim.deinit();
     try finished(sim.run(messagesThrough, .{sim.io()}));
@@ -319,7 +319,7 @@ fn everyEntry(base: Io) !void {
     receiver.release(bytes);
 
     // Messages, where the system has them.
-    if (builtin.os.tag != .windows) try messagesOn(io, client.handle, c.socket.handle);
+    if (builtin.target.os.tag != .windows) try messagesOn(io, client.handle, c.socket.handle);
 
     // A Unix socket.
     if (Io.net.has_unix_sockets) {
@@ -417,10 +417,10 @@ fn everyWait(base: Io) !void {
     try testing.expectError(error.Unsupported, reactor.wait(io, .{ .writable = accepted.socket.handle }, .none));
     try testing.expectError(error.Unsupported, reactor.waitAny(io, &.{ .{ .wake = &wake }, .{ .readable = accepted.socket.handle } }, .none));
     try testing.expectError(error.Unsupported, reactor.wait(io, .{ .priority = accepted.socket.handle }, .none));
-    try testing.expectError(error.Unsupported, reactor.Process.open(io, if (builtin.os.tag == .windows) std.os.windows.GetCurrentProcess() else 1));
+    try testing.expectError(error.Unsupported, reactor.Process.open(io, if (builtin.target.os.tag == .windows) std.os.windows.GetCurrentProcess() else 1));
     try testing.expectError(error.Unsupported, reactor.Signals.start(io, &.{.interrupt}));
     try testing.expectError(error.Unsupported, reactor.Job.attach(io, @ptrFromInt(8)));
-    if (builtin.os.tag == .windows) try testing.expectError(error.Unsupported, reactor.wait(io, .{ .object = @ptrFromInt(8) }, .none));
+    if (builtin.target.os.tag == .windows) try testing.expectError(error.Unsupported, reactor.wait(io, .{ .object = @ptrFromInt(8) }, .none));
 }
 
 test "every wait of reactor under a hooked Io is the Io's own, reaching no system call, on every target" {

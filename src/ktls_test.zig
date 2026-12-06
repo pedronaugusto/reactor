@@ -18,7 +18,7 @@ const reactor = @import("reactor.zig");
 const message = reactor.net.message;
 const supported = @import("Scheduler.zig").supported;
 
-const is_linux = builtin.os.tag == .linux;
+const is_linux = builtin.target.os.tag == .linux;
 
 const sol_tls = 282;
 const tls_tx = 1;

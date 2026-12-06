@@ -57,7 +57,7 @@ pub fn descriptors(entries: []const Entry, wait: Millis) Error!?usize {
     return null;
 }
 
-const darwin = builtin.os.tag.isDarwin();
+const darwin = builtin.target.os.tag.isDarwin();
 
 /// The descriptors `select` takes in its default sets.
 const select_limit = 1024;

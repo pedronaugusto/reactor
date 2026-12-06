@@ -22,7 +22,7 @@ test "R1 native child wait uses no inline wait lane" {
     try init(&r);
     defer r.deinit();
     var child = try std.process.spawn(testing.io, .{
-        .argv = if (builtin.os.tag == .windows) &.{ "cmd.exe", "/c", "exit 7" } else &.{ "/bin/sh", "-c", "sleep 0.02; exit 7" },
+        .argv = if (builtin.target.os.tag == .windows) &.{ "cmd.exe", "/c", "exit 7" } else &.{ "/bin/sh", "-c", "sleep 0.02; exit 7" },
         .stdin = .ignore,
         .stdout = .ignore,
         .stderr = .ignore,
@@ -34,7 +34,7 @@ test "R1 native child wait uses no inline wait lane" {
 }
 
 test "R1 native open and stat use no inline file lane" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var r: Runtime = undefined;
     try init(&r);
     defer r.deinit();
@@ -62,7 +62,7 @@ noinline fn deepPark(io: Io, address: *usize) Io.Cancelable!u8 {
 }
 
 test "R1 ended deep stacks stay warm through immediate recycling" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     var d: Driver = undefined;
     try d.init(testing.allocator, 1, .{ .max_tasks = 8, .stack_size = .fromRaw(512 << 10), .offload = .none });
     defer d.deinit();
@@ -82,7 +82,7 @@ fn idleStopGuard(done: *std.atomic.Value(bool)) void {
     std.process.exit(97);
 }
 test "R1 stopping idle ring workers needs no subsequent source poll" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var r: Runtime = undefined;
     r.init(testing.allocator, .{ .workers = 2, .backend = .io_uring, .max_tasks = 16 }) catch |err| switch (err) {
         error.BackendUnavailable => return error.SkipZigTest,
@@ -101,7 +101,7 @@ test "R1 stopping idle ring workers needs no subsequent source poll" {
 }
 
 test "R1 Linux dialing binds an interface without Threaded name lookup" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     const name = try Io.net.Interface.Name.fromSlice("lo");
     const selected = try name.resolve(testing.io);
     var server = try (Io.net.IpAddress{ .ip4 = .loopback(0) }).listen(testing.io, .{});
@@ -278,7 +278,7 @@ const CrossRuntime = struct {
     }
     fn sender(c: *CrossRuntime) Io.ConcurrentError!bool {
         const p = Scheduler.processor().?;
-        const before = if (comptime builtin.os.tag == .linux)
+        const before = if (comptime builtin.target.os.tag == .linux)
             if (p.loop.backend == .io_uring) p.loop.backend.io_uring.ring.sq.sqe_tail else 0
         else
             0;
@@ -290,7 +290,7 @@ const CrossRuntime = struct {
             },
             .spawn => c.future = try c.io.concurrent(owner, .{}),
         }
-        const after = if (comptime builtin.os.tag == .linux)
+        const after = if (comptime builtin.target.os.tag == .linux)
             if (p.loop.backend == .io_uring) p.loop.backend.io_uring.ring.sq.sqe_tail else 0
         else
             0;

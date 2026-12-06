@@ -322,7 +322,7 @@ fn closedUnder(tag: Io.Operation.Tag) Io.Operation.Result {
 /// Windows: device control's result, a status block. Elsewhere device
 /// control never waits in a batch.
 fn device(comptime status: []const u8) Io.Operation.Result {
-    if (builtin.os.tag == .windows) return .{ .device_io_control = .{ .u = .{ .Status = @field(std.os.windows.NTSTATUS, status) }, .Information = 0 } };
+    if (builtin.target.os.tag == .windows) return .{ .device_io_control = .{ .u = .{ .Status = @field(std.os.windows.NTSTATUS, status) }, .Information = 0 } };
     unreachable; // unreachable: device control waits in a batch only on Windows
 }
 
@@ -423,7 +423,7 @@ pub fn completed(context: *anyopaque, token: pending.Token, outcome: pending.Out
 /// A fresh one-operation timed batch can use the loop's linked timeout.
 /// Leave its submission intact until all kernel completions are drained.
 fn awaitSingle(s: *Scheduler, batch: *Io.Batch, timeout: Io.Timeout) Io.Batch.AwaitConcurrentError!bool {
-    if (comptime builtin.os.tag != .linux) return false;
+    if (comptime builtin.target.os.tag != .linux) return false;
     if (timeout == .none or batch.pending.head != .none or batch.completed.head != .none or batch.submitted.head == .none or batch.submitted.head != batch.submitted.tail) return false;
     const p = Scheduler.processor().?;
     if (p.loop.backend != .io_uring or !p.loop.backend.io_uring.features.linked_timeout) return false;

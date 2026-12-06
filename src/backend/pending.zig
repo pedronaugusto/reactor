@@ -13,7 +13,7 @@ const net = Io.net;
 
 pub const Pending = Io.Operation.Storage.Pending;
 
-const is_windows = builtin.os.tag == .windows;
+const is_windows = builtin.target.os.tag == .windows;
 
 /// A batch on a runtime holds at most this many operations.
 pub const max_operations = 1 << 16;

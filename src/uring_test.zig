@@ -14,7 +14,7 @@ const timer_testing = @import("testing/timer.zig");
 const supported = @import("Scheduler.zig").supported;
 
 fn runtime(r: *Runtime, workers: u16) !void {
-    if (builtin.os.tag != .linux or !supported) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux or !supported) return error.SkipZigTest;
     r.init(testing.allocator, .{ .workers = workers, .max_tasks = 512, .stack_size = .fromRaw(256 << 10) }) catch |err| switch (err) {
         error.BackendUnavailable => return error.SkipZigTest,
         else => |e| return e,
@@ -97,7 +97,7 @@ fn readOne(io: Io, socket: net.Socket.Handle, buffer: []u8) (Io.Cancelable || Io
 }
 
 test "a socket write the send buffer has room for is made at once; one that would wait goes to the ring" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     const linux = std.os.linux;
     var l: Loop = undefined;
     l.init(testing.allocator, .{ .backend = .io_uring }) catch |err| switch (err) {
@@ -182,7 +182,7 @@ test "a positional write, a sync and a positional read of a file" {
 }
 
 test "the loop alone: a timer and a wake, completions reaped" {
-    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var l: Loop = undefined;
     l.init(testing.allocator, .{}) catch |err| switch (err) {
         error.BackendUnavailable => return error.SkipZigTest,

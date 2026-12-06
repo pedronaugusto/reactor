@@ -23,7 +23,7 @@ const epoll_poller = @import("backend/readiness/Epoll.zig");
 const calls = @import("backend/readiness/calls.zig");
 
 /// The readiness backends this system has.
-const readiness: []const Loop.Backend = switch (builtin.os.tag) {
+const readiness: []const Loop.Backend = switch (builtin.target.os.tag) {
     .linux => &.{.epoll},
     .macos, .ios, .tvos, .watchos, .visionos, .freebsd, .netbsd, .openbsd, .dragonfly => &.{.kqueue},
     else => &.{},
@@ -31,7 +31,7 @@ const readiness: []const Loop.Backend = switch (builtin.os.tag) {
 
 /// Every backend this system has: Windows' IOCP over AFD among them, so
 /// each backend test runs there too.
-const all: []const Loop.Backend = switch (builtin.os.tag) {
+const all: []const Loop.Backend = switch (builtin.target.os.tag) {
     .linux => &.{ .io_uring, .epoll },
     .windows => &.{.iocp},
     else => readiness,
@@ -330,7 +330,7 @@ fn writeLater(io: Io, file: Io.File, bytes: []const u8) !void {
 test "a pipe in blocking mode is read when it is ready, and written in pieces it takes whole" {
     // A POSIX pipe's blocking mode: Windows has no `pipe2`; its pipes are
     // pipe_test's, handoff_test's and native_test's.
-    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     for (all) |backend| {
         var r: Runtime = undefined;
         try runtime(&r, backend, 1);
@@ -448,7 +448,7 @@ test "a stream read fills every buffer it is given, a reader's slice and then it
 
         // A POSIX pipe, the same. Windows has no `pipe2`; its pipes are
         // pipe_test's, handoff_test's and native_test's.
-        if (comptime builtin.os.tag != .windows) {
+        if (comptime builtin.target.os.tag != .windows) {
             const fds = try std.Io.Threaded.pipe2(.{ .CLOEXEC = true });
             const read_end: Io.File = .{ .handle = fds[0], .flags = .{ .nonblocking = false } };
             const write_end: Io.File = .{ .handle = fds[1], .flags = .{ .nonblocking = false } };
@@ -653,7 +653,7 @@ test "a connect to a port nobody listens on is refused" {
 }
 
 test "a Unix path past a socket address's room is not found on each backend, never cut short to name another" {
-    if (!net.has_unix_sockets or builtin.os.tag == .windows) return error.SkipZigTest;
+    if (!net.has_unix_sockets or builtin.target.os.tag == .windows) return error.SkipZigTest;
     const gpa = testing.allocator;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -867,7 +867,7 @@ fn expectReady(l: *Loop, w: Loop.Waitable) !void {
 }
 
 test "a wait on a descriptor that is not open is ready, as a poll says, and does not panic" {
-    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     for (all) |backend| {
         var l: Loop = undefined;
         try loopOf(&l, backend);
@@ -884,7 +884,7 @@ test "a wait on a descriptor that is not open is ready, as a poll says, and does
 }
 
 test "a stream read or write on a descriptor that is not open reports it, as Threaded does" {
-    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     for (all) |backend| {
         var l: Loop = undefined;
         try loopOf(&l, backend);
@@ -912,7 +912,7 @@ test "a stream read or write on a descriptor that is not open reports it, as Thr
 }
 
 test "a wait on a descriptor that is not open is ready on a runtime and on Threaded" {
-    if (comptime builtin.os.tag == .windows) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     try reactor.wait(testing.io, .{ .readable = -1 }, .none);
     try reactor.wait(testing.io, .{ .writable = -1 }, .none);
     for (all) |backend| {

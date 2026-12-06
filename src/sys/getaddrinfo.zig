@@ -8,7 +8,7 @@ const Io = std.Io;
 const IpAddress = Io.net.IpAddress;
 
 /// Whether this target has it.
-pub const available = builtin.link_libc and builtin.os.tag != .windows;
+pub const available = builtin.link_libc and builtin.target.os.tag != .windows;
 
 /// getaddrinfo's failures, by std's lookup names: no such name, or none of
 /// the family (`EAI_NONAME`, `EAI_NODATA`); no usable answer from the

@@ -23,7 +23,7 @@ pub const Op = struct {
     state: State = .{},
     /// Absolute deadline, linked in the kernel where supported. Other
     /// backends are timed by the runtime's wheel.
-    linked: if (builtin.os.tag == .linux) Linked else void = if (builtin.os.tag == .linux) .{} else {},
+    linked: if (builtin.target.os.tag == .linux) Linked else void = if (builtin.target.os.tag == .linux) .{} else {},
 };
 
 /// A deadline in the operation's own bytes: sixteen of them, where an
@@ -93,7 +93,7 @@ pub const Waitable = union(enum) {
     /// epoll only: kqueue has no filter for it, and Windows no such event.
     priority: Io.File.Handle,
     /// Windows: a waitable kernel object.
-    object: if (builtin.os.tag == .windows) std.os.windows.HANDLE else noreturn,
+    object: if (builtin.target.os.tag == .windows) std.os.windows.HANDLE else noreturn,
 
     pub const Error = error{ Unsupported, Unexpected };
 };
@@ -188,7 +188,7 @@ pub const State = struct {
 
     /// Kernel ownership beyond the primary CQE: linked timeout and
     /// SEND_ZC notification must both settle before the frame is freed.
-    uring: if (builtin.os.tag == .linux) UringState else struct { timeout_pending: bool = false, timed_out: bool = false } = .{},
+    uring: if (builtin.target.os.tag == .linux) UringState else struct { timeout_pending: bool = false, timed_out: bool = false } = .{},
 
     pub const Storage = union {
         node: Wheel.Node,
@@ -220,10 +220,10 @@ pub const Scratch = union {
 };
 
 /// The backends this system has.
-pub const has_uring = builtin.os.tag == .linux;
-pub const has_iocp = builtin.os.tag == .windows;
-pub const has_epoll = builtin.os.tag == .linux;
-pub const has_kqueue = switch (builtin.os.tag) {
+pub const has_uring = builtin.target.os.tag == .linux;
+pub const has_iocp = builtin.target.os.tag == .windows;
+pub const has_epoll = builtin.target.os.tag == .linux;
+pub const has_kqueue = switch (builtin.target.os.tag) {
     .macos, .ios, .tvos, .watchos, .visionos, .freebsd, .netbsd, .openbsd, .dragonfly => true,
     else => false,
 };

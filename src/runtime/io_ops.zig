@@ -40,7 +40,7 @@ fn native(r: *Core) bool {
 }
 
 fn iocp(r: *Core) bool {
-    return builtin.os.tag == .windows and r.backendKind() == .iocp;
+    return builtin.target.os.tag == .windows and r.backendKind() == .iocp;
 }
 
 fn onLane(r: *Core, comptime lane: Lanes.Lane, comptime name: []const u8, args: anytype) @typeInfo(@typeInfo(@FieldType(Io.VTable, name)).pointer.child).@"fn".return_type.? {
@@ -112,7 +112,7 @@ pub fn operate(userdata: ?*anyopaque, operation: Io.Operation) Io.Cancelable!Io.
 }
 
 fn deviceOverlapped(d: Io.Operation.DeviceIoControl) bool {
-    if (builtin.os.tag != .windows) return false;
+    if (builtin.target.os.tag != .windows) return false;
     return d.file.flags.nonblocking;
 }
 
@@ -132,7 +132,7 @@ fn failure(operation: Io.Operation) Io.Operation.Result {
         .net_write => .{ .net_write = error.SystemResources },
         .net_receive => .{ .net_receive = .{ error.SystemResources, 0 } },
         .net_send => .{ .net_send = .{ error.SystemResources, 0 } },
-        .device_io_control => if (builtin.os.tag == .windows) .{ .device_io_control = .{ .u = .{ .Status = .INSUFFICIENT_RESOURCES }, .Information = 0 } } else unreachable, // unreachable: off Windows device control runs borrowed
+        .device_io_control => if (builtin.target.os.tag == .windows) .{ .device_io_control = .{ .u = .{ .Status = .INSUFFICIENT_RESOURCES }, .Information = 0 } } else unreachable, // unreachable: off Windows device control runs borrowed
     };
 }
 
@@ -192,7 +192,7 @@ pub fn fileReadPositional(userdata: ?*anyopaque, file: Io.File, data: []const []
 /// Null when the data is not cached or the call fails otherwise, which the
 /// ring then reports as std would.
 fn cachedRead(fd: Io.File.Handle, buffer: []u8, offset: u64) ?usize {
-    if (builtin.os.tag != .linux) return null;
+    if (builtin.target.os.tag != .linux) return null;
     const linux = std.os.linux;
     const iov: [1]posix.iovec = .{.{ .base = buffer.ptr, .len = buffer.len }};
     const rc = linux.preadv2(fd, &iov, iov.len, @bitCast(offset), linux.RWF.NOWAIT);
@@ -238,7 +238,7 @@ pub fn fileClose(userdata: ?*anyopaque, files: []const Io.File) void {
     const r = Core.running(userdata);
     // No ring makes a slot for these from here on; the close below takes
     // down the slots they have.
-    if (comptime builtin.os.tag == .linux) for (files) |f| r.kept.forget(f.handle);
+    if (comptime builtin.target.os.tag == .linux) for (files) |f| r.kept.forget(f.handle);
     if (iocp(r)) {
         for (files) |f| closeBound(f.handle);
         return;
@@ -285,7 +285,7 @@ fn closeOnRing(r: *Core, handle: Io.File.Handle) void {
 /// closes it, forgetting its binding. The calls' entries still arrive at
 /// the ports of the loops that made them.
 fn closeBound(handle: Io.File.Handle) void {
-    if (builtin.os.tag != .windows) unreachable; // unreachable: IOCP is Windows'
+    if (builtin.target.os.tag != .windows) unreachable; // unreachable: IOCP is Windows'
     sys_windows.cancel(handle, null);
     sys_windows.close(handle);
 }
@@ -447,7 +447,7 @@ pub fn netConnectUnix(userdata: ?*anyopaque, address: *const net.UnixAddress) ne
     if (!socket.unixPathFits(address.path)) return error.FileNotFound;
     if (outsideBorrowed(r)) return borrowed(r, "netConnectUnix", .{address});
     if (!net.has_unix_sockets) return error.AddressFamilyUnsupported;
-    if (builtin.os.tag == .windows) {
+    if (builtin.target.os.tag == .windows) {
         // The system refuses an AF_UNIX endpoint AFD is driven for directly,
         // as it refuses std 0.17's `Io.Threaded`. Winsock's provider makes and
         // connects one, answered at once as a Unix socket is, and the handle
@@ -484,13 +484,13 @@ pub fn netConnectUnix(userdata: ?*anyopaque, address: *const net.UnixAddress) ne
 
 pub fn childWait(userdata: ?*anyopaque, child: *std.process.Child) std.process.Child.WaitError!std.process.Child.Term {
     const r = Core.running(userdata);
-    if (builtin.os.tag != .windows) {
+    if (builtin.target.os.tag != .windows) {
         const pipes = takePipes(child);
         defer closePipes(r, pipes);
         return child_ops.childWait(userdata, child);
     }
     if (!iocp(r)) return onLane(r, .wait, "childWait", .{child});
-    if (builtin.os.tag != .windows) unreachable; // unreachable: IOCP is Windows'
+    if (builtin.target.os.tag != .windows) unreachable; // unreachable: IOCP is Windows'
     var o: Loop.Op = .{ .backend = .{ .kind = .{ .wait = .{ .object = child.id.? } } } };
     run(r, &o, .{}) catch |err| switch (err) {
         error.Canceled => return error.Canceled,
@@ -508,7 +508,7 @@ pub fn childWait(userdata: ?*anyopaque, child: *std.process.Child) std.process.C
 
 pub fn childKill(userdata: ?*anyopaque, child: *std.process.Child) void {
     const r = Core.running(userdata);
-    if (builtin.os.tag != .windows) {
+    if (builtin.target.os.tag != .windows) {
         const pipes = takePipes(child);
         defer closePipes(r, pipes);
         const executor = r.lanes.executor(.wait);
@@ -537,7 +537,7 @@ fn closePipes(r: *Core, pipes: [3]?Io.File) void {
 }
 
 fn forgetPipes(child: *const std.process.Child) void {
-    if (builtin.os.tag != .windows) return;
+    if (builtin.target.os.tag != .windows) return;
     inline for (.{ child.stdin, child.stdout, child.stderr }) |pipe| if (pipe) |file| sys_windows.forget(file.handle);
 }
 
@@ -559,7 +559,7 @@ const Kept = struct {
 fn lookupOnLane(lane_io: Io, host_name: net.HostName, options: net.HostName.LookupOptions, kept: *Kept) net.HostName.LookupError!void {
     var addresses: [max_kept]net.IpAddress = undefined;
     var canonical: stub.Name = .{};
-    const n = if (builtin.os.tag == .windows) windows: {
+    const n = if (builtin.target.os.tag == .windows) windows: {
         const result = try lookup_windows.resolve(lane_io, host_name.bytes, options.port, options.family, &addresses, options.canonical_name_buffer);
         kept.canonical = result.canonical;
         break :windows result.count;
@@ -593,7 +593,7 @@ pub fn netLookup(userdata: ?*anyopaque, host_name: net.HostName, resolved: *Io.Q
     const io = r.io();
     defer resolved.close(io);
     var kept: Kept = .{};
-    if (builtin.os.tag == .windows or !getaddrinfo.available) {
+    if (builtin.target.os.tag == .windows or !getaddrinfo.available) {
         try lookupOnLane(io, host_name, options, &kept);
     } else {
         var addresses: [max_kept]net.IpAddress = undefined;

@@ -39,7 +39,7 @@ items: []Group,
 pub const Error = error{ SystemResources, Unexpected } || Allocator.Error;
 
 pub fn init(gpa: Allocator, io: Io, memory: []u8, length: aegis.units.Bytes(u32), buffers: u32) Error!?Groups {
-    if (builtin.os.tag != .linux) return null;
+    if (builtin.target.os.tag != .linux) return null;
     const core = native.runtimeOf(io) orelse return null;
     if (core.backendKind() != .io_uring) return null;
     if (buffers < core.processors.len or buffers > 32768) return error.SystemResources;

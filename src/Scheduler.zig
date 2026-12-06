@@ -29,9 +29,9 @@ pub const Spares = @import("scheduler/Spares.zig").Of(Processor);
 pub const Scheduling = enum { stealing, per_core };
 
 /// Whether this target can run reactor's tasks.
-pub const supported = shuttle.supported and switch (builtin.os.tag) {
+pub const supported = shuttle.supported and switch (builtin.target.os.tag) {
     .linux, .macos, .ios, .tvos, .watchos, .visionos, .freebsd, .netbsd, .openbsd, .dragonfly => true,
-    .windows => builtin.cpu.arch == .x86_64 or builtin.cpu.arch == .aarch64,
+    .windows => builtin.target.cpu.arch == .x86_64 or builtin.target.cpu.arch == .aarch64,
     else => false,
 };
 
@@ -100,7 +100,7 @@ fn processorBit(index: u16) u64 {
 
 /// Whether processor `index`'s kernel queue may hold an operation on `fd`.
 pub fn holds(s: *const Scheduler, index: u16, fd: Io.File.Handle) bool {
-    if (comptime builtin.os.tag == .linux) if (s.processors[index].loop.backend == .io_uring) {
+    if (comptime builtin.target.os.tag == .linux) if (s.processors[index].loop.backend == .io_uring) {
         if (s.processors[index].loop.backend.io_uring.contains(fd)) return true;
     };
     return s.holders[descriptorSlot(fd)].load(.acquire).has(processorBit(index));
@@ -616,7 +616,7 @@ pub const Processor = struct {
         if (t.policy.measured) {
             const depth = stacks_.highWater(p.scheduler.stackOf(t));
             if (p.stack_high_water.load(.monotonic).compare(.fromRaw(depth)) == .lt) p.stack_high_water.store(.fromRaw(depth), .monotonic);
-        } else if (builtin.os.tag != .windows and trimmable) {
+        } else if (builtin.target.os.tag != .windows and trimmable) {
             p.scheduler.trims.arm(&p.loop, p.index, t, &p.scheduler.records, &p.scheduler.stacks, &p.scheduler.shared.stack_trims, t.context.stackPointer());
         }
     }
@@ -976,7 +976,7 @@ pub fn current() ?*Task {
 /// Claims are serialized, but the descriptor tables are atomically readable
 /// by close routing. No ring or owner-only record is touched here.
 pub fn listenerOwner(s: *Scheduler, fd: Io.File.Handle, caller: *Processor) *Processor {
-    if (comptime builtin.os.tag != .linux) return caller;
+    if (comptime builtin.target.os.tag != .linux) return caller;
     if (caller.loop.backend != .io_uring) return caller;
     var claiming = s.listeners.acquire();
     defer claiming.deinit();
@@ -1450,7 +1450,7 @@ pub fn serveThread(s: *Scheduler, first: ?*Processor) void {
         if (heldNow() == p) {
             // This thread owns the loop: its trim timer stops here.
             p.scheduler.trims.stop(p.index);
-            if (comptime builtin.os.tag == .linux) if (p.loop.backend == .io_uring) p.loop.backend.io_uring.drainListeners();
+            if (comptime builtin.target.os.tag == .linux) if (p.loop.backend == .io_uring) p.loop.backend.io_uring.drainListeners();
             leave();
             return;
         }

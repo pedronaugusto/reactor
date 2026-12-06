@@ -24,7 +24,7 @@ const win32 = @import("../sys/win32.zig");
 const native = @import("native.zig");
 const wait = @import("wait.zig");
 
-const is_windows = builtin.os.tag == .windows;
+const is_windows = builtin.target.os.tag == .windows;
 
 /// The port the job reports on; not to be touched.
 port: if (is_windows) windows.HANDLE else void,

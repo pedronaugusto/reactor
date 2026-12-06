@@ -42,11 +42,11 @@ pub fn listen(io: Io, address: *const net.IpAddress, options: Options) Error!own
     };
     try io.checkCancel();
     const family = Io.Threaded.posixAddressFamily(address);
-    const handle = if (builtin.os.tag == .windows) try sys.call(.afd_open, .{ family, options.mode, options.protocol }) else try sys.call(.socket_open, .{ family, options.mode, options.protocol, .blocking });
+    const handle = if (builtin.target.os.tag == .windows) try sys.call(.afd_open, .{ family, options.mode, options.protocol }) else try sys.call(.socket_open, .{ family, options.mode, options.protocol, .blocking });
     errdefer sys.call(.socket_close, .{handle});
     if (options.reuse_address) try options_file.reuse(sys, handle);
     try options_file.apply(sys, handle, address.*, options.socket);
-    const bound = if (builtin.os.tag == .windows) bound: {
+    const bound = if (builtin.target.os.tag == .windows) bound: {
         const at = try sys.call(.afd_bind, .{ handle, address, system.AfdShare.of(address, options.reuse_address) });
         try sys.call(.afd_listen, .{ handle, options.kernel_backlog });
         break :bound at;

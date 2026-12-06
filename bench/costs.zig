@@ -60,7 +60,7 @@ fn verifyDepth(gpa: std.mem.Allocator, runtime: *reactor.Runtime) !void {
 fn processes(io: Io, spawn_io: Io, count: usize) !void {
     for (0..count) |_| {
         var child = try std.process.spawn(spawn_io, .{
-            .argv = if (builtin.os.tag == .windows) &.{ "cmd.exe", "/c", "exit 0" } else &.{ "/bin/sh", "-c", "exit 0" },
+            .argv = if (builtin.target.os.tag == .windows) &.{ "cmd.exe", "/c", "exit 0" } else &.{ "/bin/sh", "-c", "exit 0" },
             .stdin = .ignore,
             .stdout = .ignore,
             .stderr = .ignore,

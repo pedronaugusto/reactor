@@ -36,7 +36,7 @@ fn unexpected(e: E) error{Unexpected} {
 /// The most one write to a descriptor in blocking mode moves once it is
 /// writable, where no room is counted for it: what a pipe takes whole
 /// (POSIX's `PIPE_BUF`; a page on Linux).
-pub const atomic_write: usize = if (builtin.os.tag == .linux) 4096 else 512;
+pub const atomic_write: usize = if (builtin.target.os.tag == .linux) 4096 else 512;
 
 /// Whether the poller counts a pipe's or a socket's room for a write
 /// (kqueue's `EVFILT_WRITE` on Darwin says it in `data`): a write in
@@ -48,10 +48,10 @@ pub const atomic_write: usize = if (builtin.os.tag == .linux) 4096 else 512;
 /// FreeBSD's kqueue counts too, but a blocking pipe there hands a large
 /// write to the reader directly (`PIPE_MINDIRECT`) and waits for it to be
 /// read; epoll counts nothing.
-pub const counts_room = builtin.os.tag.isDarwin();
+pub const counts_room = builtin.target.os.tag.isDarwin();
 
 const have_accept4 = !Threaded.socket_flags_unsupported;
-const have_sendmmsg = builtin.os.tag == .linux;
+const have_sendmmsg = builtin.target.os.tag == .linux;
 const nonblock_flag: usize = 1 << @bitOffsetOf(posix.O, "NONBLOCK");
 
 /// The descriptor an operation waits on, and which way.
@@ -154,7 +154,7 @@ pub fn roomCounted(fd: posix.fd_t) bool {
 pub fn ready(fd: posix.fd_t, direction: Direction) bool {
     if (fd < 0) return true;
     // Darwin's `poll` waits off the CPU when nothing is ready: `select`.
-    if (comptime builtin.os.tag.isDarwin()) if (direction != .priority) {
+    if (comptime builtin.target.os.tag.isDarwin()) if (direction != .priority) {
         const interest: sys_poll.Interest = if (direction == .read) .readable else .writable;
         const answer = sys_poll.descriptors(&.{.{ .handle = fd, .interest = interest }}, sys_poll.look) catch return true;
         return answer != null;
