@@ -286,7 +286,10 @@ pub fn kind(l: *const Loop) ?backends.Kind {
 /// wheel, or, on the `real` and `boot` clocks, the kernel's absolute
 /// timers. An operation that completes at once (a zero-length read or
 /// write; on epoll and kqueue, a call the descriptor is ready for) is
-/// delivered by the next `run` like any other.
+/// delivered by the next `run` like any other. A descriptor an operation names is the
+/// loop's until it is closed through a `close` operation or announced with
+/// `closing`; closed any other way and its number taken by another, an
+/// operation on the new descriptor waits forever.
 pub fn submit(l: *Loop, o: *Op) SubmitError!void {
     if (!try l.start(o)) return;
     l.in_flight += 1;
@@ -343,7 +346,11 @@ pub fn start(l: *Loop, o: *Op) SubmitError!bool {
 /// descriptor registered across waits, and the kernel drops that
 /// registration when the descriptor closes; were the number to come back
 /// for another file unannounced, a loop would wait on a registration that
-/// is gone. Nothing to do on io_uring.
+/// is gone. Nothing to do on io_uring. A descriptor the runtime does I/O on is the
+/// runtime's: a close that is neither through its `Io` nor announced here is
+/// the caller's bug, and an operation on the descriptor that takes the
+/// number next waits forever. A `wait` registers its descriptor afresh each
+/// time, so a descriptor the caller holds and waits on is not bound by it.
 pub fn closing(fd: Io.File.Handle) void {
     if (builtin.target.os.tag == .windows) return;
     backends.readiness.forget(fd);

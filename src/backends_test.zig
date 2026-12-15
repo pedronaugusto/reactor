@@ -226,6 +226,47 @@ test "a descriptor number closed and opened again is waited on afresh, on every 
     }
 }
 
+/// A byte on `fd` a moment from now, so a wait on the other end parks first.
+fn writeSoon(io: Io, fd: posix.fd_t) !void {
+    try io.sleep(.fromMilliseconds(5), .awake);
+    if (posix.system.write(fd, "x", 1) != 1) return error.NotWritten;
+}
+
+/// A new pipe, its ends at `numbers` whatever the system handed out.
+fn pipeAt(numbers: [2]posix.fd_t) ![2]posix.fd_t {
+    const made = try Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
+    for (made, numbers) |fd, number| if (fd != number) {
+        if (posix.errno(posix.system.dup2(fd, number)) != .SUCCESS) return error.NotMoved;
+        _ = posix.system.close(fd);
+    };
+    return numbers;
+}
+
+test "a descriptor closed behind the loop's back, its number taken by another, is still waited on, on each readiness backend" {
+    for (readiness) |backend| {
+        var r: Runtime = undefined;
+        try runtime(&r, backend, 1);
+        defer r.deinit();
+        const io = r.io();
+        const first = try Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
+        var writing = try io.concurrent(writeSoon, .{ io, first[1] });
+        try reactor.wait(io, .{ .readable = first[0] }, .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } });
+        try writing.await(io);
+        // A plain close, which no loop hears of: the kernel drops the
+        // registration, and the numbers come back for another pipe.
+        for (first) |fd| _ = posix.system.close(fd);
+        const second = try pipeAt(first);
+        defer for (second) |fd| (Io.File{ .handle = fd, .flags = .{ .nonblocking = true } }).close(io);
+        writing = try io.concurrent(writeSoon, .{ io, second[1] });
+        reactor.wait(io, .{ .readable = second[0] }, .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } }) catch |err| {
+            std.debug.print("{t}: a wait on a number closed behind the loop's back: {t}\n", .{ backend, err });
+            writing.cancel(io) catch {};
+            return err;
+        };
+        try writing.await(io);
+    }
+}
+
 fn sleepOn(io: Io, clock: Io.Clock, ms: i64) !i96 {
     const start = Io.Clock.awake.now(io);
     try io.sleep(.fromMilliseconds(ms), clock);

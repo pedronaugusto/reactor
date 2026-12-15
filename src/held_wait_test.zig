@@ -43,8 +43,12 @@ fn pipe() ![2]posix.fd_t {
     return Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
 }
 
-fn closeAll(fds: []const posix.fd_t) void {
-    for (fds) |fd| _ = posix.system.close(fd);
+/// Through the runtime's `Io`, which tells every loop: a readiness backend
+/// keeps a descriptor registered across waits, and a number closed behind
+/// its back that comes back for the next pipe would be waited on through a
+/// registration the kernel dropped (`Loop.closing`).
+fn closeAll(io: Io, fds: []const posix.fd_t) void {
+    for (fds) |fd| (Io.File{ .handle = fd, .flags = .{ .nonblocking = true } }).close(io);
 }
 
 /// Waits on its own loop for a byte on `in`, and answers it on `out`.
@@ -64,9 +68,9 @@ const Through = enum { threaded, unbatched_layer };
 fn ask(r: *reactor.Runtime, through: Through) !void {
     const io = r.io();
     const asked = try pipe();
-    defer closeAll(&asked);
+    defer closeAll(io, &asked);
     const answered = try pipe();
-    defer closeAll(&answered);
+    defer closeAll(io, &answered);
     var answering = try io.concurrent(answer, .{ io, asked[0], answered[1] });
     errdefer answering.cancel(io) catch {};
     if (posix.system.write(asked[1], "x", 1) != 1) return error.NoQuestion;
@@ -80,7 +84,27 @@ fn ask(r: *reactor.Runtime, through: Through) !void {
     try answering.await(io);
 }
 
-test "a runtime's task waiting through another Io lets the tasks of its processor run, on every backend" {
+/// The root's call through another `Io` that blocks until the answer: on
+/// the calling thread it would hold the processor the answering task waits
+/// on, so it runs on the runtime's lane.
+fn block(r: *reactor.Runtime) !void {
+    const io = r.io();
+    const asked = try pipe();
+    defer closeAll(io, &asked);
+    const answered = try pipe();
+    defer closeAll(io, &answered);
+    var answering = try io.concurrent(answer, .{ io, asked[0], answered[1] });
+    errdefer answering.cancel(io) catch {};
+    if (posix.system.write(asked[1], "x", 1) != 1) return error.NoQuestion;
+    if (!try reactor.blocking(testing.io, .general, awaitAnswer, .{answered[0]})) return error.NoAnswerInTime;
+    try answering.await(io);
+}
+
+const Case = enum { threaded, unbatched_layer, blocking };
+
+/// `cases` on a runtime of each backend, a failure naming the backend, its
+/// monitor and the case.
+fn onEveryBackend(comptime cases: []const Case) !void {
     if (!supported or builtin.target.os.tag == .windows) return error.SkipZigTest;
     for (backends) |options| {
         var r: reactor.Runtime = undefined;
@@ -90,33 +114,27 @@ test "a runtime's task waiting through another Io lets the tasks of its processo
         };
         defer r.deinit();
         try r.start();
-        for ([_]Through{ .threaded, .unbatched_layer }) |through| try ask(&r, through);
+        inline for (cases) |case| {
+            const ran = switch (case) {
+                .threaded => ask(&r, .threaded),
+                .unbatched_layer => ask(&r, .unbatched_layer),
+                .blocking => block(&r),
+            };
+            ran catch |err| {
+                const monitor = if (options.monitor) |on| (if (on) "on" else "off") else "default";
+                std.debug.print("{t}, monitor {s}, {t}: {t}\n", .{ options.backend, monitor, case, err });
+                return err;
+            };
+        }
     }
 }
 
+test "a runtime's task waiting through another Io lets the tasks of its processor run, on every backend" {
+    try onEveryBackend(&.{ .threaded, .unbatched_layer });
+}
+
 test "a task's blocking call through another Io goes to the runtime's lane, and the tasks of its processor run meanwhile" {
-    if (!supported or builtin.target.os.tag == .windows) return error.SkipZigTest;
-    for (backends) |options| {
-        var r: reactor.Runtime = undefined;
-        r.init(testing.allocator, options) catch |err| switch (err) {
-            error.BackendUnavailable => continue,
-            else => return err,
-        };
-        defer r.deinit();
-        try r.start();
-        const io = r.io();
-        const asked = try pipe();
-        defer closeAll(&asked);
-        const answered = try pipe();
-        defer closeAll(&answered);
-        var answering = try io.concurrent(answer, .{ io, asked[0], answered[1] });
-        errdefer answering.cancel(io) catch {};
-        if (posix.system.write(asked[1], "x", 1) != 1) return error.NoQuestion;
-        // A call that blocks until the answer: on the calling thread it would
-        // hold the processor the answering task waits on.
-        try testing.expect(try reactor.blocking(testing.io, .general, awaitAnswer, .{answered[0]}));
-        try answering.await(io);
-    }
+    try onEveryBackend(&.{.blocking});
 }
 
 /// Polls `fd` on the calling thread, for up to two seconds: whether it was

@@ -19,9 +19,14 @@ const Epoll = @This();
 
 pub const name = "epoll";
 pub const max_events = 256;
-/// A wait asks `poll(2)` whether the descriptor is ready before it parks:
-/// an `EPOLL_CTL_MOD` would cost the same call.
-pub const rearms = false;
+/// A wait registers its descriptor again before it parks, where it asked
+/// `poll(2)`, the same one call: an `EPOLL_CTL_MOD` has the kernel look at
+/// the descriptor afresh, so one that is ready then is reported by the next
+/// wait, and on `ENOENT` (the descriptor was closed behind the loop's back
+/// and its number taken by another, whose registration the kernel dropped)
+/// it is added again (`register`). A wait trusted the record, and one on a
+/// number closed with a plain close and opened again was never reported.
+pub const rearms = true;
 
 /// Events of these keys are reactor's own, never a record's.
 const wake_key: u64 = std.math.maxInt(u64);

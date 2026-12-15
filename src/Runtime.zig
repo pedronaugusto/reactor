@@ -80,6 +80,11 @@ pub fn deinit(r: *Runtime) void {
     r.* = undefined;
 }
 
+/// The runtime's `std.Io`. A descriptor the runtime does I/O on is the
+/// runtime's until it is closed through this `Io` (or announced with
+/// `Loop.closing`); closed any other way, a plain `close`, and its number
+/// taken by another, an operation on the new descriptor waits forever. A
+/// `wait` on a descriptor the caller holds is not bound by this.
 pub fn io(r: *Runtime) Io {
     return r.core.io();
 }

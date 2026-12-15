@@ -124,7 +124,12 @@ Benchmarks are code in `bench/`; measurements are maintained separately.
   systems copy.
 - **epoll and kqueue** make a socket's call at once and wait for readiness
   only when it would block, with each descriptor registered once for its
-  life. File calls run on the worker. A worker lends its processor while
+  life: a descriptor the runtime does I/O on is the runtime's until it is
+  closed through the `Io` (or announced with `Loop.closing`), and closed any
+  other way, a plain `close`, with its number taken by another, an operation
+  on the new descriptor waits forever. A `wait` registers its descriptor
+  afresh each time, so one the caller holds may be closed as it likes. File
+  calls run on the worker. A worker lends its processor while
   its task runs its own code or sits in a blocking call; should either last
   past `handoff_after` with tasks queued there or operations in its loop, a
   monitor thread hands the processor to a spare thread, so they go on, under
