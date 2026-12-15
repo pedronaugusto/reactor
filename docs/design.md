@@ -181,9 +181,12 @@ promise on a platform, the extension makes the call itself through
 
 ### Waits on another Io
 
-`ext.wait` keeps its promise on any `Io` too: a wait is a cancelation point. On a runtime's task each
-descriptor member is a readiness operation of the task's own loop and holds no thread. On any other `Io` it
-waits on the calling thread: through that `Io`'s own concurrent batch where every member is a descriptor (a
+`ext.wait` keeps its promise on any `Io` too: a wait is a cancelation point. On a runtime's task, through
+whatever `Io` (the runtime, a layer over it, `Io.Threaded`), each descriptor member is a readiness operation
+of the task's own loop and holds no thread: a wait on the thread would hold the task's processor for its whole
+length, which on io_uring nothing hands on, so the processor's other tasks would not run nor its completions
+be reaped, and a wait for what one of them answers would time out. Off every runtime's task it waits on the
+calling thread: through that `Io`'s own concurrent batch where every member is a descriptor (a
 zero-length read or write per member, which `Io.Threaded` waits for in one `poll` it can interrupt for a
 cancel: 3 context switches over 2 s blocked, against 341 in slices; lookout on reactor, 2026-10-10), and
 otherwise in 5 ms slices, asking for a cancel between them: a member that is not a descriptor (a priority

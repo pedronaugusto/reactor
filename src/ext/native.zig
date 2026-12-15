@@ -42,6 +42,30 @@ pub fn taskRuntime(core: *Core) bool {
     return p.scheduler == &core.scheduler and p.current != null;
 }
 
+/// The runtime whose task the calling thread is running, after `enter`,
+/// whatever `Io` the task called through: a layer over the runtime, or
+/// another `Io` altogether. A wait of the system's on that thread is an
+/// operation of the task's own loop, so the processor goes on running its
+/// other tasks and reaping its completions meanwhile; a wait that blocked
+/// the thread would hold the processor for its whole length where nothing
+/// lends it on (io_uring, whose rings are each one thread's). Null on a
+/// thread running no runtime's task, which is counted as `runtimeOf`
+/// counts another `Io`.
+pub fn heldRuntime() ?*Core {
+    if (Scheduler.processor()) |p| if (p.current != null) return @fieldParentPtr("scheduler", p.scheduler);
+    _ = taken.fetchAddWrapping(.fromRaw(1), .monotonic);
+    return null;
+}
+
+/// The runtime `io` is, from any thread; for any other `Io`, the runtime
+/// whose task the calling thread is running (`heldRuntime`), after `enter`.
+/// Work a runtime takes from outside (a lane call) goes to `io`'s, and work
+/// on a runtime's task through another `Io` to the task's own.
+pub fn runtimeFor(io: Io) ?*Core {
+    if (slots.isRuntime(io.vtable)) return Core.of(io.userdata);
+    return heldRuntime();
+}
+
 /// Times an extension took the path for an `Io` that is not a runtime,
 /// process-wide.
 pub fn fallbacks() u64 {

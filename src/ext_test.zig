@@ -445,15 +445,24 @@ test "on real worker threads a native wait ends at its deadline or its cancel" {
     try testing.expectError(error.Canceled, waiting.cancel(io));
 }
 
-test "an extension called with another Io counts a fallback; one with a runtime does not" {
+test "an extension called off any runtime's task counts a fallback; one on a task does not, whatever its Io" {
     try skipWithoutFibers();
     var d: Driver = undefined;
     try d.init(testing.allocator, 1, small);
     defer d.deinit();
     const before = reactor.fallbacks();
     _ = try reactor.blocking(d.io(), .general, triple, .{1});
-    try testing.expectEqual(before, reactor.fallbacks());
+    // The root is the runtime's task: another `Io` called from it still
+    // runs the call on the runtime's lane, holding up none of its tasks.
     _ = try reactor.blocking(testing.io, .general, triple, .{1});
+    try testing.expectEqual(before, reactor.fallbacks());
+    const Off = struct {
+        fn run() void {
+            _ = reactor.blocking(testing.io, .general, triple, .{1}) catch unreachable; // unreachable: a call on its own thread neither refuses nor is canceled
+        }
+    };
+    const thread = try std.Thread.spawn(.{}, Off.run, .{});
+    thread.join();
     try testing.expect(reactor.fallbacks() > before);
 }
 
@@ -497,7 +506,7 @@ test "a zero timeout consumes a ready Wake and otherwise times out" {
     try testing.expectError(error.Timeout, reactor.wait(io, .{ .wake = &wake }, ms(0)));
 }
 
-test "syncLane runs a library's raw call on the sync lane, and on the caller under another Io" {
+test "syncLane runs a library's raw call on the sync lane from a runtime's task under any Io, and on the caller off every task" {
     try skipWithoutFibers();
     const Call = struct {
         id: std.Thread.Id,
@@ -509,6 +518,14 @@ test "syncLane runs a library's raw call on the sync lane, and on the caller und
             try reactor.syncLane(io, &call);
             try testing.expect(call.id != current_thread.now());
         }
+        /// On a thread running no runtime's task.
+        fn offTask(c: *@This(), outcome: *anyerror!void) void {
+            outcome.* = check(c);
+        }
+        fn check(c: *@This()) !void {
+            try reactor.syncLane(testing.io, c);
+            try testing.expectEqual(current_thread.now(), c.id);
+        }
     };
     var t: Threads = undefined;
     try t.init(testing.allocator, .{ .workers = 0, .max_tasks = 16, .stack_size = .fromRaw(256 << 10) });
@@ -518,8 +535,14 @@ test "syncLane runs a library's raw call on the sync lane, and on the caller und
     try testing.expect(call.id != current_thread.now());
     var task = try t.io().concurrent(Call.fromTask, .{t.io()});
     try task.await(t.io());
+    // The root is the runtime's task: through another `Io` too.
+    call.id = current_thread.now();
     try reactor.syncLane(testing.io, &call);
-    try testing.expectEqual(current_thread.now(), call.id);
+    try testing.expect(call.id != current_thread.now());
+    var off: anyerror!void = error.NotRun;
+    const thread = try std.Thread.spawn(.{}, Call.offTask, .{ &call, &off });
+    thread.join();
+    try off;
 }
 
 test "syncLane: a task canceled before its call starts gets Canceled, and the call never runs" {

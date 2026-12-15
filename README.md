@@ -156,14 +156,16 @@ Benchmarks are code in `bench/`; measurements are maintained separately.
 
 ### Extensions
 
-These take any `Io`. On a runtime's task they are native; on any other `Io`
-(`Io.Threaded`, a wrapping layer) they take the best path its slots allow,
-counted by `reactor.fallbacks()`.
+These take any `Io`. Through a runtime they are native. On a runtime's task
+through any other `Io` (`Io.Threaded`, a wrapping layer) a wait or a blocking
+call is still the task's runtime's, so it holds up none of its processor's
+other tasks; elsewhere they take the best path the `Io`'s slots allow, a call
+off every runtime's task counted by `reactor.fallbacks()`.
 
 - **`wait`, `waitAny`**: readiness of descriptors (readable, writable, or a
   `priority` condition such as urgent data or a `cgroup.events` change), a
   `Process` ending, a `Wake`, a Windows object, a held `kernel.Overlapped`
-  call ending. On a runtime each member is an
+  call ending. On a runtime's task, through whatever `Io`, each member is an
   operation of the task's own loop, so the wait is a cancelation point and
   holds no thread; elsewhere the calling thread waits through that `Io`'s
   concurrent batch (on `Io.Threaded`, one `poll` a cancel interrupts), or in

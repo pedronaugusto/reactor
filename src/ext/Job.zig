@@ -111,10 +111,11 @@ pub fn next(j: *Job, io: Io, timeout: Io.Timeout) NextError!Message {
             if (messageOf(message.code, message.process)) |message_value| return message_value;
         }
     }
-    const core = native.runtimeOf(io) orelse return take(io, j.port, deadline);
+    // On a runtime's task, whatever `Io` it calls through, the wait is the
+    // `wait` lane's: the task's processor is never held by it.
     const entered = native.enter();
     defer native.leave(entered);
-    if (!native.taskRuntime(core)) return take(io, j.port, deadline);
+    const core = native.heldRuntime() orelse return take(io, j.port, deadline);
     return lane_call.call(&core.lanes, .wait, &take, .{ core.lanes.executor(.wait), j.port, deadline });
 }
 

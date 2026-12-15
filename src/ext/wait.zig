@@ -1,9 +1,11 @@
 //! Waits on kernel objects over any `Io`: descriptors readable or
 //! writable, a process ending, a Windows object, a `Wake`.
 //!
-//! On a runtime's task every member that is a descriptor is a readiness
-//! operation of the task's own loop, so the wait is a cancelation point
-//! and costs no thread. Windows objects use native wait completion packets.
+//! On a runtime's task, whatever `Io` it waits through (the runtime, a
+//! layer over it, another `Io`), every member that is a descriptor is a
+//! readiness operation of the task's own loop, so the wait is a cancelation
+//! point, costs no thread, and never holds the task's processor from its
+//! other tasks. Windows objects use native wait completion packets.
 //! A process on a system with no descriptor for it goes to the runtime's
 //! `wait` lane. Any other `Io` waits on the calling thread, in slices of
 //! `slice` so a cancel is seen between them.
@@ -283,10 +285,15 @@ fn readyFirst(io: Io, set: []const Waitable, timeout: Io.Timeout) WaitError!usiz
         },
         else => {},
     };
-    const core = native.runtimeOf(io) orelse return sliced(io, set, timeout.toDeadline(io));
+    // On a runtime's task the wait is its loop's whatever `io` is, a layer
+    // over the runtime included: a thread holding a processor never blocks
+    // in the system, which would starve the processor's tasks and ring.
     const entered = native.enter();
+    const core = native.heldRuntime() orelse {
+        native.leave(entered);
+        return sliced(io, set, timeout.toDeadline(io));
+    };
     defer native.leave(entered);
-    if (!native.taskRuntime(core)) return sliced(io, set, timeout.toDeadline(io));
     var members: [max]Loop.Waitable = undefined;
     if (descriptors(set, &members, core.backendKind())) {
         const p = Scheduler.processor().?;
