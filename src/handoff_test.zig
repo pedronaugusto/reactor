@@ -128,7 +128,8 @@ test "the root stuck in a blocking file call lends the home processor to a spare
     const path = try std.mem.printSentinel(&path_buffer, "{s}/pipe", .{dir_buffer[0..dir_len]}, 0);
     try makeFifo(path);
     const home = current_thread.now();
-    for (0..3) |_| {
+    const rounds = 3;
+    for (0..rounds) |_| {
         // The root's own reader: the writer waits in the home processor's
         // LIFO slot, which only a handoff lets run.
         var rendezvous: Rendezvous = .{ .path = path };
@@ -144,12 +145,36 @@ test "the root stuck in a blocking file call lends the home processor to a spare
         try testing.expectEqual(home, current_thread.now());
     }
     const stats = r.stats();
-    // One handoff for each of the root's three opens; none for the task's.
-    try testing.expectEqual(@as(u64, 3), stats.handoffs);
-    // The task's open and its writer's, both tasks on the home thread, wait
-    // on the general lane at once: two threads for each call it runs and
-    // three more (`Lanes`), and a lane never shrinks.
-    try testing.expectEqual(@as(u32, 7), stats.lanes[@backingInt(Runtime.Lane.general)].threads);
+    // At least one handoff for each of the root's three opens, its writer
+    // run only by one. No exact count: any lending that outlasts
+    // `handoff_after` while the processor has work is handed on, and on a
+    // slow machine some do (the root's code between two calls, or the
+    // writer's open on the spare while the root asks for the home processor
+    // back), so the count says how slow the machine was.
+    try testing.expect(stats.handoffs >= 3);
+    // And at most one for each time a task lent a processor: the monitor
+    // hands a lending on once, the spare then the processor's owner. A task
+    // lends at its start, inside a blocking call, and after each runtime call
+    // returns to its code (`Scheduler.callOut`, `enterBlocking`, the slots'
+    // `toUser`): one start and two for each call at most. Before the loop the
+    // root lends once at `start` and calls `realPath`; each round has three
+    // tasks started (two writers, the task) and fourteen calls: the root's
+    // own reader four (`concurrent`, open, close, `await`) and its writer's
+    // two, the root's `concurrent` and `await` of the task, the task's four
+    // and its writer's two. A monitor that hands one lending on again and
+    // again fails this.
+    const lendings = 1 + 2 * 1 + rounds * (3 + 2 * 14);
+    try testing.expect(stats.handoffs <= lendings);
+    // The task's open went to the general lane, which grows to two threads
+    // for each call it runs and three more before the first starts
+    // (`Lanes`), and never shrinks. Had the call lent the home processor
+    // instead, no call of this test would reach a lane: none starts a thread.
+    // Not an exact count either: the writer's open joins it on the lane only
+    // when the writer runs on the home thread, which a handoff can move.
+    try testing.expect(stats.lanes[@backingInt(Runtime.Lane.general)].threads >= 5);
+    // And at most what two calls at once grow it to: only the task and its
+    // writer, each one call at a time, reach the lane together.
+    try testing.expect(stats.lanes[@backingInt(Runtime.Lane.general)].threads <= 7);
 }
 
 /// A task that computes without calling into the runtime until a task it
