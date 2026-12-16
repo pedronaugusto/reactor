@@ -232,6 +232,38 @@ pub fn close(fd: Handle) void {
     _ = posix.system.close(fd);
 }
 
+/// The connection shut down both ways, as `Io.Threaded` shuts one down, with an
+/// answer it leaves unnamed named (`shutdownAnswer`). POSIX's: Windows's is AFD's
+/// partial disconnect.
+pub fn shutdown(fd: Handle) net.ShutdownError!void {
+    while (true) {
+        const answer = posix.errno(posix.system.shutdown(fd, posix.SHUT.RDWR));
+        if (answer != .INTR) return shutdownAnswer(answer);
+    }
+}
+
+/// What a shutdown's answer says. FreeBSD's TCP answers `ECONNRESET` where a
+/// reset drops the connection after the socket was found connected and before
+/// the protocol shuts it down (`tcp_usr_shutdown`), which std reports as
+/// `Unexpected` (Zig 0.17.1); the reset has ended every wait on it.
+fn shutdownAnswer(answer: posix.E) net.ShutdownError!void {
+    return switch (answer) {
+        .SUCCESS => {},
+        .CONNRESET => error.ConnectionResetByPeer,
+        .NOTCONN => error.SocketUnconnected,
+        .NOBUFS => error.SystemResources,
+        else => posix.unexpectedErrno(answer),
+    };
+}
+
+test "a shutdown's answers keep their names, a reset among them" {
+    if (comptime is_windows) return error.SkipZigTest;
+    try std.testing.expectEqual({}, shutdownAnswer(.SUCCESS));
+    try std.testing.expectError(error.ConnectionResetByPeer, shutdownAnswer(.CONNRESET));
+    try std.testing.expectError(error.SocketUnconnected, shutdownAnswer(.NOTCONN));
+    try std.testing.expectError(error.SystemResources, shutdownAnswer(.NOBUFS));
+}
+
 /// What a look at a socket found: nothing waiting, bytes, or its end.
 pub const Look = enum { idle, readable, closed };
 

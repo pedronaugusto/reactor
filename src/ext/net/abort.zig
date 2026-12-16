@@ -42,7 +42,16 @@ pub fn abort(io: Io, socket: Io.net.Socket.Handle) void {
         aegis.assert.debug(endedBy(result.device_io_control.u.Status), "an abortive disconnect the socket refused leaves its operations waiting");
         return;
     }
-    io.vtable.netShutdown(io.userdata, socket, .both) catch |err| switch (err) {
+    // The system's own shutdown, which names the reset FreeBSD answers; a hooked
+    // `Io`'s sockets are its own, shut down its way.
+    if (builtin.target.os.tag != .windows) if (system.of(io)) |sys| return shutDown(io, sys.call(.socket_shutdown, .{socket}));
+    shutDown(io, io.vtable.netShutdown(io.userdata, socket, .both));
+}
+
+/// What a shutdown's answer leaves: nothing, or a Debug build stopped at a
+/// refusal that leaves the socket's waits waiting.
+fn shutDown(io: Io, answer: Io.net.ShutdownError!void) void {
+    answer catch |err| switch (err) {
         error.Canceled => io.recancel(),
         // Reset or disconnected: its waits have ended already.
         error.ConnectionAborted, error.ConnectionResetByPeer => {},

@@ -424,6 +424,30 @@ test "abort ends a read another task waits in" {
     if (reading.await(io)) |n| try testing.expectEqual(@as(usize, 0), n) else |_| {}
 }
 
+test "abort of a connection its peer reset takes the reset as the end it already is" {
+    // Windows's abort is AFD's, which names a reset in its status.
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    const io = testing.io;
+    var listener = try (try IpAddress.parse("127.0.0.1", 0)).listen(io, .{ .reuse_address = true });
+    defer listener.deinit(io);
+    const stream = try listener.socket.address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+    const peer = try listener.accept(io);
+    // The peer closed lingering for no time resets the connection in place of closing it.
+    const abortive: std.posix.system.linger = .{ .onoff = 1, .linger = 0 };
+    try std.posix.setsockopt(peer.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.LINGER, std.mem.asBytes(&abortive));
+    peer.close(io);
+    try io.sleep(.fromMilliseconds(10), .awake);
+    // The reset is the end the waits already had, whatever the system answers the shutdown:
+    // ENOTCONN on Darwin and Linux, ECONNRESET on FreeBSD where the reset lands as it runs
+    // (sys/socket.zig names both); never a refusal that stops a Debug build.
+    net.abort(io, stream.socket.handle);
+}
+
+test {
+    _ = @import("sys/socket.zig");
+}
+
 // Receiver
 
 test "a receiver holds no buffer while idle and lends one per read" {
