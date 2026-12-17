@@ -1,10 +1,13 @@
 //! Bounded DNS parsing and a local resolver: no external DNS or config changes.
+const builtin = @import("builtin");
 const std = @import("std");
 const testing = std.testing;
 const Io = std.Io;
 const stub = @import("ops/resolve.zig");
 const shakedown = @import("shakedown");
 const reactor = @import("reactor.zig");
+const sys_socket = @import("sys/socket.zig");
+const afd = @import("sys/afd.zig");
 
 fn response(buffer: []u8, query: []const u8, count: u16) []u8 {
     const header_len = query.len - 11;
@@ -240,18 +243,38 @@ fn serveTcp(io: Io, server: *Io.net.Server) !void {
 
 /// A TCP listener and a UDP socket on one loopback port, as a name server
 /// answers on. The system picks the TCP port; the same UDP port may be
-/// someone else's, and then another is tried.
+/// someone else's, in use or held to itself or kept back by the system,
+/// and then another is tried.
 fn bothOnOnePort(io: Io) !struct { Io.net.Server, Io.net.Socket } {
     var tries: u32 = 0;
     while (true) : (tries += 1) {
         var server = try (Io.net.IpAddress{ .ip4 = .loopback(0) }).listen(io, .{ .reuse_address = true });
-        const udp = server.socket.address.bind(io, .{ .mode = .dgram }) catch |err| {
+        const udp = bindDatagram(io, &server.socket.address) catch |err| {
             server.deinit(io);
-            if (err == error.AddressInUse and tries < 64) continue;
+            if ((err == error.AddressInUse or err == error.AccessDenied) and tries < 64) continue;
             return err;
         };
         return .{ server, udp };
     }
+}
+
+/// A datagram socket bound to `address`. On Windows through reactor's own
+/// bind, which names a port held to itself or kept back by the system
+/// `AccessDenied`, where std 0.17's, under `testing.io`, calls it
+/// `Unexpected`.
+fn bindDatagram(io: Io, address: *const Io.net.IpAddress) Io.net.IpAddress.BindError!Io.net.Socket {
+    if (comptime builtin.target.os.tag == .windows) return sys_socket.bindIp(address, .{ .mode = .dgram });
+    return address.bind(io, .{ .mode = .dgram });
+}
+
+test "a datagram port another socket holds to itself is AccessDenied at the bind the name server tests take" {
+    // AFD's calls exist only there.
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const ws2_32 = std.os.windows.ws2_32;
+    const holder = try afd.open(ws2_32.AF.INET, .dgram, .udp);
+    defer sys_socket.close(holder);
+    const held = try afd.bind(holder, &.{ .ip4 = .loopback(0) }, .exclusive);
+    try testing.expectError(error.AccessDenied, bindDatagram(testing.io, &held));
 }
 
 test "DNS retries a truncated UDP answer over TCP" {
