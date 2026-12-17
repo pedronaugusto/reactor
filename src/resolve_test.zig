@@ -259,22 +259,22 @@ fn bothOnOnePort(io: Io) !struct { Io.net.Server, Io.net.Socket } {
 }
 
 /// A datagram socket bound to `address`. On Windows through reactor's own
-/// bind, which names a port held to itself or kept back by the system
-/// `AccessDenied`, where std 0.17's, under `testing.io`, calls it
-/// `Unexpected`.
+/// bind, which names a port another socket holds `AddressInUse` and one the
+/// system keeps back `AccessDenied`, where std 0.17's, under `testing.io`,
+/// calls both `Unexpected`.
 fn bindDatagram(io: Io, address: *const Io.net.IpAddress) Io.net.IpAddress.BindError!Io.net.Socket {
     if (comptime builtin.target.os.tag == .windows) return sys_socket.bindIp(address, .{ .mode = .dgram });
     return address.bind(io, .{ .mode = .dgram });
 }
 
-test "a datagram port another socket holds to itself is AccessDenied at the bind the name server tests take" {
+test "a datagram port another socket holds to itself is AddressInUse at the bind the name server tests take" {
     // AFD's calls exist only there.
     if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
     const ws2_32 = std.os.windows.ws2_32;
     const holder = try afd.open(ws2_32.AF.INET, .dgram, .udp);
     defer sys_socket.close(holder);
     const held = try afd.bind(holder, &.{ .ip4 = .loopback(0) }, .exclusive);
-    try testing.expectError(error.AccessDenied, bindDatagram(testing.io, &held));
+    try testing.expectError(error.AddressInUse, bindDatagram(testing.io, &held));
 }
 
 test "DNS retries a truncated UDP answer over TCP" {

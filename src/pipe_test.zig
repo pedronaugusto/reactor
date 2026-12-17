@@ -178,3 +178,31 @@ test "on the IOCP runtime a pipe speaks, and a read waits a bounded time without
     const got = try pipe.readPipeWithin(io, client, &buffer, .fromSeconds(5));
     try testing.expectEqualStrings("ok", buffer[0..got.ready]);
 }
+
+test "on the IOCP runtime a server's disconnect ends its client's stream: a read is the end, a write a broken pipe" {
+    var r: Runtime = undefined;
+    try runtime(&r);
+    defer r.deinit();
+    const io = r.io();
+    var name_buffer: [64]u8 = undefined;
+    const name = uniqueName(io, &name_buffer);
+    var listener = try net.listenPipe(io, name, .{ .security = .token_default });
+    defer listener.deinit(io);
+    const Accepted = struct {
+        fn run(task_io: Io, l: *net.PipeListener, out: *?net.owned.File) void {
+            out.* = l.accept(task_io) catch null;
+        }
+    };
+    var server: ?net.owned.File = null;
+    var accepting = io.concurrent(Accepted.run, .{ io, &listener, &server }) catch return error.SkipZigTest;
+    var connected = try net.connectPipe(io, name, .{});
+    defer connected.deinit(io);
+    const client = connected.borrow().*;
+    accepting.await(io);
+    var accepted = server orelse return error.AcceptFailed;
+    defer accepted.deinit(io);
+    pipe.disconnect(io, accepted.borrow().*);
+    var buffer: [8]u8 = undefined;
+    try testing.expectError(error.EndOfStream, client.readStreaming(io, &.{&buffer}));
+    try testing.expectError(error.BrokenPipe, client.writeStreamingAll(io, "gone"));
+}

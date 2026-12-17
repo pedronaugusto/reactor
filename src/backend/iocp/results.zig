@@ -129,7 +129,9 @@ fn datagram(message: *net.IncomingMessage, buffer: []u8, status: Status, informa
 fn fileRead(status: Status, information: usize) Io.Operation.FileReadStreaming.Error!usize {
     return switch (status) {
         .SUCCESS => information,
-        .END_OF_FILE, .PIPE_BROKEN, .PIPE_CLOSING => error.EndOfStream,
+        // A pipe whose other end is gone, by its close (`PIPE_BROKEN`) or by
+        // the server's disconnect (`PIPE_DISCONNECTED`), has nothing more to read.
+        .END_OF_FILE, .PIPE_BROKEN, .PIPE_CLOSING, .PIPE_DISCONNECTED => error.EndOfStream,
         .INVALID_HANDLE => error.NotOpenForReading,
         .INVALID_DEVICE_REQUEST => error.IsDir,
         .FILE_LOCK_CONFLICT => error.LockViolation,
@@ -143,7 +145,7 @@ fn fileWrite(status: Status, information: usize) Io.Operation.FileWriteStreaming
     return switch (status) {
         .SUCCESS => information,
         .INVALID_USER_BUFFER, .NO_MEMORY, .QUOTA_EXCEEDED, .WORKING_SET_QUOTA, .INSUFFICIENT_RESOURCES => error.SystemResources,
-        .PIPE_BROKEN, .PIPE_CLOSING => error.BrokenPipe,
+        .PIPE_BROKEN, .PIPE_CLOSING, .PIPE_DISCONNECTED => error.BrokenPipe,
         .INVALID_HANDLE => error.NotOpenForWriting,
         .FILE_LOCK_CONFLICT => error.LockViolation,
         .ACCESS_DENIED => error.AccessDenied,

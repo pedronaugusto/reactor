@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- On the IOCP runtime a pipe whose server disconnected it (`PIPE_DISCONNECTED`) is the end of its stream to a read (`EndOfStream`) and a broken pipe to a write (`BrokenPipe`), as a pipe whose other end closed is, where both were `Unexpected`.
+
 ## [0.10.0] - 2026-12-01
 
 ### Breaking
