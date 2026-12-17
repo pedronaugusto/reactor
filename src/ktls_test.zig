@@ -187,11 +187,14 @@ const Stopped = struct {
 };
 
 /// The owner's half: the next keys installed a while after the receive
-/// stopped, then the wake signaled.
-fn installLater(io: Io, fd: posix.fd_t, next: Keys, keys: *reactor.Wake, installed: *std.atomic.Value(bool)) !void {
+/// stopped, then the wake signaled. `installing` is set before the keys go
+/// in: once they are in, the kernel opens the waiting record and the socket
+/// polls readable, so the receive may return before the wake, and before
+/// any mark set after the install.
+fn installLater(io: Io, fd: posix.fd_t, next: Keys, keys: *reactor.Wake, installing: *std.atomic.Value(bool)) !void {
     try io.sleep(.fromMilliseconds(30), .awake);
+    installing.store(true, .release);
     try install(fd, next);
-    installed.store(true, .release);
     keys.signal();
 }
 
@@ -200,14 +203,18 @@ fn waitsForKeys(io: Io) !void {
     defer stopped.close();
     var keys = try reactor.Wake.init(io);
     defer keys.deinit(io);
-    var installed: std.atomic.Value(bool) = .init(false);
-    var owner = try io.concurrent(installLater, .{ io, stopped.ends[1], stopped.next, &keys, &installed });
+    var installing: std.atomic.Value(bool) = .init(false);
+    var owner = try io.concurrent(installLater, .{ io, stopped.ends[1], stopped.next, &keys, &installing });
     defer owner.cancel(io) catch {};
 
     var data: [64]u8 = undefined;
     var room: RecordType = undefined;
     const after = try message.receive(io, stopped.ends[1], &.{&data}, std.mem.asBytes(&room), .{ .timeout = ms(5_000), .rekey = &keys });
-    try testing.expect(installed.load(.acquire));
+    // The receive waited for the owner, by its wake or by the record the new keys open.
+    if (!installing.load(.acquire)) {
+        std.debug.print("a receive stopped for new keys returned {d} bytes of record type {d}, \"{s}\", before its owner began installing them\n", .{ after.data_len, room.kind, data[0..@min(after.data_len, data.len)] });
+        return error.TestUnexpectedResult;
+    }
     try testing.expectEqualStrings("after", data[0..after.data_len]);
     try testing.expectEqual(@as(u8, application_data), room.kind);
     try owner.await(io);
