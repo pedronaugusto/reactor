@@ -309,6 +309,41 @@ test "DNS address selection honors usable routes matching scopes and precedence"
     try testing.expect(!order.before(order.rank(v4, v4), order.rank(v4, v4)));
 }
 
+test "an absolute name, with the root's trailing dot, is found in a hosts file as its relative name is" {
+    const text =
+        \\# a comment
+        \\127.0.0.1 localhost loghost
+        \\::1 localhost
+        \\
+    ;
+    var canonical: stub.Name = .{};
+    var out: [4]Io.net.IpAddress = undefined;
+    for ([_][]const u8{ "localhost", "localhost.", "LocalHost.", "loghost." }) |name| {
+        var reader: Io.Reader = .fixed(text);
+        try testing.expectEqual(@as(?usize, if (std.mem.startsWith(u8, name, "loghost")) 1 else 2), try stub.hostsIn(&reader, name, 80, null, &out, &canonical));
+        try testing.expectEqual(@as(u16, 80), out[0].getPort());
+    }
+    try testing.expectEqualStrings("localhost", canonical.bytes[0..canonical.len]);
+    var reader: Io.Reader = .fixed(text);
+    try testing.expectEqual(@as(?usize, null), try stub.hostsIn(&reader, "example.", 80, null, &out, &canonical));
+}
+
+test "a lookup of an absolute name the hosts file has asks no name server: resolv.conf unreadable, localhost. resolves as localhost does" {
+    // The hosts file is the machine's; resolv.conf, opened second, is denied,
+    // so a name the hosts file lacks fails, and one it has resolves.
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var results: [2]anyerror!usize = undefined;
+    for ([_][]const u8{ "localhost", "localhost." }, &results) |name, *result| {
+        const faults = try shakedown.FaultIo.init(testing.allocator, testing.io, .{ .plan = &.{
+            .{ .at = .{ .nth = .{ .call = .dirOpenFile, .n = 2 } }, .fault = .{ .fail = error.AccessDenied } },
+        } });
+        defer faults.deinit();
+        var out: [8]Io.net.IpAddress = undefined;
+        result.* = stub.lookup(faults.io(), try Io.net.HostName.init(name), 80, null, &out);
+    }
+    try testing.expectEqual(results[0], results[1]);
+}
+
 test "a cancel that stops the read of resolv.conf or the hosts file is Canceled, not a name unresolved" {
     const gpa = testing.allocator;
     const Read = struct {

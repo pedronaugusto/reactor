@@ -222,13 +222,29 @@ fn hosts(io: Io, name: []const u8, port: u16, family: ?net.IpAddress.Family, out
     defer file.close(io);
     var buffer: [4096]u8 = undefined;
     var reader = file.reader(io, &buffer);
+    return hostsIn(&reader.interface, name, port, family, out, canonical) catch |err| switch (err) {
+        error.ReadFailed => stopped(reader.err, error.DetectingNetworkConfigurationFailed),
+        else => |e| e,
+    };
+}
+
+/// The addresses a hosts file's lines give `name`, at `port`: null for a name
+/// none of them has. A hosts file names hosts without the root's trailing dot,
+/// so an absolute name, `localhost.`, is looked up without it, as resolvers
+/// do; with it no line matched, and the lookup went to a name server for a
+/// name the machine itself answers.
+pub fn hostsIn(reader: *Io.Reader, name: []const u8, port: u16, family: ?net.IpAddress.Family, out: []net.IpAddress, canonical: *Name) (Error || error{ReadFailed})!?usize {
+    const bare = std.mem.trimEnd(u8, name, ".");
     var n: usize = 0;
-    lines: while (reader.interface.takeDelimiter('\n') catch return stopped(reader.err, error.DetectingNetworkConfigurationFailed)) |line| {
+    lines: while (reader.takeDelimiter('\n') catch |err| switch (err) {
+        error.ReadFailed => return error.ReadFailed,
+        error.StreamTooLong => return error.DetectingNetworkConfigurationFailed,
+    }) |line| {
         var words = std.mem.tokenizeAny(u8, line[0 .. std.mem.findScalar(u8, line, '#') orelse line.len], " \t\r");
         const text = words.next() orelse continue;
         const primary = words.next() orelse continue;
-        if (!std.ascii.eqlIgnoreCase(primary, name)) {
-            while (words.next()) |alias| if (std.ascii.eqlIgnoreCase(alias, name)) break else {} else continue :lines;
+        if (!std.ascii.eqlIgnoreCase(primary, bare)) {
+            while (words.next()) |alias| if (std.ascii.eqlIgnoreCase(alias, bare)) break else {} else continue :lines;
         }
         // A hosts line whose address does not parse is skipped.
         const address = addressOf(text, port) orelse continue;

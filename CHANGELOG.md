@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A lookup of an absolute name, with the root's trailing dot (`localhost.`), finds it in the hosts file as the name without the dot is found, as resolvers do: it matched no line and went to a name server, so on a machine with none it failed for a name the machine answers itself.
 - On the IOCP runtime a pipe whose server disconnected it (`PIPE_DISCONNECTED`) is the end of its stream to a read (`EndOfStream`) and a broken pipe to a write (`BrokenPipe`), as a pipe whose other end closed is, where both were `Unexpected`.
 
 ## [0.10.0] - 2026-12-01
