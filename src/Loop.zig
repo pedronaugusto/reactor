@@ -22,9 +22,11 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
 const backends = @import("backend.zig");
-/// The descriptors an io_uring loop may hold as fixed files (`Options.kept`).
-pub const Kept = @import("backend/uring/Kept.zig");
 const op = backends.op;
+/// The descriptors an io_uring loop may hold as fixed files (`Options.kept`).
+/// Absent (void) where the system has no io_uring, as `backend.Uring` is: a
+/// set of descriptor numbers, which a Windows handle is not.
+pub const Kept = if (op.has_uring) @import("backend/uring/Kept.zig") else void;
 const clocks = @import("clock.zig");
 const Wheel = @import("Wheel.zig");
 
