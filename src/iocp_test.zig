@@ -498,7 +498,7 @@ test "a 1 ms sleep on the precise timer" {
         try testing.expect(slept >= std.time.ns_per_ms);
         o.* = slept - std.time.ns_per_ms;
     }
-    std.mem.sort(u64, &overshoot, {}, std.sort.asc(u64));
+    std.mem.sortUnstable(u64, &overshoot, {}, std.sort.asc(u64));
     std.debug.print("1 ms sleep overshoot on IOCP: p50 {d} us, p90 {d} us, max {d} us\n", .{ overshoot[20] / 1000, overshoot[36] / 1000, overshoot[39] / 1000 });
     // The port's own timeout would be a system tick, 15.6 ms.
     try testing.expect(overshoot[20] < 5 * std.time.ns_per_ms);
