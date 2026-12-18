@@ -50,8 +50,9 @@ pub const Sent = union(enum) {
 /// One `sendfile` of up to `count` bytes of `file` to `socket`, from
 /// `offset` or, with null (Linux only), from the file's own position, which
 /// the kernel moves past what it sent.
-pub fn send(socket: Io.net.Socket.Handle, file: Io.File.Handle, offset: ?u64, count: usize) Error!Sent {
-    if (comptime !supported) @compileError("sendfile is Linux's and Darwin's");
+pub const send = if (supported) sendImpl else @compileError("sendfile is Linux's and Darwin's");
+
+fn sendImpl(socket: Io.net.Socket.Handle, file: Io.File.Handle, offset: ?u64, count: usize) Error!Sent {
     aegis.assert.invariant(count > 0, "count > 0");
     aegis.assert.invariant(count <= max_count, "count <= max_count");
     if (comptime is_darwin) return sendDarwin(socket, file, offset.?, count);
