@@ -314,8 +314,8 @@ fn fileSequence(io: Io, dir: Io.Dir, path: []const u8, steps: []const Step, out:
     }
 }
 fn differential(_: void, c: *shakedown.Case) !void {
-    // The oracle runs on the case's own `Io`, a new one per fuzzer input.
-    const oracle = c.io();
+    // The oracle runs on the case's own `Io`, `std.testing.io`, a new one per input.
+    const oracle = testing.io;
     var r: Runtime = undefined;
     try native(&r, .auto);
     defer r.deinit();
@@ -769,7 +769,7 @@ fn networkDifferential(backend: Loop.Backend, c: *shakedown.Case) !void {
     var payload: [256]u8 = undefined;
     const count = 1 + @as(usize, @intCast(c.source.below(255)));
     for (payload[0..count]) |*byte| byte.* = @intCast(c.source.below(255));
-    const expected = try networkSequence(c.io(), payload[0..count]);
+    const expected = try networkSequence(testing.io, payload[0..count]);
     const actual = try networkSequence(r.io(), payload[0..count]);
     try testing.expectEqualSlices(u8, &expected.bytes, &actual.bytes);
     try testing.expectEqual(expected.canceled, actual.canceled);

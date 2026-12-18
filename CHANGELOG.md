@@ -6,12 +6,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Fixed
-
-- A lookup of an absolute name, with the root's trailing dot (`localhost.`), finds it in the hosts file as the name without the dot is found, as resolvers do: it matched no line and went to a name server, so on a machine with none it failed for a name the machine answers itself.
-- On the IOCP runtime a pipe whose server disconnected it (`PIPE_DISCONNECTED`) is the end of its stream to a read (`EndOfStream`) and a broken pipe to a write (`BrokenPipe`), as a pipe whose other end closed is, where both were `Unexpected`.
-
-## [0.10.0] - 2026-12-01
+## [0.10.0] - 2026-12-18
 
 ### Breaking
 
@@ -37,7 +32,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Requires Zig 0.17.1 (`minimum_zig_version`), the family's Zig.
-- Development on preflight 0a1f5b9, and the workflow generated for its ci, release and nightly tiers.
+- Development on preflight 0a1f5b9 and shakedown 03b9343, and the workflow generated for its ci, release and nightly tiers: a fuzzed property's body runs on `std.testing.io`, the input's own, as shakedown's `Case.io` is gone.
 - A runtime's task that waits or blocks through an `Io` that is not the runtime (std's `Io.Threaded`, or a layer over the runtime, as shakedown's `Layer`) holds up none of its processor's other tasks: `wait`, `waitAny` and `Wake.wait` wait on the task's own loop, `blocking` and `syncLane` run the call on the runtime's lane, and Windows' `Job.next` waits on the `wait` lane, as each does through the runtime itself. They waited on the calling thread, which held the processor for the whole wait: on io_uring, whose rings are each one thread's and whose processors nothing hands on, the processor's other tasks did not run and its completions were not reaped until the wait ended, and a task answering what the wait waited for made it time out (uplink's DNS stub, under a layer with no task to spare, timed out waiting for its own test server). A socket's operation `net.Deadlines` bounds with no task to race it in waits the same way. `fallbacks` counts a call made on a thread running no runtime's task, where it counted one made through an `Io` that was not a runtime.
 - A processor's switch count (`Scheduler`'s, which the monitor samples) is one `aegis.units.Count` type, `Monitor.Passes`, the processors' and the monitor's alike: the monitor compares two samples with the count's own `eql`, where it compared their bare values.
 - reactor's own development holds it to the family's policy: `"policy": "family"` in ci/preflight.json, beside the hardened profile ci/workflow.json declares; the hardened and hardened-tsan legs pass.
@@ -53,6 +48,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A lookup of an absolute name, with the root's trailing dot (`localhost.`), finds it in the hosts file as the name without the dot is found, as resolvers do: it matched no line and went to a name server, so on a machine with none it failed for a name the machine answers itself.
+- On the IOCP runtime a pipe whose server disconnected it (`PIPE_DISCONNECTED`) is the end of its stream to a read (`EndOfStream`) and a broken pipe to a write (`BrokenPipe`), as a pipe whose other end closed is, where both were `Unexpected`.
 - On epoll a wait (`wait`, `waitAny`, `Wake.wait` and every native wait on a descriptor) registers the descriptor again before it parks, in place of the `poll(2)` it asked: `EPOLL_CTL_MOD`, and `EPOLL_CTL_ADD` where the kernel no longer has it. A descriptor closed with a plain close, which no loop hears of, and its number taken by another, was waited on through the registration the kernel dropped at the close, and the wait was never reported. It costs the one call the `poll(2)` did. An operation's descriptor is unlike a wait's: it stays the runtime's until it is closed through the `Io` (or announced with `Loop.closing`), and closed any other way, with its number taken by another, an operation on the new descriptor waits forever, which `Runtime.io`, `Loop.submit`, `Loop.closing`, `net.Receiver.init` and the README now say.
 - Under a hooked `Io` (`reactor.testing`) `wait`, `waitAny` and `Wake` reach no system call, where they polled the simulation's handles as this process's descriptors and a `Wake` was an eventfd or pipe no simulated task could wait on: a `Wake` is a word that `Io`'s futex waits on, signaled through the `Io` it was made under; any other member, a handle no `Io` operation reports ready, is `Unsupported`; and `Process.open`, `Signals.start` and `Job.attach` answer `Unsupported`. Every raw call of reactor's waits, as of its networking, reads one switch a test throws (`sys/raw.zig`); a test runs every wait on a simulation with raw calls fatal by name.
 - Under a hooked `Io` (`reactor.testing`) no call of `reactor.net` reaches the system, where seven did: `net.listen` with socket options made a system socket; `net.resolve` with no task to spare asked the C library's resolver; `net.Deadlines.operate` with no task and no bound of the `Io`'s own polled and sent on the handle itself; `net.message.send` and `net.message.receive` sent and received with raw calls; `net.Receiver.next` off a runtime polled and read the handle; and on Windows `net.connectUnix` connected through Winsock and `net.abort` sent an AFD control the simulation has no model of. Under a hooked `Io` now `listen` listens on the `Io` and tells the hook the options, `resolve` and `Deadlines.operate` answer `ConcurrencyUnavailable` without starting, messages and a receive group read and write through the `Io` (control data as std carries it), `connectUnix` is the `Io`'s connect and `abort` its shutdown. Every raw call in reactor's networking goes through one door, which asks for the seam's hook first, and the source rules keep the rest of `ext/net` from reaching the system around it; a test runs every entry point under a hooked `Io`, raw calls fatal by name.
