@@ -92,6 +92,12 @@ pub const Job = struct {
     pending: aegis.Atomic(Holders) = .init(.fromRaw(1)),
     /// Cancelled before it started: `run` never ran.
     dropped: bool = false,
+    /// Under the lane's queue lock: `submit` has handed it to the lane.
+    dispatched: bool = false,
+    /// Under the lane's queue lock: cancelled before `submit` handed it to
+    /// the lane (its caller's cancel hook is published first), so the lane
+    /// drops it when it comes.
+    canceled_early: bool = false,
     /// The executor refused the call; no user code ran.
     rejected: bool = false,
     /// Of a rejected call: the lane, running no call, could make no thread
@@ -438,6 +444,10 @@ pub fn submit(l: *Lanes, job: *Job) void {
     }
     switch (l.dispatch(job)) {
         .started, .queued => {},
+        .dropped => {
+            job.dropped = true;
+            finish(job);
+        },
         .short => {
             job.short = true;
             if (job.control) {
@@ -452,13 +462,16 @@ pub fn submit(l: *Lanes, job: *Job) void {
     }
 }
 
-const Dispatch = enum { started, queued, short, refused };
+const Dispatch = enum { started, queued, short, refused, dropped };
 
-/// Under the lane's lock: the call starts if a slot is free, else it waits.
+/// Under the lane's lock: the call starts if a slot is free, else it waits;
+/// one cancelled before it came is dropped.
 fn dispatch(l: *Lanes, job: *Job) Dispatch {
     var held = l.states[@backingInt(job.lane)].queue.acquireUncancelable(system());
     defer held.deinit(system());
     const queue = held.value();
+    if (job.canceled_early) return .dropped;
+    job.dispatched = true;
     if (job.control) return switch (l.start(job, queue.running)) {
         .started => .started,
         .short => .short,
@@ -566,13 +579,18 @@ fn finish(job: *Job) void {
 }
 
 /// From any thread: cancels `job` by std's own mechanism. A call still
-/// queued is dropped without running.
+/// queued is dropped without running, and so is one not submitted yet,
+/// when `submit` hands it to the lane.
 pub fn cancel(l: *Lanes, job: *Job) void {
     var held = l.states[@backingInt(job.lane)].queue.acquireUncancelable(system());
     if (held.value().remove(job)) {
         held.deinit(system());
         job.dropped = true;
         return finish(job);
+    }
+    if (!job.dispatched) {
+        job.canceled_early = true;
+        return held.deinit(system());
     }
     defer held.deinit(system());
     var pending = job.pending.load(.acquire);

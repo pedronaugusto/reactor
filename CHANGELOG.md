@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-20
+
+### Fixed
+
+- A cancel that reaches a task as it starts a futex wait (a runtime `Io`'s `futexWait`, and so a wait in `Io.Mutex`, `Io.Condition`, `Io.Event` and the like) ends the wait with `error.Canceled`. The wait made its cancel reachable before it took its place among the address's waiters, and a cancel in between found no waiter to take out, did nothing, and left the request raised: the task then parked with nothing left to wake it, for good, or until its timeout as if no cancel had come. The cancel is now recorded on the waiter, which the wait finds before it parks.
+- A cancel that reaches a task as it hands a call to a lane (a call std's `Io` makes on a lane, `ext.blocking`, `ext.syncLane`) drops the call, which never runs, and the call returns `error.Canceled`. The task made its cancel reachable before the lane had the call: such a cancel found nothing to stop, so the call ran to its end, ignoring it, and on a lane that had made no thread yet the cancel waited for an idle one forever. The lane now keeps the cancel and drops the call when it comes.
+
 ## [0.10.1] - 2026-12-20
 
 ### Fixed

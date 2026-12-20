@@ -7,6 +7,12 @@
 //! only once the task is off its stack, so a wake can never resume a task
 //! still switching away. A timed wait arms a timer on the task's processor
 //! and holds the task there until it has disarmed it.
+//!
+//! A cancelable wait publishes its cancel hook before the waiter is in its
+//! bucket, so a cancel can reach a waiter not linked yet: the hook records
+//! it on the waiter, under the bucket lock, and the wait finds it there
+//! before it links, instead of parking with nobody left to wake it.
+const builtin = @import("builtin");
 const std = @import("std");
 const aegis = @import("aegis");
 const Io = std.Io;
@@ -16,6 +22,10 @@ const Scheduler = @import("../Scheduler.zig");
 const perform = @import("perform.zig");
 
 pub const bucket_count = 1024;
+
+/// Tests only: called by a cancelable wait of a task between publishing its
+/// cancel hook and linking its waiter, where a test lands a cancel.
+pub var window_for_test: aegis.Atomic(?*const fn (t: *Task) void) = .init(null);
 
 pub const Table = struct {
     buckets: [bucket_count]Bucket = @splat(.init(.{})),
@@ -72,15 +82,15 @@ const Waiter = struct {
     hook: Task.Hook = .{ .cancel = cancelHook },
     deadline: perform.Deadline = .{ .fire = timedOut },
 
-    /// A cancel of the waiting task: out of the bucket, and runnable.
+    /// A cancel of the waiting task: out of the bucket, and runnable. One
+    /// not linked yet and not woken has not parked: the cancel is recorded
+    /// on it, and its wait returns it instead of linking.
     fn cancelHook(hook: *Task.Hook, t: *Task) void {
         const w: *Waiter = @alignCast(@fieldParentPtr("hook", hook)); // safe: the field belongs to this record
         var held = w.bucket.acquire();
         const was = w.linked;
-        if (was) {
-            held.value().remove(w);
-            w.outcome = .canceled;
-        }
+        if (was) held.value().remove(w);
+        if (w.outcome == .waiting) w.outcome = .canceled;
         held.deinit();
         if (was) w.scheduler.ready(t, .woken);
     }
@@ -125,7 +135,15 @@ pub fn wait(s: *Scheduler, table: *Table, ptr: *const u32, expected: u32, timeou
     const t = p.current orelse return waitThread(s, b, ptr, expected, timeout, cancelable);
     var w: Waiter = .{ .ptr = ptr, .task = t, .bucket = b, .scheduler = s };
     if (cancelable) try t.enterWait(&w.hook);
+    if (builtin.is_test and cancelable) if (window_for_test.load(.acquire)) |window| window(t);
     var held = b.acquire();
+    // A cancel that came after the hook was published and before the
+    // waiter is linked found it unlinked and left it here.
+    if (cancelable and w.outcome == .canceled) {
+        held.deinit();
+        t.leaveWait();
+        return t.acknowledge();
+    }
     if (@atomicLoad(u32, ptr, .seq_cst) != expected) {
         held.deinit();
         t.leaveWait();

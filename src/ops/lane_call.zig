@@ -3,12 +3,17 @@
 //! thread outside the runtime; on the worker inside a blocking bracket,
 //! which the monitor can rescue by handing on the processor; or "borrowed": std's code run on the worker
 //! itself, for calls that never block.
+const builtin = @import("builtin");
 const std = @import("std");
 
 const Task = @import("../scheduler/Task.zig");
 const Scheduler = @import("../Scheduler.zig");
 const Lanes = @import("../Lanes.zig");
 const aegis = @import("aegis");
+
+/// Tests only: called by a cancelable lane call of a task between publishing
+/// its cancel hook and submitting its job, where a test lands a cancel.
+pub var window_for_test: aegis.Atomic(?*const fn (t: *Task) void) = .init(null);
 
 fn ReturnOf(comptime F: type) type {
     return @typeInfo(@typeInfo(F).pointer.child).@"fn".return_type.?;
@@ -170,6 +175,7 @@ fn perform(comptime R: type, comptime raw: bool, comptime control_: bool, lanes:
             lanes.retire(&c.job);
             return error.Canceled;
         };
+        if (builtin.is_test and comptime cancelable(R)) if (window_for_test.load(.acquire)) |window| window(t);
         Scheduler.park(&c.after);
         t.leaveWait();
         // The executor lets go of the job's group just after the call returns.
