@@ -406,7 +406,8 @@ test "a deadline's timer is disarmed on the processor that armed it, wherever it
     // The runtime makes its own sockets only where it has a backend.
     if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var t: Threads = undefined;
-    try t.init(testing.allocator, .{ .workers = 3, .max_tasks = 128, .stack_size = .fromRaw(256 << 10) });
+    // Parked: every connect waits for its deadline, as no kernel answers it.
+    try t.initParking(testing.allocator, .{ .workers = 3, .max_tasks = 128, .stack_size = .fromRaw(256 << 10) });
     defer t.deinit();
     const io = t.io();
     var failures: std.atomic.Value(u32) = .init(0);
@@ -531,17 +532,24 @@ test "a canceled libc lookup detaches while its bounded storage stays alive" {
     Slow.release.set(testing.io);
 }
 
-test "a runtime on a libc target answers an absolute name the hosts file has from it, as its relative name" {
+test "a runtime on a libc target answers an absolute name the hosts file has from it, as its relative name, ranked as std's Io ranks it" {
     try skipWithoutFibers();
     if (!getaddrinfo.available) return error.SkipZigTest;
     var hosts: [8]Io.net.IpAddress = undefined;
     var canonical: stub.Name = .{};
     // A machine whose hosts file lacks `localhost` has nothing to compare.
-    // In the file's order, which a runtime keeps (`stub.absoluteInHosts`).
     const n = (try stub.absoluteInHosts(testing.io, "localhost.", 80, null, &hosts, &canonical)) orelse return error.SkipZigTest;
-    var t: Threads = undefined;
-    try t.init(testing.allocator, .{ .workers = 1, .max_tasks = 16, .stack_size = .fromRaw(256 << 10) });
+    // Ranked by RFC 6724 on std's `Io`, as `net.resolve` there ranks them.
+    try stub.order.sort(testing.io, hosts[0..n]);
+    // Over the kernel's queue: the ranking connects a datagram socket for
+    // each address, which the idle test backend (`Threads`) never completes.
+    var t: Runtime = undefined;
+    t.init(testing.allocator, .{ .workers = 1, .max_tasks = 16, .stack_size = .fromRaw(256 << 10) }) catch |err| switch (err) {
+        error.BackendUnavailable => return error.SkipZigTest,
+        else => return err,
+    };
     defer t.deinit();
+    try t.start();
     const Lookup = struct {
         // On a task of the runtime's, as its lookups run.
         fn run(io: Io, out: *[8]Io.net.IpAddress) !usize {

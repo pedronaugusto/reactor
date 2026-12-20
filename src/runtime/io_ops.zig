@@ -604,8 +604,10 @@ pub fn netLookup(userdata: ?*anyopaque, host_name: net.HostName, resolved: *Io.Q
         var addresses: [max_kept]net.IpAddress = undefined;
         // An absolute name the hosts file has, as the stub finds it: libc's
         // hosts source matches only the name as written (`stub.absoluteInHosts`).
+        // Ranked as every lookup of reactor's ranks its answers (RFC 6724).
         var canonical: stub.Name = .{};
         if (try stub.absoluteInHosts(io, host_name.bytes, options.port, options.family, &addresses, &canonical)) |n| {
+            try stub.order.sort(io, addresses[0..n]);
             try keepCanonical(&kept, canonical, options);
             for (addresses[0..n]) |address| keep(&kept, .{ .address = address });
         } else {

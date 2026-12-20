@@ -5,10 +5,12 @@
 //!   seed picks, its result made by the test's script; a cancel lands or
 //!   loses to the completion as the seed says; time is virtual and moves
 //!   only when every task waits, straight to the next deadline.
-//! - **Idle**: operations never complete on their own (they end when
-//!   cancelled), time is the system's, and a poll waits on a futex that
-//!   `wake` sets: real threads, real time, no kernel queue. The
-//!   scheduler's multi-threaded tests run on it on every system.
+//! - **Idle**: operations never complete on their own, time is the
+//!   system's, and a poll waits on a futex that `wake` sets: real threads,
+//!   real time, no kernel queue. The scheduler's multi-threaded tests run on
+//!   it on every system. An operation submitted to it is refused by name at
+//!   once, as no kernel will ever answer it, unless the fake `parks`: then it
+//!   waits until a cancel or its deadline ends it, for a test that means it to.
 const Fake = @This();
 
 const std = @import("std");
@@ -51,6 +53,9 @@ fail_submit_at: ?usize = null,
 submissions: usize = 0,
 /// Polls that delivered nothing and waited.
 waits: u64 = 0,
+/// Idle: whether an operation waits for a cancel or its deadline to end it,
+/// where it is refused at once (`refuse`).
+parks: bool = false,
 
 /// Whether `wake` was called since the idle poll last waited.
 const Woken = enum(u32) { idle, woken };
@@ -91,8 +96,26 @@ fn of(c: *backend.Custom) *Fake {
 
 fn submit(c: *backend.Custom, o: *op.Op) error{ SystemResources, Unexpected }!void {
     const f = of(c);
+    if (f.refuses(o.kind)) |name| refuse(name);
     try f.submitting();
     f.ops.append(f.gpa, o) catch @panic("reactor's fake: out of memory");
+}
+
+/// The name of an operation of `kind` this fake refuses (`refuse`), null for
+/// one it takes: an idle fake that does not park refuses every one.
+pub fn refuses(f: *const Fake, kind: op.Kind) ?[]const u8 {
+    if (f.mode != .idle or f.parks) return null;
+    return switch (kind) {
+        .io => |operation| @tagName(operation),
+        else => @tagName(kind),
+    };
+}
+
+/// An idle fake's answer to an operation it would hold for good: a test that
+/// waited on it would stop only at the test runner's watchdog, minutes later,
+/// with nothing to say what it waited on.
+fn refuse(name: []const u8) noreturn {
+    std.debug.panic("reactor's idle fake never completes an operation ({s}): no kernel answers it here. Run it on a `Runtime` over the kernel's queue, or park it (`Threads.initParking`) for a cancel or deadline to end it", .{name});
 }
 
 fn cancel(c: *backend.Custom, o: *op.Op) void {
@@ -102,6 +125,7 @@ fn cancel(c: *backend.Custom, o: *op.Op) void {
 
 fn submitPending(c: *backend.Custom, token: pending.Token, operation: Io.Operation) error{ SystemResources, Unexpected }!void {
     const f = of(c);
+    if (f.refuses(.{ .io = operation })) |name| refuse(name);
     try f.submitting();
     f.batch.append(f.gpa, .{ .token = token, .operation = operation }) catch @panic("reactor's fake: out of memory");
 }

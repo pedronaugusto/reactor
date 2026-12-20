@@ -13,6 +13,7 @@ test {
     _ = @import("lost_cancel_test.zig");
     _ = @import("testing/overflow_test.zig");
     _ = @import("testing/seh_test.zig");
+    _ = @import("testing/fake_test.zig");
     _ = @import("uring_test.zig");
     _ = @import("backends_test.zig");
     _ = @import("handoff_test.zig");

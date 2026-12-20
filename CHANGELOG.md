@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- A runtime's lookup on a libc target ranks the addresses the hosts file gives an absolute name (`localhost.`) by RFC 6724 (`order.sort`), as `net.resolve` on std's `Io` and reactor's other lookups rank theirs, where 0.10.1 kept the file's order. 0.10.1 kept it because a ranking inside the runtime's own lookup seemed never to return; that test ran on the scheduler's idle test backend, which completes no connect, and on a runtime over the kernel's queue the ranking returns.
+- The idle test backend (`testing/Threads.zig`'s) refuses by name, at once, an operation it would never complete (a connect, a read, a readiness wait), where a test that waited on one stopped only at the runner's watchdog two minutes later with nothing to say what it waited on. A test that parks one on purpose, for its deadline or a cancel to end it, says so with `Threads.initParking`. Tests only; no public API changes.
+
 ## [0.10.2] - 2026-12-20
 
 ### Fixed

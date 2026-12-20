@@ -237,9 +237,8 @@ fn hosts(io: Io, name: []const u8, port: u16, family: ?net.IpAddress.Family, out
 /// nightly 50581010160, its SOCKS4 test). Null for a relative name, one the
 /// file lacks, and a file that is not there or cannot be read, which
 /// `getaddrinfo` is left to answer. Ranking them (`order.sort`) is the
-/// caller's: a UDP connect on a runtime's `Io` from inside its own lookup
-/// did not return (this fix's test, on macOS), so a runtime keeps the file's
-/// order.
+/// caller's, and every caller ranks them: `net.resolve` on std's `Io` and a
+/// runtime's own lookup alike.
 pub fn absoluteInHosts(io: Io, name: []const u8, port: u16, family: ?net.IpAddress.Family, out: []net.IpAddress, canonical: *Name) Io.Cancelable!?usize {
     if (name.len < 2 or name[name.len - 1] != '.') return null;
     return hosts(io, name, port, family, out[0..@min(64, out.len)], canonical) catch |err| switch (err) {

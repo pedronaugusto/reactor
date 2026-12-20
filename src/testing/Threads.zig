@@ -18,13 +18,27 @@ fakes: []Fake,
 gpa: Allocator,
 backends: Core.Backends = .{ .backendFor = backendFor },
 
-/// `t` must not move after this. Starts the workers.
+/// `t` must not move after this. Starts the workers. An operation a task
+/// submits is refused by name (`Fake`): no kernel will ever answer it.
 pub fn init(t: *Threads, gpa: Allocator, options: Runtime.Options) !void {
+    return t.initWith(gpa, options, false);
+}
+
+/// As `init`, for a test that parks operations on purpose: each waits until
+/// a cancel or its deadline ends it, as no kernel completes it.
+pub fn initParking(t: *Threads, gpa: Allocator, options: Runtime.Options) !void {
+    return t.initWith(gpa, options, true);
+}
+
+fn initWith(t: *Threads, gpa: Allocator, options: Runtime.Options, parks: bool) !void {
     const count = (options.workers orelse 3) + 1;
     t.gpa = gpa;
     t.fakes = try gpa.alloc(Fake, count);
     errdefer gpa.free(t.fakes);
-    for (t.fakes) |*f| f.* = .init(gpa, .idle);
+    for (t.fakes) |*f| {
+        f.* = .init(gpa, .idle);
+        f.parks = parks;
+    }
     var o = options;
     o.workers = count - 1;
     t.backends = .{ .backendFor = backendFor };

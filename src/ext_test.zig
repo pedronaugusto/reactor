@@ -435,10 +435,10 @@ test "on real worker threads a native wait ends at its deadline or its cancel" {
     try skipWithoutFibers();
     if (is_windows) return error.SkipZigTest;
     var t: Threads = undefined;
-    try t.init(testing.allocator, .{ .workers = 2, .max_tasks = 64, .stack_size = .fromRaw(256 << 10) });
+    // Parked: the idle fake never makes a descriptor ready.
+    try t.initParking(testing.allocator, .{ .workers = 2, .max_tasks = 64, .stack_size = .fromRaw(256 << 10) });
     defer t.deinit();
     const io = t.io();
-    // The idle fake never makes a descriptor ready.
     try testing.expectError(error.Timeout, reactor.wait(io, .{ .readable = 0 }, ms(5)));
     var waiting = try io.concurrent(waitOn, .{ io, 0 });
     try io.sleep(.fromMilliseconds(2), .awake);
