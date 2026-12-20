@@ -1,4 +1,5 @@
 {
+  "site": {"description": "The evented std.Io for Zig: io_uring, epoll, kqueue and IOCP, embeddable", "category": "system", "license": "MIT"},
   "policy": "family",
   "sources": [
     "src"
