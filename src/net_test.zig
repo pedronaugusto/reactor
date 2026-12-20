@@ -10,6 +10,7 @@ const shakedown = @import("shakedown");
 
 const reactor = @import("reactor.zig");
 const net = reactor.net;
+const stub = @import("ops/resolve.zig");
 
 fn ms(n: i64) Io.Timeout {
     return .{ .duration = .{ .raw = .fromMilliseconds(n), .clock = .awake } };
@@ -178,6 +179,46 @@ test "a family asked for is kept even where the resolver answers both" {
     };
     try testing.expectEqual(@as(usize, 1), four.len);
     try testing.expectEqualSlices(u8, &.{ 127, 0, 0, 1 }, &four[0].ip4.bytes);
+}
+
+/// The Io's own lookup answering every name with 192.0.2.1, an address of
+/// documentation's that no hosts file gives: std's lookup, which on a libc
+/// target is libc's, standing in for FreeBSD's, whose hosts source does not
+/// find `localhost.` (`stub.absoluteInHosts`).
+const OtherLookup = shakedown.Layer(u8, .{ .netLookup = struct {
+    fn lookup(_: ?*anyopaque, _: Io.net.HostName, results: *Io.Queue(Io.net.HostName.LookupResult), options: Io.net.HostName.LookupOptions) Io.net.HostName.LookupError!void {
+        const io = testing.io;
+        defer results.close(io);
+        results.putAll(io, &.{.{ .address = .{ .ip4 = .{ .bytes = .{ 192, 0, 2, 1 }, .port = options.port } } }}) catch return error.Canceled;
+    }
+}.lookup });
+
+fn expectAddresses(want: []const IpAddress, got: []const IpAddress) !void {
+    try testing.expectEqual(want.len, got.len);
+    for (want, got) |w, g| try testing.expect(w.eql(&g));
+}
+
+test "on a libc target an absolute name the hosts file has is answered from it, before the Io's lookup, which a relative name and one the file lacks still reach" {
+    var other: OtherLookup = .init(testing.io, 0);
+    var storage: [8]IpAddress = undefined;
+    const answered = net.resolve(other.io(), "absent.invalid.", 80, .{}, &storage) catch |err| switch (err) {
+        error.ConcurrencyUnavailable => return error.SkipZigTest,
+        else => |e| return e,
+    };
+    const asked: []const IpAddress = &.{.{ .ip4 = .{ .bytes = .{ 192, 0, 2, 1 }, .port = 80 } }};
+    try expectAddresses(asked, answered);
+    try expectAddresses(asked, try net.resolve(other.io(), "localhost", 80, .{}, &storage));
+    // What this machine's hosts file gives `localhost`, as the stub reads
+    // it; a machine whose file lacks it (none, or no libc) asks the Io.
+    var hosts: [8]IpAddress = undefined;
+    var canonical: stub.Name = .{};
+    const in_hosts = try stub.absoluteInHosts(testing.io, "localhost.", 80, null, &hosts, &canonical);
+    // Ranked, as `net.resolve` ranks them.
+    if (in_hosts) |n| try stub.order.sort(testing.io, hosts[0..n]);
+    try testing.expectEqual(@as(?usize, null), try stub.absoluteInHosts(testing.io, "localhost", 80, null, &hosts, &canonical));
+    const from_file = builtin.link_libc and builtin.target.os.tag != .windows and in_hosts != null;
+    try expectAddresses(if (from_file) hosts[0..in_hosts.?] else asked, try net.resolve(other.io(), "localhost.", 80, .{}, &storage));
+    if (from_file) try testing.expectEqualStrings("localhost", canonical.bytes[0..canonical.len]);
 }
 
 test "a host that is an address is one, IPv6 brackets allowed, and a name is not" {

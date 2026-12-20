@@ -5,6 +5,8 @@ const builtin = @import("builtin");
 const std = @import("std");
 const current_thread = @import("testing/thread.zig");
 const getaddrinfo = @import("sys/getaddrinfo.zig");
+const stub = @import("ops/resolve.zig");
+const reactor = @import("reactor.zig");
 const testing = std.testing;
 const Io = std.Io;
 const shakedown = @import("shakedown");
@@ -527,6 +529,30 @@ test "a canceled libc lookup detaches while its bounded storage stays alive" {
     var second = try t.io().concurrent(Slow.run, .{&t});
     try testing.expectError(error.SystemResources, second.await(t.io()));
     Slow.release.set(testing.io);
+}
+
+test "a runtime on a libc target answers an absolute name the hosts file has from it, as its relative name" {
+    try skipWithoutFibers();
+    if (!getaddrinfo.available) return error.SkipZigTest;
+    var hosts: [8]Io.net.IpAddress = undefined;
+    var canonical: stub.Name = .{};
+    // A machine whose hosts file lacks `localhost` has nothing to compare.
+    // In the file's order, which a runtime keeps (`stub.absoluteInHosts`).
+    const n = (try stub.absoluteInHosts(testing.io, "localhost.", 80, null, &hosts, &canonical)) orelse return error.SkipZigTest;
+    var t: Threads = undefined;
+    try t.init(testing.allocator, .{ .workers = 1, .max_tasks = 16, .stack_size = .fromRaw(256 << 10) });
+    defer t.deinit();
+    const Lookup = struct {
+        // On a task of the runtime's, as its lookups run.
+        fn run(io: Io, out: *[8]Io.net.IpAddress) !usize {
+            return (try reactor.net.resolve(io, "localhost.", 80, .{}, out)).len;
+        }
+    };
+    var out: [8]Io.net.IpAddress = undefined;
+    var task = try t.io().concurrent(Lookup.run, .{ t.io(), &out });
+    const found = try task.await(t.io());
+    try testing.expectEqual(n, found);
+    for (hosts[0..n], out[0..n]) |want, got| try testing.expect(want.eql(&got));
 }
 
 fn parkForDump(io: Io, event: *Io.Event) Io.Cancelable!void {

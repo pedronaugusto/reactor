@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-20
+
+### Fixed
+
+- On a libc target `net.resolve`, and a runtime's own lookup (`HostName.lookup` on its `Io`), find an absolute name the hosts file has as its relative name, before libc's `getaddrinfo` is asked the name as written. 0.10.0's fix reached only the stub, the lookup of targets without libc: libc's hosts source matches a name only as written (FreeBSD's `_gethtent` compares each with `strcasecmp`), so on FreeBSD `localhost.` went to a name server, and failed on a machine with none that answers it. A relative name, and an absolute one the file lacks or a file that cannot be read, are libc's as before.
+
 ## [0.10.0] - 2026-12-18
 
 ### Breaking

@@ -571,11 +571,16 @@ fn lookupOnLane(lane_io: Io, host_name: net.HostName, options: net.HostName.Look
             error.InvalidPacket => return error.NameServerFailure,
             else => |e| return e,
         };
+    try keepCanonical(kept, canonical, options);
+    for (addresses[0..n]) |address| keep(kept, .{ .address = address });
+}
+
+/// The canonical name the stub found, in the caller's buffer, where it gave one.
+fn keepCanonical(kept: *Kept, canonical: stub.Name, options: net.HostName.LookupOptions) net.HostName.LookupError!void {
     if (canonical.len != 0) if (options.canonical_name_buffer) |buffer| {
         @memcpy(buffer[0..canonical.len], canonical.bytes[0..canonical.len]);
         kept.canonical = net.HostName.init(buffer[0..canonical.len]) catch return error.InvalidDnsCnameRecord;
     };
-    for (addresses[0..n]) |address| keep(kept, .{ .address = address });
 }
 
 fn keep(kept: *Kept, item: net.HostName.LookupResult) void {
@@ -597,9 +602,17 @@ pub fn netLookup(userdata: ?*anyopaque, host_name: net.HostName, resolved: *Io.Q
         try lookupOnLane(io, host_name, options, &kept);
     } else {
         var addresses: [max_kept]net.IpAddress = undefined;
-        const result = try r.lookup.resolve(&r.scheduler, &r.lanes, getaddrinfo.lookup, host_name, options, &addresses);
-        kept.canonical = result.canonical;
-        for (addresses[0..result.count]) |address| keep(&kept, .{ .address = address });
+        // An absolute name the hosts file has, as the stub finds it: libc's
+        // hosts source matches only the name as written (`stub.absoluteInHosts`).
+        var canonical: stub.Name = .{};
+        if (try stub.absoluteInHosts(io, host_name.bytes, options.port, options.family, &addresses, &canonical)) |n| {
+            try keepCanonical(&kept, canonical, options);
+            for (addresses[0..n]) |address| keep(&kept, .{ .address = address });
+        } else {
+            const result = try r.lookup.resolve(&r.scheduler, &r.lanes, getaddrinfo.lookup, host_name, options, &addresses);
+            kept.canonical = result.canonical;
+            for (addresses[0..result.count]) |address| keep(&kept, .{ .address = address });
+        }
     }
     // Room for the addresses but one, and the canonical name: never more
     // than the queue holds, so a caller that drains it later loses nothing

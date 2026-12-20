@@ -15,6 +15,7 @@ const IpAddress = Io.net.IpAddress;
 const HostName = Io.net.HostName;
 
 const system = @import("system.zig");
+const stub = @import("../../ops/resolve.zig");
 const native = @import("../native.zig");
 const aegis = @import("aegis");
 
@@ -68,6 +69,17 @@ pub fn resolve(io: Io, host: []const u8, port: u16, options: Options, out: []IpA
         HostName.lookup(name, io, &queue, lookup_options) catch |err| return mapLookup(err);
         return drain(io, &queue, options.family, out);
     }
+    // On std's `Io`, whose lookup on a libc target is libc's: an absolute
+    // name the hosts file has, as reactor's own lookups find it
+    // (`stub.absoluteInHosts`). Not under a hooked `Io`, whose names are the
+    // simulation's.
+    if (system.getaddrinfo_available) if (system.of(io) != null) {
+        var canonical: stub.Name = .{};
+        if (try stub.absoluteInHosts(io, host, port, options.family, out[0..@min(out.len, max_addresses)], &canonical)) |n| {
+            try stub.order.sort(io, out[0..n]);
+            return out[0..n];
+        }
+    };
     var queue: Io.Queue(HostName.LookupResult) = .init(&buffer);
     var future = io.concurrent(HostName.lookup, .{ name, io, &queue, lookup_options }) catch {
         // Under a hooked `Io` (`reactor.testing`) the system's resolver is
