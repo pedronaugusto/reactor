@@ -1,18 +1,18 @@
 .{
     .name = .reactor,
-    .version = "0.10.2",
+    .version = "0.10.3",
     .minimum_zig_version = "0.17.1",
     .fingerprint = 0x3cf52171583e3432,
     .paths = .{ "build.zig", "build.zig.zon", "src", "docs", "README.md", "CHANGELOG.md", "LICENSE" },
     .dependencies = .{
         .aegis = .{
-            .url = "git+https://github.com/pedronaugusto/aegis?ref=v0.5.0#a5e31b494b9a1eda241e9c9dc2b2920a486fe0fe",
-            .hash = "aegis-0.5.0-rsxourRYDgBBm4yeSU1kWElAmUuEXC6qoeZPs_FVLRUs",
+            .url = "git+https://github.com/pedronaugusto/aegis?ref=v0.5.1#1114a8af2ebaa48bee6aa21ba89f077ed6ea65a0",
+            .hash = "aegis-0.5.1-rsxourZqDgA5PtZgqxWGXDk3Pi5lhNR_x5RuATjKxETM",
         },
 
         .shuttle = .{
-            .url = "git+https://github.com/pedronaugusto/shuttle?ref=v0.6.0#322ccb648b080ba359ba3df9827bb038de4b7e28",
-            .hash = "shuttle-0.6.0-0xOo5j0yBAA4YnZ5b5IIeLei9I7BZK0l06Gk3Sgmvzu8",
+            .url = "git+https://github.com/pedronaugusto/shuttle?ref=v0.6.1#1e2d6ffcb5822ce60f31b36a68b20e766e047f7d",
+            .hash = "shuttle-0.6.1-0xOo5p02BACkr8Flc3EIdPXc_Vm0ltVKXbRN-aH4reSq",
         },
     },
     .dev_dependencies = .{
