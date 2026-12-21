@@ -5,6 +5,7 @@
 //! there, until the awaiter copies the result and gives the stack back. A
 //! group member gives its stack back as it ends. How a group counts and
 //! lists its members is the task's (Task.zig, "Groups").
+const builtin = @import("builtin");
 const std = @import("std");
 const aegis = @import("aegis");
 const Io = std.Io;
@@ -69,37 +70,63 @@ fn futureEntry(t: *Task) callconv(.c) noreturn {
 /// Off the ended task's stack: tell its awaiter, if it has one yet.
 fn futureDone(t: *Task) void {
     const s = schedulerOf(t);
-    if (t.awaiter.swap(&s.finished, .acq_rel)) |a| wakeAwaiter(s, a);
+    if (t.awaiter.swap(&s.finished, .acq_rel)) |a| wakeAwaiter(a);
 }
 
-fn wakeAwaiter(s: *Scheduler, a: *Task.Awaiter) void {
-    if (a.task) |waiter| return s.ready(waiter, .woken);
+fn wakeAwaiter(a: *Task.Awaiter) void {
+    const w: *Awaiting = @alignCast(@fieldParentPtr("awaiter", a)); // safe: every awaiter is one of these records'
+    if (a.task) |waiter| return w.scheduler.?.ready(waiter, .woken);
     a.done.store(.done, .release);
     a.done.wake(Scheduler.system(), 1);
 }
 
-/// An awaiter, and the work that registers it once its task is off its stack.
+/// An awaiter of a future or a group, in the waiting frame.
 const Awaiting = struct {
-    after: Scheduler.After = .{ .run = registerAwaiter },
     awaiter: Task.Awaiter,
+    /// The waiting task's own, which wakes it: it may await another
+    /// runtime's future or group. Null for a thread.
+    scheduler: ?*Scheduler,
+
+    /// The calling task's, or the calling thread's when `t` is null;
+    /// `target` is the future it waits for, null for a group.
+    fn of(t: ?*Task, target: ?*Task) Awaiting {
+        return .{
+            .awaiter = .{ .task = t, .target = target },
+            .scheduler = if (t != null) Scheduler.processor().?.scheduler else null,
+        };
+    }
+};
+
+/// Registers a task as a future's awaiter once it is off its stack.
+const Enrolment = struct {
+    after: Scheduler.After = .{ .run = registerAwaiter },
+    awaiting: Awaiting,
+    /// What the future holds once it is done: its own scheduler's `finished`.
+    finished: *Task.Awaiter,
 };
 
 fn registerAwaiter(after: *Scheduler.After, waiter: *Task) void {
-    const a = &(@as(*Awaiting, @fieldParentPtr("after", after))).awaiter;
-    const future = a.target.?;
-    const s = schedulerOf(waiter);
-    if (future.awaiter.swap(a, .acq_rel) == &s.finished) s.ready(waiter, .woken);
+    const e: *Enrolment = @alignCast(@fieldParentPtr("after", after)); // safe: the field belongs to this record
+    const a = &e.awaiting.awaiter;
+    if (a.target.?.awaiter.swap(a, .acq_rel) == e.finished) e.awaiting.scheduler.?.ready(waiter, .woken);
 }
 
-/// Waits for `t` to end, copies its result and gives its stack back.
+/// Tests only: called by an await of a task between finding its future still
+/// running and registering, where a test lets the future end.
+pub var window_for_test: aegis.Atomic(?*const fn (future: *Task) void) = .init(null);
+
+/// Waits for `t`, one of `s`'s, to end, copies its result and gives its stack
+/// back. The caller may be a task of another runtime.
 pub fn await(s: *Scheduler, t: *Task, result: []u8) void {
     const finished = &s.finished;
     if (t.awaiter.load(.acquire) != finished) {
-        var w: Awaiting = .{ .awaiter = .{ .task = Scheduler.current(), .target = t } };
-        const a = &w.awaiter;
-        if (a.task != null) {
-            Scheduler.park(&w.after);
+        if (Scheduler.current()) |waiter| {
+            if (builtin.is_test) if (window_for_test.load(.acquire)) |window| window(t);
+            var e: Enrolment = .{ .awaiting = .of(waiter, t), .finished = finished };
+            Scheduler.park(&e.after);
         } else {
+            var w: Awaiting = .of(null, t);
+            const a = &w.awaiter;
             const old = t.awaiter.swap(a, .acq_rel);
             if (old != finished) {
                 const sys = Scheduler.system();
@@ -158,7 +185,7 @@ fn memberDone(t: *Task) void {
     const a = t.leaveGroup();
     s.release(t);
     p.retiring.store(p.retiring.load(.monotonic).sub(.fromRaw(1)) catch aegis.assert.never("it counted this member"), .release);
-    if (a) |awaiter| wakeAwaiter(s, awaiter); // safe: an awaiter waits until woken, and its record with it
+    if (a) |awaiter| wakeAwaiter(awaiter); // safe: an awaiter waits until woken, and its record with it
 }
 
 const GroupWait = struct {
@@ -227,8 +254,8 @@ fn settle(s: *Scheduler, g: *Io.Group) void {
 fn waitGroup(g: *Io.Group, t: *Task) void {
     const token = Task.lockGroup(g);
     if (Task.groupMembers(token) == 0) return Task.unlockGroup(g);
-    var a: Task.Awaiter = .{ .task = t };
-    var r: Registration = .{ .group = g, .awaiter = &a };
+    var w: Awaiting = .of(t, null);
+    var r: Registration = .{ .group = g, .awaiter = &w.awaiter };
     // The group stays locked until the task is off its stack.
     Scheduler.park(&r.after);
 }
@@ -236,8 +263,9 @@ fn waitGroup(g: *Io.Group, t: *Task) void {
 fn waitGroupThread(g: *Io.Group) void {
     const token = Task.lockGroup(g);
     if (Task.groupMembers(token) == 0) return Task.unlockGroup(g);
-    var a: Task.Awaiter = .{ .task = null };
-    Task.awaitGroup(g, &a);
+    var w: Awaiting = .of(null, null);
+    const a = &w.awaiter;
+    Task.awaitGroup(g, a);
     Task.unlockGroup(g);
     const sys = Scheduler.system();
     while (a.done.load(.acquire) == .waiting) a.done.waitUncancelable(sys, .waiting);
@@ -245,10 +273,10 @@ fn waitGroupThread(g: *Io.Group) void {
 
 // Cancel protection.
 
-pub fn checkCancel(s: *Scheduler) Io.Cancelable!void {
+pub fn checkCancel() Io.Cancelable!void {
     const t = Scheduler.current() orelse return;
     if (t.takeCancel()) return error.Canceled;
-    s.spend();
+    Scheduler.spend();
 }
 
 pub fn recancel() void {

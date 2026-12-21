@@ -78,7 +78,9 @@ const Waiter = struct {
     /// A thread's: set when it is woken.
     word: aegis.Atomic(Woken) = .init(.waiting),
     bucket: *Bucket,
-    scheduler: *Scheduler,
+    /// The task's own, which wakes it: it may wait through another
+    /// runtime's `Io`. Null for a thread.
+    scheduler: ?*Scheduler,
     hook: Task.Hook = .{ .cancel = cancelHook },
     deadline: perform.Deadline = .{ .fire = timedOut },
 
@@ -92,7 +94,7 @@ const Waiter = struct {
         if (was) held.value().remove(w);
         if (w.outcome == .waiting) w.outcome = .canceled;
         held.deinit();
-        if (was) w.scheduler.ready(t, .woken);
+        if (was) w.scheduler.?.ready(t, .woken);
     }
 
     fn timedOut(d: *perform.Deadline) void {
@@ -104,7 +106,7 @@ const Waiter = struct {
             w.outcome = .timed_out;
         }
         held.deinit();
-        if (was) w.scheduler.ready(w.task.?, .completed);
+        if (was) w.scheduler.?.ready(w.task.?, .completed);
     }
 };
 
@@ -129,11 +131,11 @@ pub fn Waited(comptime cancelable: bool) type {
 
 /// Waits while `ptr.*` is `expected`, until a wake, `timeout`, a cancel
 /// (when `cancelable`), or spuriously. Only `error.Canceled` is reported.
-pub fn wait(s: *Scheduler, table: *Table, ptr: *const u32, expected: u32, timeout: Io.Timeout, comptime cancelable: bool) Waited(cancelable) {
+pub fn wait(table: *Table, ptr: *const u32, expected: u32, timeout: Io.Timeout, comptime cancelable: bool) Waited(cancelable) {
     const b = table.bucket(ptr);
-    const p = Scheduler.processor() orelse return waitThread(s, b, ptr, expected, timeout, cancelable);
-    const t = p.current orelse return waitThread(s, b, ptr, expected, timeout, cancelable);
-    var w: Waiter = .{ .ptr = ptr, .task = t, .bucket = b, .scheduler = s };
+    const p = Scheduler.processor() orelse return waitThread(b, ptr, expected, timeout, cancelable);
+    const t = p.current orelse return waitThread(b, ptr, expected, timeout, cancelable);
+    var w: Waiter = .{ .ptr = ptr, .task = t, .bucket = b, .scheduler = p.scheduler };
     if (cancelable) try t.enterWait(&w.hook);
     if (builtin.is_test and cancelable) if (window_for_test.load(.acquire)) |window| window(t);
     var held = b.acquire();
@@ -147,12 +149,12 @@ pub fn wait(s: *Scheduler, table: *Table, ptr: *const u32, expected: u32, timeou
     if (@atomicLoad(u32, ptr, .seq_cst) != expected) {
         held.deinit();
         t.leaveWait();
-        s.spend();
+        Scheduler.spend();
         return;
     }
     held.value().append(&w);
     if (perform.deadline(p, timeout)) |deadline| {
-        if (!w.deadline.arm(s, deadline)) {
+        if (!w.deadline.arm(deadline)) {
             // No room for a timer: return at once, a spurious wake.
             held.value().remove(&w);
             held.deinit();
@@ -174,8 +176,8 @@ pub fn wait(s: *Scheduler, table: *Table, ptr: *const u32, expected: u32, timeou
 /// A thread outside the runtime waits on a kernel futex of its own. A
 /// thread `Io.Threaded` runs a task on (a lane's) is cancelled by
 /// `Threaded`'s own mechanism.
-fn waitThread(s: *Scheduler, b: *Bucket, ptr: *const u32, expected: u32, timeout: Io.Timeout, comptime cancelable: bool) Waited(cancelable) {
-    var w: Waiter = .{ .ptr = ptr, .task = null, .bucket = b, .scheduler = s };
+fn waitThread(b: *Bucket, ptr: *const u32, expected: u32, timeout: Io.Timeout, comptime cancelable: bool) Waited(cancelable) {
+    var w: Waiter = .{ .ptr = ptr, .task = null, .bucket = b, .scheduler = null };
     var held = b.acquire();
     if (@atomicLoad(u32, ptr, .seq_cst) != expected) {
         held.deinit();
@@ -222,7 +224,7 @@ pub fn wake(table: *Table, ptr: *const u32, max: u32) void {
     while (woken) |w| {
         woken = w.next;
         if (w.task) |t| {
-            w.scheduler.ready(t, .woken);
+            w.scheduler.?.ready(t, .woken);
         } else {
             w.word.store(.woken, .release);
             w.word.wake(Scheduler.system(), 1);

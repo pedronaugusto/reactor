@@ -6,6 +6,8 @@ const Io = std.Io;
 const reactor = @import("reactor.zig");
 const Runtime = @import("Runtime.zig");
 const Scheduler = @import("Scheduler.zig");
+const Task = @import("scheduler/Task.zig");
+const tasks = @import("ops/tasks.zig");
 const Driver = @import("testing/Driver.zig");
 
 fn init(r: *Runtime) !void {
@@ -331,4 +333,137 @@ test "R1 cross-runtime wake retains destination scheduler ownership" {
 test "R1 cross-runtime pinned wake retains no source-ring target reference" {
     var c: CrossRuntime = .{ .mode = .wake, .scheduling = .per_core };
     try c.check();
+}
+
+/// A runtime on a thread of its own, whose `Io` another runtime's tasks call.
+/// Its home thread waits outside the runtime: its worker runs its tasks.
+const Foreign = struct {
+    published: Io.Event = .unset,
+    release: Io.Event = .unset,
+    io: Io = undefined,
+    failure: ?Runtime.InitError = null,
+    /// Its tasks left once the callers are done.
+    left: u32 = 0,
+
+    fn run(f: *Foreign) void {
+        f.host() catch |err| {
+            f.failure = err;
+            f.published.set(testing.io);
+        };
+    }
+
+    fn host(f: *Foreign) Runtime.InitError!void {
+        var r: Runtime = undefined;
+        try r.init(testing.allocator, .{ .workers = 1, .max_tasks = 32, .offload = .none });
+        defer r.deinit();
+        try r.start();
+        f.io = r.io();
+        f.published.set(testing.io);
+        f.release.waitUncancelable(testing.io);
+        f.left = r.stats().tasks;
+    }
+
+    fn start(f: *Foreign) !std.Thread {
+        const thread = try std.Thread.spawn(.{}, run, .{f});
+        f.published.waitUncancelable(testing.io);
+        const err = f.failure orelse return thread;
+        thread.join();
+        return if (err == error.BackendUnavailable) error.SkipZigTest else err;
+    }
+
+    fn end(f: *Foreign, thread: std.Thread) void {
+        f.release.set(testing.io);
+        thread.join();
+    }
+};
+
+/// Waits a task makes through another runtime's `Io`, and where it is after
+/// each. A task on the wrong runtime cannot go back, and its stack would be
+/// given to the wrong pool: the run ends there.
+const ForeignWaits = struct {
+    io: Io,
+    home: *Scheduler,
+
+    fn stillHome(w: *const ForeignWaits, comptime wait: []const u8) void {
+        if (Scheduler.processor().?.scheduler != w.home) @panic("a task resumed on another runtime's processor after " ++ wait);
+    }
+
+    fn nap(io: Io) void {
+        io.sleep(.fromMilliseconds(1), .awake) catch @panic("nothing cancels this sleep");
+    }
+
+    fn setAfterNap(io: Io, event: *Io.Event) void {
+        nap(io);
+        event.set(io);
+    }
+
+    fn run(w: *const ForeignWaits) void {
+        const io = w.io;
+        nap(io);
+        w.stillHome("a sleep");
+        var event: Io.Event = .unset;
+        var setter = io.concurrent(setAfterNap, .{ io, &event }) catch @panic("the other runtime has room");
+        event.waitUncancelable(io);
+        w.stillHome("a futex wait");
+        setter.await(io);
+        w.stillHome("an await of its future");
+        var word: u32 = 0;
+        io.futexWaitTimeout(u32, &word, 0, .{ .duration = .{ .raw = .fromMilliseconds(1), .clock = .awake } }) catch @panic("nothing cancels this wait");
+        w.stillHome("a futex wait's deadline");
+        var group: Io.Group = .init;
+        group.concurrent(io, nap, .{io}) catch @panic("the other runtime has room");
+        group.await(io) catch @panic("nothing cancels this await");
+        w.stillHome("an await of its group");
+    }
+};
+
+test "a task that waits through another runtime's Io resumes on its own runtime, and each runtime has its stacks back" {
+    var foreign: Foreign = .{};
+    const thread = try foreign.start();
+    {
+        defer foreign.end(thread);
+        var r: Runtime = undefined;
+        r.init(testing.allocator, .{ .workers = 2, .max_tasks = 32, .offload = .none }) catch |err| switch (err) {
+            error.BackendUnavailable => return error.SkipZigTest,
+            else => return err,
+        };
+        defer r.deinit();
+        try r.start();
+        const io = r.io();
+        const waits: ForeignWaits = .{ .io = foreign.io, .home = &r.core.scheduler };
+        var group: Io.Group = .init;
+        for (0..8) |_| try group.concurrent(io, ForeignWaits.run, .{&waits});
+        try group.await(io);
+        try testing.expectEqual(@as(u32, 0), r.stats().tasks);
+    }
+    try testing.expectEqual(@as(u32, 0), foreign.left);
+}
+
+fn untilEnded(future: *Task) void {
+    while (future.awaiter.load(.acquire) == null) std.atomic.spinLoopHint();
+}
+
+test "an await of another runtime's future that ends as the await registers returns its result" {
+    var foreign: Foreign = .{};
+    const thread = try foreign.start();
+    defer foreign.end(thread);
+    var r: Runtime = undefined;
+    try init(&r);
+    defer r.deinit();
+    // Ends a run whose await is never woken; a passing run returns long before.
+    var done = std.atomic.Value(bool).init(false);
+    const guard = try std.Thread.spawn(.{}, idleStopGuard, .{&done});
+    defer {
+        done.store(true, .release);
+        guard.join();
+    }
+    const One = struct {
+        fn run() u32 {
+            return 1;
+        }
+    };
+    tasks.window_for_test.store(&untilEnded, .release);
+    defer tasks.window_for_test.store(null, .release);
+    var future = try foreign.io.concurrent(One.run, .{});
+    try testing.expectEqual(@as(u32, 1), future.await(foreign.io));
 }

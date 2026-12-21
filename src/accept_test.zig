@@ -322,7 +322,7 @@ test "accepting a burst keeps every connected peer" {
     accepted.close(io);
     for (1..clients.len) |_| {
         var o: Loop.Op = .{ .backend = .{ .kind = .{ .accept = server.socket.handle } } };
-        try perform.run(&runtime.core.scheduler, &o, .{ .deadline = perform.deadline(Scheduler.processor().?, .{ .duration = .{ .clock = .awake, .raw = .fromMilliseconds(100) } }) });
+        try perform.run(&o, .{ .deadline = perform.deadline(Scheduler.processor().?, .{ .duration = .{ .clock = .awake, .raw = .fromMilliseconds(100) } }) });
         const socket = try o.backend.result.accept;
         socket.close(io);
     }

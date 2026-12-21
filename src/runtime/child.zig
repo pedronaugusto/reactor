@@ -19,7 +19,7 @@ pub fn childWait(userdata: ?*anyopaque, child: *Child) Child.WaitError!Child.Ter
     const r = Core.running(userdata);
     if (r.backendKind() == null or Scheduler.processor() == null) return onLane(r, child);
     if (builtin.target.os.tag == .windows) {
-        _ = readiness.first(&r.scheduler, &.{.{ .object = child.id.? }}, null) catch |err| switch (err) {
+        _ = readiness.first(&.{.{ .object = child.id.? }}, null) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             else => return onLane(r, child),
         };
@@ -39,7 +39,7 @@ pub fn childWait(userdata: ?*anyopaque, child: *Child) Child.WaitError!Child.Ter
         };
         var request: Request = .{ .pid = child.id.? };
         var op: Loop.Op = .{ .backend = .{ .kind = .{ .raw = .{ .uring = &request.raw } } } };
-        perform.run(&r.scheduler, &op, .{}) catch |err| switch (err) {
+        perform.run(&op, .{}) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             else => return onLane(r, child),
         };
@@ -50,7 +50,7 @@ pub fn childWait(userdata: ?*anyopaque, child: *Child) Child.WaitError!Child.Ter
     const watch = process.open(child.id.?) catch return onLane(r, child);
     defer process.close(watch, r.io());
     switch (watch) {
-        .descriptor => |fd| _ = readiness.first(&r.scheduler, &.{.{ .readable = fd }}, null) catch |err| switch (err) {
+        .descriptor => |fd| _ = readiness.first(&.{.{ .readable = fd }}, null) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             error.Timeout, error.SystemResources, error.Unsupported, error.Unexpected => return onLane(r, child),
         },

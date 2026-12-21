@@ -73,7 +73,7 @@ fn outsideBorrowed(r: *Core) bool {
 /// Runs `o` for the caller and waits for it: a task on its own processor;
 /// a thread outside the runtime, on a processor it hands the operation to.
 fn run(r: *Core, o: *Loop.Op, options: perform.Options) perform.Error!void {
-    if (Scheduler.processor() != null) return perform.run(&r.scheduler, o, options);
+    if (Scheduler.processor() != null) return perform.run(o, options);
     return perform.runElsewhere(elsewhere(r), o, options.deadline);
 }
 
@@ -226,7 +226,7 @@ pub fn fileSync(userdata: ?*anyopaque, file: Io.File) Io.File.SyncError!void {
     const on_ring = r.backendKind() == .io_uring and r.options.files == .auto and Scheduler.processor() != null;
     if (!on_ring) return onLane(r, .sync, "fileSync", .{file});
     var o: Loop.Op = .{ .backend = .{ .kind = .{ .sync = file.handle } } };
-    perform.run(&r.scheduler, &o, .{}) catch |err| return switch (err) {
+    perform.run(&o, .{}) catch |err| return switch (err) {
         error.Canceled => error.Canceled,
         error.SystemResources => onLane(r, .sync, "fileSync", .{file}),
         error.Timeout => unreachable, // unreachable: no deadline given
@@ -250,7 +250,7 @@ pub fn fileClose(userdata: ?*anyopaque, files: []const Io.File) void {
         for (files) |f| Loop.closing(f.handle);
         return borrowed(r, "fileClose", .{files});
     }
-    for (files) |f| closeOnRing(r, f.handle);
+    for (files) |f| closeOnRing(f.handle);
 }
 
 /// A close keeps its task on the processor it began on, through every park
@@ -276,9 +276,9 @@ const Pin = struct {
 /// Closes `handle` through the loop, which first ends every operation this
 /// processor's kernel queue holds on it (and on epoll and kqueue lets go of
 /// its registration).
-fn closeOnRing(r: *Core, handle: Io.File.Handle) void {
+fn closeOnRing(handle: Io.File.Handle) void {
     var o: Loop.Op = .{ .backend = .{ .kind = .{ .close = handle } } };
-    perform.run(&r.scheduler, &o, .{ .cancelable = false }) catch socket.close(handle);
+    perform.run(&o, .{ .cancelable = false }) catch socket.close(handle);
 }
 
 /// IOCP: ends every call on `handle`, from any thread of the process, and
@@ -303,7 +303,7 @@ pub fn netClose(userdata: ?*anyopaque, sockets: []const net.Socket) void {
         for (sockets) |s| Loop.closing(s.handle);
         return borrowed(r, "netClose", .{sockets});
     }
-    for (sockets) |s| closeOnRing(r, s.handle);
+    for (sockets) |s| closeOnRing(s.handle);
 }
 
 /// Another processor's kernel queue may hold an operation on `fd`, which
@@ -317,7 +317,7 @@ fn abortElsewhere(r: *Core, fd: Io.File.Handle) void {
     const t = Scheduler.current();
     for (r.processors) |*other| {
         if (other == me or !r.scheduler.holds(other.index, fd)) continue;
-        var a: Abort = .{ .op = .{ .backend = .{ .kind = .{ .abort = fd } } }, .task = t, .scheduler = &r.scheduler, .target = other };
+        var a: Abort = .{ .op = .{ .backend = .{ .kind = .{ .abort = fd } } }, .task = t, .scheduler = if (me) |p| p.scheduler else null, .target = other };
         if (t != null) {
             Scheduler.park(&a.after);
         } else {
@@ -340,7 +340,8 @@ const Abort = struct {
     /// Pending, then waking while `finish` still touches the record, then
     /// released: the waiting thread may let the record go.
     finished: aegis.Atomic(Finish) = .init(.pending),
-    scheduler: *Scheduler,
+    /// The closing task's own, which wakes it; null for a thread.
+    scheduler: ?*Scheduler,
     target: *Processor = undefined,
 
     /// Off the closing task's stack: hand the abort to the processor.
@@ -364,7 +365,7 @@ const Abort = struct {
     }
 
     fn finish(a: *Abort) void {
-        if (a.task) |task| return a.scheduler.ready(task, .completed);
+        if (a.task) |task| return a.scheduler.?.ready(task, .completed);
         a.finished.store(.waking, .release);
         a.finished.wake(Scheduler.system(), 1);
         a.finished.store(.released, .release);
@@ -611,7 +612,7 @@ pub fn netLookup(userdata: ?*anyopaque, host_name: net.HostName, resolved: *Io.Q
             try keepCanonical(&kept, canonical, options);
             for (addresses[0..n]) |address| keep(&kept, .{ .address = address });
         } else {
-            const result = try r.lookup.resolve(&r.scheduler, &r.lanes, getaddrinfo.lookup, host_name, options, &addresses);
+            const result = try r.lookup.resolve(&r.lanes, getaddrinfo.lookup, host_name, options, &addresses);
             kept.canonical = result.canonical;
             for (addresses[0..result.count]) |address| keep(&kept, .{ .address = address });
         }
@@ -635,7 +636,7 @@ pub fn netLookup(userdata: ?*anyopaque, host_name: net.HostName, resolved: *Io.Q
 fn runAccept(r: *Core, o: *Loop.Op) perform.Error!void {
     if (Scheduler.processor()) |p| {
         const owner = r.scheduler.listenerOwner(o.backend.kind.accept, p);
-        return perform.accept(&r.scheduler, owner, o);
+        return perform.accept(owner, o);
     }
     return run(r, o, .{});
 }

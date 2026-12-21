@@ -17,15 +17,15 @@ pub fn resolve(io: Io, name: []const u8, port: u16, family: ?Io.net.IpAddress.Fa
     try request.start(name, port, family);
     var canceled = false;
     if (request.pending) {
-        if (Scheduler.processor()) |p| {
+        if (Scheduler.processor() != null) {
             var op: Loop.Op = .{ .backend = .{ .kind = .{ .wait = .{ .object = request.overlapped.event.? } } } };
-            perform.run(p.scheduler, &op, .{}) catch |err| {
+            perform.run(&op, .{}) catch |err| {
                 request.cancel();
                 canceled = err == error.Canceled;
                 // Canceling the wait packet does not release Winsock's request.
                 // Reap its event on the port before the stack frame can leave.
                 var drain: Loop.Op = .{ .backend = .{ .kind = .{ .wait = .{ .object = request.overlapped.event.? } } } };
-                perform.run(p.scheduler, &drain, .{ .cancelable = false }) catch return error.Unexpected;
+                perform.run(&drain, .{ .cancelable = false }) catch return error.Unexpected;
                 drain.backend.result.wait catch return error.Unexpected;
             };
             if (!canceled) op.backend.result.wait catch return error.Unexpected;

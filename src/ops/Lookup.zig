@@ -28,6 +28,8 @@ pub const Record = struct {
     hook: Task.Hook = .{ .cancel = cancel },
     after: Scheduler.After = .{ .run = submit },
     job: Lanes.Job = .{ .run = run, .done = done, .lane = .lookup, .pending = .init(.fromRaw(0)) },
+    /// The task's own, which wakes it: it may look up through another
+    /// runtime's `Io`.
     scheduler: *Scheduler = undefined,
     task: *Task = undefined,
     provider: Provider = undefined,
@@ -109,12 +111,12 @@ fn acquire(l: *Lookup) ?*Record {
 
 /// Completion wins a race with cancellation; an uninterruptible libc
 /// call whose caller was canceled holds its slot until it actually ends.
-pub fn resolve(l: *Lookup, s: *Scheduler, lanes: *Lanes, provider: Provider, name: net.HostName, options: net.HostName.LookupOptions, out: []net.IpAddress) net.HostName.LookupError!Result {
+pub fn resolve(l: *Lookup, lanes: *Lanes, provider: Provider, name: net.HostName, options: net.HostName.LookupOptions, out: []net.IpAddress) net.HostName.LookupError!Result {
     const t = Scheduler.current() orelse return direct(lanes, provider, name, options, out);
     if (lanes.inlined()) return direct(lanes, provider, name, options, out);
     const r = l.acquire() orelse return error.SystemResources;
     defer r.occupied.clear(.release);
-    r.scheduler = s;
+    r.scheduler = Scheduler.processor().?.scheduler;
     r.task = t;
     r.lanes = lanes;
     r.provider = provider;

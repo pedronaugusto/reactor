@@ -32,7 +32,10 @@ backend. The fake backend and virtual clock are test support.
 The root task stays on the home thread. io_uring's submitter remains its loop
 owner. Handoff is available only on readiness/IOCP processors whose kernel
 queues can be driven by another thread. Foreign runtime tasks cannot enter a
-local queue; ring messages are confined to the processors of one runtime.
+local queue; ring messages are confined to the processors of one runtime. A
+task may call another runtime's `Io`: its operations and timers are its own
+processor's, and a wait keeps the scheduler of the processor it parks on, which
+wakes it, never the called runtime's.
 
 ## Lending and handoff
 

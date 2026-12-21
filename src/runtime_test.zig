@@ -515,7 +515,7 @@ test "a canceled libc lookup detaches while its bounded storage stays alive" {
         }
         fn run(t: *Threads) !usize {
             var out: [2]Io.net.IpAddress = undefined;
-            return (try t.runtime.core.lookup.resolve(&t.runtime.core.scheduler, &t.runtime.core.lanes, lookup, try .init("slow.example"), .{ .port = 80 }, &out)).count;
+            return (try t.runtime.core.lookup.resolve(&t.runtime.core.lanes, lookup, try .init("slow.example"), .{ .port = 80 }, &out)).count;
         }
     };
     var t: Threads = undefined;

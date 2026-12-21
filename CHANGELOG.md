@@ -19,6 +19,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On io_uring an accept made while the loop has no room for another operation fails with `SystemResources`, as any other operation does, where it could wait with nothing armed for it.
 - On io_uring a listener keeps to eight accepts, armed or accepted ahead, also where its ring's queues are full as it arms one: a completion handed back at that moment could have it arm one more, and a ninth connection accepted ahead stopped the program.
 - `Loop.cancel` of a timer from the callback of another timer due at the same tick completes it once, with `Canceled`, inside the call, and the other timers of that tick still fire. A tick's timers are all listed as due before the first of them fires, so a cancel from a callback takes the timer out of the list it is in.
+- A task that waits through another runtime's `Io` (a sleep, a futex wait and so an `Io.Mutex`, `Io.Event` or `Io.Queue`, a socket or file operation, a batch, a lookup, an await of its future or group) resumes on its own runtime's processors, and its stack goes back to its own runtime's pool, as docs/design.md says of a foreign task. An await of another runtime's future returns when the future ends as the await registers. In Debug builds a wake checks that the task is the scheduler's it wakes on.
 
 ## [0.10.3] - 2026-12-20
 

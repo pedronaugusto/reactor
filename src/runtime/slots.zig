@@ -317,19 +317,20 @@ fn swapCancelProtection(userdata: ?*anyopaque, new: Io.CancelProtection) Io.Canc
 }
 
 fn checkCancel(userdata: ?*anyopaque) Io.Cancelable!void {
-    return tasks.checkCancel(&Core.running(userdata).scheduler);
+    _ = Core.running(userdata);
+    return tasks.checkCancel();
 }
 
 // Futexes.
 
 fn futexWait(userdata: ?*anyopaque, ptr: *const u32, expected: u32, timeout: Io.Timeout) Io.Cancelable!void {
     const r = Core.running(userdata);
-    return futex.wait(&r.scheduler, &r.futex, ptr, expected, timeout, true);
+    return futex.wait(&r.futex, ptr, expected, timeout, true);
 }
 
 fn futexWaitUncancelable(userdata: ?*anyopaque, ptr: *const u32, expected: u32) void {
     const r = Core.running(userdata);
-    futex.wait(&r.scheduler, &r.futex, ptr, expected, .none, false);
+    futex.wait(&r.futex, ptr, expected, .none, false);
 }
 
 fn futexWake(userdata: ?*anyopaque, ptr: *const u32, max_waiters: u32) void {
@@ -348,7 +349,7 @@ fn outsideOnPorts(r: *Core) bool {
 fn batchAwaitAsync(userdata: ?*anyopaque, b: *Io.Batch) Io.Cancelable!void {
     const r = Core.running(userdata);
     if (outsideOnPorts(r)) return batch.awaitEach(r.io(), b);
-    return batch.awaitAsync(&r.scheduler, r.lanes.borrowedIo(), b);
+    return batch.awaitAsync(r.lanes.borrowedIo(), b);
 }
 
 fn batchAwaitConcurrent(userdata: ?*anyopaque, b: *Io.Batch, timeout: Io.Timeout) Io.Batch.AwaitConcurrentError!void {
@@ -358,12 +359,12 @@ fn batchAwaitConcurrent(userdata: ?*anyopaque, b: *Io.Batch, timeout: Io.Timeout
         if (timeout != .none) return error.ConcurrencyUnavailable;
         return batch.awaitEach(r.io(), b);
     }
-    return batch.awaitConcurrent(&r.scheduler, r.lanes.borrowedIo(), b, timeout);
+    return batch.awaitConcurrent(r.lanes.borrowedIo(), b, timeout);
 }
 
 fn batchCancel(userdata: ?*anyopaque, b: *Io.Batch) void {
     const r = Core.running(userdata);
-    batch.cancel(&r.scheduler, r.lanes.borrowedIo(), b);
+    batch.cancel(r.lanes.borrowedIo(), b);
 }
 
 // Time.
@@ -390,7 +391,7 @@ fn sleep(userdata: ?*anyopaque, timeout: Io.Timeout) Io.Cancelable!void {
             const lane_io = r.lanes.executor(.wait);
             return lane_call.call(&r.lanes, .wait, lane_io.vtable.sleep, .{ lane_io.userdata, timeout });
         },
-        else => perform.sleep(&r.scheduler, deadline) catch |err| switch (err) {
+        else => perform.sleep(deadline) catch |err| switch (err) {
             error.Canceled => return error.Canceled,
             // No room on the loop: a sleep may always end early.
             error.SystemResources => return,
@@ -401,7 +402,7 @@ fn sleep(userdata: ?*anyopaque, timeout: Io.Timeout) Io.Cancelable!void {
 /// `sleep(.none)`: until cancelled.
 fn futexWaitForever(r: *Core) Io.Cancelable!void {
     var word: u32 = 0;
-    while (true) try futex.wait(&r.scheduler, &r.futex, &word, 0, .none, true);
+    while (true) try futex.wait(&r.futex, &word, 0, .none, true);
 }
 
 // Randomness: a CSPRNG per processor, seeded from the system's.

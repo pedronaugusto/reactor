@@ -182,12 +182,12 @@ fn made(io: Io, address: *const net.IpAddress, options: Options) Error!Connected
     const socket: net.Socket = .{ .handle = try open(sys, address, options, start), .address = address.* };
     errdefer socket.close(io);
     try sys.call(.dial_interface, .{ io, socket.handle, address.*, options.interface });
-    if (core) |c| {
+    if (core != null) {
         const entered = native.enter();
         defer native.leave(entered);
         const p = Scheduler.processor().?;
         var op: Loop.Op = .{ .backend = .{ .kind = .{ .connect = .{ .socket = socket.handle, .address = .{ .ip = address.* }, .nonblocking = start == .nonblocking } } } };
-        perform.run(&c.scheduler, &op, .{ .deadline = perform.deadline(p, options.timeout) }) catch |err| return switch (err) {
+        perform.run(&op, .{ .deadline = perform.deadline(p, options.timeout) }) catch |err| return switch (err) {
             error.Canceled => error.Canceled,
             error.Timeout => error.Timeout,
             error.SystemResources => error.SystemResources,

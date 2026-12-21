@@ -37,7 +37,7 @@ pub fn submit(io: Io, comptime prepare: anytype, context: anytype, timeout: Io.T
     prepare(context, &prepared.sqe);
     if (!singleCompletion(prepared.sqe)) return error.Unsupported;
     var op: Loop.Op = .{ .backend = .{ .kind = .{ .raw = .{ .uring = &prepared.raw } } } };
-    try perform.run(&core.scheduler, &op, .{ .deadline = perform.deadline(Scheduler.processor().?, timeout) });
+    try perform.run(&op, .{ .deadline = perform.deadline(Scheduler.processor().?, timeout) });
     return (try op.backend.result.raw).uring;
 }
 
@@ -83,7 +83,7 @@ pub fn overlapped(io: Io, comptime start: anytype, handle: windows.HANDLE, conte
             // The call stays in this frame until it ends.
             var call: Call = .{ .raw = .{ .handle = handle, .start = Call.begin }, .context = context };
             var op: Loop.Op = .{ .backend = .{ .kind = .{ .raw = .{ .windows = &call.raw } } } };
-            try perform.run(&core.scheduler, &op, .{ .deadline = perform.deadline(Scheduler.processor().?, timeout) });
+            try perform.run(&op, .{ .deadline = perform.deadline(Scheduler.processor().?, timeout) });
             return (try op.backend.result.raw).windows;
         }
     }

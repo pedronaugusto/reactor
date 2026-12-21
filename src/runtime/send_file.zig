@@ -107,7 +107,7 @@ fn sendFailed(file_reader: *Io.File.Reader, result: sendfile.Error!sendfile.Sent
 /// this runtime, else on the calling thread.
 fn writable(r: *Core, socket: net.Socket.Handle) Error!void {
     if (Scheduler.processor()) |p| if (p.scheduler == &r.scheduler and p.current != null) {
-        _ = readiness.first(&r.scheduler, &.{.{ .writable = socket }}, null) catch |err| return switch (err) {
+        _ = readiness.first(&.{.{ .writable = socket }}, null) catch |err| return switch (err) {
             error.Canceled => error.Canceled,
             error.SystemResources => error.SystemResources,
             error.Timeout => unreachable, // unreachable: no deadline given

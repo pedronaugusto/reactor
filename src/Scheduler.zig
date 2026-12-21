@@ -1026,10 +1026,12 @@ pub fn exit(done: *const fn (t: *Task) void) noreturn {
 /// Spends one unit of the running task's budget at a cancelation point
 /// that did not wait; a spent budget, in operations or in time, yields.
 /// The clock is read at the first such point of a run and every eighth
-/// after, so a task that waits soon never reads it.
-pub fn spend(s: *Scheduler) void {
+/// after, so a task that waits soon never reads it. The budget is its own
+/// runtime's, whichever runtime's `Io` it called.
+pub fn spend() void {
     const p = heldNow() orelse return;
     const t = p.current orelse return;
+    const s = p.scheduler;
     if (t.budget > 0) {
         t.budget -= 1;
         if (t.budget % 8 != 0) return;
@@ -1044,8 +1046,12 @@ pub fn spend(s: *Scheduler) void {
     yield();
 }
 
-/// Makes a parked task runnable, from any thread.
+/// Makes a parked task runnable, from any thread. `s` is the task's own
+/// scheduler, which a wait takes from the processor it parks on: a task may
+/// wait through another runtime's `Io`, and runs on its own runtime's
+/// processors alone, whose stacks and records are numbered as its is.
 pub fn ready(s: *Scheduler, t: *Task, how: Processor.How) void {
+    if (builtin.optimize == .debug) assert(processorOf(t).?.scheduler == s, "processorOf(t).?.scheduler == s");
     const target: ?*Processor = if (t.policy.home or t.pins > 0 or s.scheduling == .per_core)
         processorOf(t)
     else

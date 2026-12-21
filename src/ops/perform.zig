@@ -34,7 +34,6 @@ const Waiter = struct {
     message: Scheduler.CancelMessage,
     task: *Task,
     processor: *Processor,
-    scheduler: *Scheduler,
     o: *Loop.Op,
     /// Set on the processor when this task's cancel ended the operation.
     requested: bool = false,
@@ -55,7 +54,7 @@ const Waiter = struct {
         _ = l;
         const w: *Waiter = @alignCast(@fieldParentPtr("completion", c)); // safe: the field belongs to this record
         if (descriptorOf(o.backend.kind)) |fd| w.processor.release(fd);
-        w.scheduler.ready(w.task, .completed);
+        w.processor.scheduler.ready(w.task, .completed);
     }
 
     fn expired(d: *Deadline) void {
@@ -77,7 +76,6 @@ pub const Deadline = struct {
     completion: Loop.Completion = .{ .run = callback },
     /// On the processor, when the deadline passes before `disarm`.
     fire: *const fn (d: *Deadline) void,
-    scheduler: *Scheduler = undefined,
     processor: *Processor = undefined,
     task: *Task = undefined,
     armed: bool = false,
@@ -85,9 +83,8 @@ pub const Deadline = struct {
     waiting: bool = false,
 
     /// Arms it for the running task; false when its loop has no room.
-    pub fn arm(d: *Deadline, s: *Scheduler, at: Io.Clock.Timestamp) bool {
+    pub fn arm(d: *Deadline, at: Io.Clock.Timestamp) bool {
         const p = Scheduler.processor().?;
-        d.scheduler = s;
         d.processor = p;
         d.task = p.current.?;
         d.op.backend.kind = .{ .timer = at };
@@ -103,7 +100,7 @@ pub const Deadline = struct {
         const d: *Deadline = @alignCast(@fieldParentPtr("completion", c)); // safe: the field belongs to this record
         if (d.waiting) {
             d.waiting = false;
-            return d.scheduler.ready(d.task, .completed);
+            return d.processor.scheduler.ready(d.task, .completed);
         }
         // A canceled timer's deadline does not fire.
         if (timers.expired(o.backend.result.timer)) d.fire(d);
@@ -131,14 +128,15 @@ pub const Deadline = struct {
 
 /// Runs `o` for the running task and waits for its completion. Returns
 /// `Canceled` only when this task's cancel ended it, `Timeout` only when
-/// the deadline did; `o.result` holds the result otherwise.
-pub fn run(s: *Scheduler, o: *Loop.Op, options: Options) Error!void {
+/// the deadline did; `o.result` holds the result otherwise. The operation is
+/// the task's own runtime's, whichever runtime's `Io` the task called.
+pub fn run(o: *Loop.Op, options: Options) Error!void {
     const p = Scheduler.processor().?;
     const t = p.current.?;
     const previous_operation = t.operation;
     t.operation = std.meta.activeTag(o.backend.kind);
     defer t.operation = previous_operation;
-    var w: Waiter = .{ .message = .{ .task = t }, .task = t, .processor = p, .scheduler = s, .o = o };
+    var w: Waiter = .{ .message = .{ .task = t }, .task = t, .processor = p, .o = o };
     o.completion = &w.completion;
     // The waiter is this frame's: the caller's op keeps no pointer to it.
     defer o.completion = null;
@@ -156,12 +154,12 @@ pub fn run(s: *Scheduler, o: *Loop.Op, options: Options) Error!void {
         // ready for): no park, but the task's budget pays for it.
         if (fd) |d| p.release(d);
         Scheduler.leaveWait(t);
-        s.spend();
+        Scheduler.spend();
         return;
     }
     if (!o.backend.state.uring.timeout_pending) if (options.deadline) |at| {
         // No room for the timer: end the operation now.
-        if (!w.deadline.arm(s, at)) {
+        if (!w.deadline.arm(at)) {
             w.timed_out = true;
             p.loop.cancel(o);
         }
@@ -176,8 +174,11 @@ pub fn run(s: *Scheduler, o: *Loop.Op, options: Options) Error!void {
 
 /// Runs an accept on its listener's one processor. Persistent accept queues
 /// cannot follow a task when it is stolen by another worker.
-pub fn accept(s: *Scheduler, p: *Processor, o: *Loop.Op) Error!void {
-    if (Scheduler.processor() == p) return run(s, o, .{});
+pub fn accept(p: *Processor, o: *Loop.Op) Error!void {
+    if (Scheduler.processor() == p) return run(o, .{});
+    // The listener's processor may be another runtime's; the task is woken
+    // by its own.
+    const s = Scheduler.processor().?.scheduler;
     const t = Scheduler.current().?;
     const previous = t.operation;
     t.operation = .accept;
@@ -203,6 +204,7 @@ const RemoteAccept = struct {
     message: Scheduler.CancelMessage,
     task: *Task,
     processor: *Processor,
+    /// The waiting task's.
     scheduler: *Scheduler,
     op: *Loop.Op,
     submitted: bool = false,
@@ -293,9 +295,9 @@ fn canceledResult(o: *const Loop.Op) bool {
 }
 
 /// Sleeps until `at` on the running task's processor.
-pub fn sleep(s: *Scheduler, at: Io.Clock.Timestamp) error{ Canceled, SystemResources }!void {
+pub fn sleep(at: Io.Clock.Timestamp) error{ Canceled, SystemResources }!void {
     var o: Loop.Op = .{ .backend = .{ .kind = .{ .timer = at } } };
-    run(s, &o, .{}) catch |err| return switch (err) {
+    run(&o, .{}) catch |err| return switch (err) {
         error.Canceled => error.Canceled,
         error.SystemResources => error.SystemResources,
         error.Timeout => unreachable, // unreachable: no deadline given

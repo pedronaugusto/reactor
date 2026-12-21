@@ -27,7 +27,6 @@ const Waiter = struct {
     message: Scheduler.CancelMessage,
     task: *Task,
     processor: *Processor,
-    scheduler: *Scheduler,
     ops: []Loop.Op,
     /// Operations the loop still holds.
     outstanding: u32 = 0,
@@ -74,7 +73,7 @@ const Waiter = struct {
         }
         if (w.first != null or w.failure != null) w.endAll();
         w.outstanding -= 1;
-        if (w.outstanding == 0) w.scheduler.ready(w.task, .completed);
+        if (w.outstanding == 0) w.processor.scheduler.ready(w.task, .completed);
     }
 
     fn expired(d: *perform.Deadline) void {
@@ -94,13 +93,13 @@ fn handleOf(w: Loop.Waitable) Io.File.Handle {
 /// The lowest-numbered member that became ready, waited for by the running
 /// task until `deadline`. A member that completes in the same pass as an
 /// earlier one is not reported: the earliest completion wins.
-pub fn first(s: *Scheduler, members: []const Loop.Waitable, deadline: ?Io.Clock.Timestamp) Error!usize {
+pub fn first(members: []const Loop.Waitable, deadline: ?Io.Clock.Timestamp) Error!usize {
     assert(members.len > 0, "members.len > 0");
     assert(members.len <= max, "members.len <= max");
     const p = Scheduler.processor().?;
     const t = p.current.?;
     var ops: [max]Loop.Op = undefined;
-    var w: Waiter = .{ .message = .{ .task = t }, .task = t, .processor = p, .scheduler = s, .ops = ops[0..members.len] };
+    var w: Waiter = .{ .message = .{ .task = t }, .task = t, .processor = p, .ops = ops[0..members.len] };
     try t.enterWait(&w.hook);
     // Every completion comes back to this processor, which resumes the task.
     t.pins += 1;
@@ -118,7 +117,7 @@ pub fn first(s: *Scheduler, members: []const Loop.Waitable, deadline: ?Io.Clock.
     if (w.outstanding > 0) {
         if (w.failure != null) {
             w.endAll();
-        } else if (deadline) |at| if (!w.deadline.arm(s, at)) {
+        } else if (deadline) |at| if (!w.deadline.arm(at)) {
             // No room for a timer: as if it had passed.
             w.timed_out = true;
             w.endAll();

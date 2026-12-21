@@ -297,7 +297,7 @@ fn readyFirst(io: Io, set: []const Waitable, timeout: Io.Timeout) WaitError!usiz
     var members: [max]Loop.Waitable = undefined;
     if (descriptors(set, &members, core.backendKind())) {
         const p = Scheduler.processor().?;
-        const index = readiness.first(&core.scheduler, members[0..set.len], perform.deadline(p, timeout)) catch |err| return switch (err) {
+        const index = readiness.first(members[0..set.len], perform.deadline(p, timeout)) catch |err| return switch (err) {
             error.Canceled => error.Canceled,
             error.Timeout => error.Timeout,
             error.Unsupported => error.Unsupported,

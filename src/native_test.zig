@@ -129,12 +129,11 @@ test "native: linked timeout and zero-copy notifications retain every completion
     try testing.expectEqual(@as(u64, 6), searched.runs);
 }
 
-fn fakeRequest(io: Io) anyerror!usize {
-    const core = Runtime.recognize(io).?;
+fn fakeRequest(_: Io) anyerror!usize {
     var byte: [1]u8 = undefined;
     const handle: Io.File.Handle = if (builtin.target.os.tag == .windows) @ptrFromInt(42) else 42; // safe: the fake never dereferences a descriptor
     var op: Loop.Op = .{ .backend = .{ .kind = .{ .read_at = .{ .file = handle, .buffer = &byte, .offset = 0 } } } };
-    try perform.run(&core.core.scheduler, &op, .{});
+    try perform.run(&op, .{});
     return op.backend.result.read_at;
 }
 

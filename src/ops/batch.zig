@@ -66,7 +66,6 @@ const Waiter = struct {
     message: Scheduler.CancelMessage,
     task: *Task,
     processor: *Processor,
-    scheduler: *Scheduler,
     where: Where,
     /// While it is parked: what it waits for.
     parked: ?Until = null,
@@ -78,14 +77,14 @@ const Waiter = struct {
         if (w.woken) return;
         w.woken = true;
         w.outcome = outcome;
-        w.scheduler.ready(w.task, .completed);
+        w.processor.scheduler.ready(w.task, .completed);
     }
 
     /// The running task's, for `batch`.
-    fn of(s: *Scheduler, batch: *Io.Batch, where: Where) Waiter {
+    fn of(batch: *Io.Batch, where: Where) Waiter {
         const p = Scheduler.processor().?;
         const t = p.current.?;
-        return .{ .node = .{ .batch = batch }, .message = .{ .task = t }, .task = t, .processor = p, .scheduler = s, .where = where };
+        return .{ .node = .{ .batch = batch }, .message = .{ .task = t }, .task = t, .processor = p, .where = where };
     }
 
     /// Kept on the task, where the batch's completions find it, until `leave`.
@@ -118,7 +117,7 @@ const Waiter = struct {
         if (deadline) |d| {
             // No room for the timer: timed out now (the task is running, so
             // there is no one to wake).
-            if (!w.deadline.arm(w.scheduler, d)) {
+            if (!w.deadline.arm(d)) {
                 w.woken = true;
                 w.outcome = .timed_out;
             }
@@ -146,32 +145,32 @@ const Waiter = struct {
     }
 };
 
-pub fn awaitAsync(s: *Scheduler, borrowed: Io, batch: *Io.Batch) Io.Cancelable!void {
+pub fn awaitAsync(borrowed: Io, batch: *Io.Batch) Io.Cancelable!void {
     _ = Scheduler.current() orelse return borrowed.vtable.batchAwaitAsync(borrowed.userdata, batch);
-    drain(s, borrowed, batch, false) catch |err| switch (err) {
+    drain(borrowed, batch, false) catch |err| switch (err) {
         error.ConcurrencyUnavailable => unreachable, // unreachable: only asked for concurrency
-        error.Canceled => |e| return takeBack(s, batch, e),
+        error.Canceled => |e| return takeBack(batch, e),
     };
     if (ready(batch)) return;
-    switch (wait(s, batch, .any, null) catch |err| return takeBack(s, batch, err)) {
+    switch (wait(batch, .any, null) catch |err| return takeBack(batch, err)) {
         .completed => {},
         .timed_out => unreachable, // unreachable: no timer armed
     }
 }
 
-pub fn awaitConcurrent(s: *Scheduler, borrowed: Io, batch: *Io.Batch, timeout: Io.Timeout) Io.Batch.AwaitConcurrentError!void {
+pub fn awaitConcurrent(borrowed: Io, batch: *Io.Batch, timeout: Io.Timeout) Io.Batch.AwaitConcurrentError!void {
     _ = Scheduler.current() orelse return borrowed.vtable.batchAwaitConcurrent(borrowed.userdata, batch, timeout);
-    if (try awaitSingle(s, batch, timeout)) return;
-    drain(s, borrowed, batch, true) catch |err| return takeBack(s, batch, err);
+    if (try awaitSingle(batch, timeout)) return;
+    drain(borrowed, batch, true) catch |err| return takeBack(batch, err);
     if (ready(batch)) return;
     const p = Scheduler.processor().?;
-    switch (wait(s, batch, .any, perform.deadline(p, timeout)) catch |err| return takeBack(s, batch, err)) {
+    switch (wait(batch, .any, perform.deadline(p, timeout)) catch |err| return takeBack(batch, err)) {
         .completed => return,
         .timed_out => {},
     }
     // Nothing completed in time: take every pending operation back from
     // the kernel before reporting it.
-    drainAll(s, batch, .to_submitted);
+    drainAll(batch, .to_submitted);
     if (batch.completed.head != .none) return;
     return error.Timeout;
 }
@@ -193,9 +192,9 @@ pub fn awaitEach(io: Io, batch: *Io.Batch) Io.Cancelable!void {
     batch.submitted = .{ .head = .none, .tail = .none };
 }
 
-pub fn cancel(s: *Scheduler, borrowed: Io, batch: *Io.Batch) void {
+pub fn cancel(borrowed: Io, batch: *Io.Batch) void {
     _ = Scheduler.current() orelse return borrowed.vtable.batchCancel(borrowed.userdata, batch);
-    if (batch.pending.head != .none) drainAll(s, batch, .to_unused);
+    if (batch.pending.head != .none) drainAll(batch, .to_unused);
     batch.userdata = null;
 }
 
@@ -203,8 +202,8 @@ pub fn cancel(s: *Scheduler, borrowed: Io, batch: *Io.Batch) void {
 /// back to `submitted`, whole, before it returns, so the kernel writes into
 /// no storage the caller has let go of (the uplink client's canceled HTTP/2
 /// request, whose read went on after its frame was gone).
-fn takeBack(s: *Scheduler, batch: *Io.Batch, err: anytype) @TypeOf(err) {
-    if (batch.pending.head != .none) drainAll(s, batch, .to_submitted);
+fn takeBack(batch: *Io.Batch, err: anytype) @TypeOf(err) {
+    if (batch.pending.head != .none) drainAll(batch, .to_submitted);
     return err;
 }
 
@@ -216,8 +215,8 @@ fn ready(batch: *const Io.Batch) bool {
 /// all of them back, each to `where`. The drain is kept on the task from
 /// the first cancel: under pressure, a cancel's submission can deliver
 /// completions at once.
-fn drainAll(s: *Scheduler, batch: *Io.Batch, where: Where) void {
-    var w: Waiter = .of(s, batch, where);
+fn drainAll(batch: *Io.Batch, where: Where) void {
+    var w: Waiter = .of(batch, where);
     w.enter();
     defer w.leave();
     const p = w.processor;
@@ -230,8 +229,8 @@ fn drainAll(s: *Scheduler, batch: *Io.Batch, where: Where) void {
 
 /// Parks until the batch has a completion (`any`) or nothing pending
 /// (`empty`); `any` waits are cancelable, and end at `deadline`.
-fn wait(s: *Scheduler, batch: *Io.Batch, comptime until: Until, deadline: ?Io.Clock.Timestamp) Parked(until) {
-    var w: Waiter = .of(s, batch, .complete);
+fn wait(batch: *Io.Batch, comptime until: Until, deadline: ?Io.Clock.Timestamp) Parked(until) {
+    var w: Waiter = .of(batch, .complete);
     w.enter();
     defer w.leave();
     return w.park(until, deadline);
@@ -239,8 +238,7 @@ fn wait(s: *Scheduler, batch: *Io.Batch, comptime until: Until, deadline: ?Io.Cl
 
 /// Hands every submitted operation to the kernel, or completes it at
 /// once (nothing to move; device control, which has no evented form).
-fn drain(s: *Scheduler, borrowed: Io, batch: *Io.Batch, concurrency: bool) (Io.ConcurrentError || Io.Cancelable)!void {
-    _ = s;
+fn drain(borrowed: Io, batch: *Io.Batch, concurrency: bool) (Io.ConcurrentError || Io.Cancelable)!void {
     const p = Scheduler.processor().?;
     const t = p.current.?;
     var index = batch.submitted.head;
@@ -422,7 +420,7 @@ pub fn completed(context: *anyopaque, token: pending.Token, outcome: pending.Out
 
 /// A fresh one-operation timed batch can use the loop's linked timeout.
 /// Leave its submission intact until all kernel completions are drained.
-fn awaitSingle(s: *Scheduler, batch: *Io.Batch, timeout: Io.Timeout) Io.Batch.AwaitConcurrentError!bool {
+fn awaitSingle(batch: *Io.Batch, timeout: Io.Timeout) Io.Batch.AwaitConcurrentError!bool {
     if (comptime builtin.target.os.tag != .linux) return false;
     if (timeout == .none or batch.pending.head != .none or batch.completed.head != .none or batch.submitted.head == .none or batch.submitted.head != batch.submitted.tail) return false;
     const p = Scheduler.processor().?;
@@ -431,7 +429,7 @@ fn awaitSingle(s: *Scheduler, batch: *Io.Batch, timeout: Io.Timeout) Io.Batch.Aw
     const operation = batch.storage[index.toIndex()].submission.operation;
     if (!loop_internal.canPend(&p.loop, operation)) return false;
     var op: Loop.Op = .{ .backend = .{ .kind = .{ .io = operation } } };
-    perform.run(s, &op, .{ .deadline = perform.deadline(p, timeout) }) catch |err| return switch (err) {
+    perform.run(&op, .{ .deadline = perform.deadline(p, timeout) }) catch |err| return switch (err) {
         error.Canceled => error.Canceled,
         error.Timeout => error.Timeout,
         error.SystemResources => error.ConcurrencyUnavailable,
