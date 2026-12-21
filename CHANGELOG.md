@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- On Linux a message received with `ReceiveFlags.trunc` holds no more than the buffer it was received into, on io_uring and on epoll, in a batch or alone: `message.data` is the part of a cut datagram that is there, and `message.flags.trunc` says it was cut.
+
 ## [0.10.3] - 2026-12-20
 
 ### Changed

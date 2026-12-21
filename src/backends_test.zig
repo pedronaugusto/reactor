@@ -362,6 +362,64 @@ test "short reads of datagrams queued together each return one, none waits for m
     }
 }
 
+/// A receive that asks for a datagram's whole length (`MSG_TRUNC`).
+fn wholeLength(socket: net.Socket.Handle, messages: []net.IncomingMessage, buffer: []u8) Io.Operation {
+    return .{ .net_receive = .{ .socket_handle = socket, .message_buffer = messages, .data_buffer = buffer, .flags = .{ .trunc = true } } };
+}
+
+fn receiveCut(io: Io, socket: net.Socket.Handle, buffer: []u8) !net.IncomingMessage {
+    var message: net.IncomingMessage = .init;
+    const failure, const count = (try io.operate(wholeLength(socket, (&message)[0..1], buffer))).net_receive;
+    if (failure) |err| return err;
+    try testing.expectEqual(@as(usize, 1), count);
+    return message;
+}
+
+fn receiveCutInBatch(io: Io, socket: net.Socket.Handle, buffer: []u8) !net.IncomingMessage {
+    var message: net.IncomingMessage = .init;
+    var storage: [1]Io.Operation.Storage = undefined;
+    var batch: Io.Batch = .init(&storage);
+    batch.addAt(0, wholeLength(socket, (&message)[0..1], buffer));
+    try batch.awaitConcurrent(io, .none);
+    const failure, const count = batch.next().?.result.net_receive;
+    if (failure) |err| return err;
+    try testing.expectEqual(@as(usize, 1), count);
+    return message;
+}
+
+test "a datagram cut to the buffer with its whole length asked for gives the buffer's bytes and says it was cut" {
+    // Only Linux answers a receive that passes `MSG_TRUNC` with the length
+    // the datagram had.
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    for (all) |backend| {
+        var r: Runtime = undefined;
+        try runtime(&r, backend, 1);
+        defer r.deinit();
+        const io = r.io();
+        const any: net.IpAddress = .{ .ip4 = .loopback(0) };
+        var a = try any.bind(io, .{ .mode = .dgram });
+        defer a.close(io);
+        var b = try any.bind(io, .{ .mode = .dgram });
+        defer b.close(io);
+        var sent: [100]u8 = undefined;
+        for (&sent, 0..) |*byte, i| byte.* = @truncate(i);
+        inline for (.{ receiveCut, receiveCutInBatch }) |receive| {
+            var buffer: [10]u8 = undefined;
+            // Queued before the receive, and arriving while it waits.
+            try b.send(io, &a.address, &sent);
+            const queued = try receive(io, a.handle, &buffer);
+            try testing.expectEqualSlices(u8, sent[0..buffer.len], queued.data);
+            try testing.expect(queued.flags.trunc);
+            var receiving = try io.concurrent(receive, .{ io, a.handle, &buffer });
+            try io.sleep(.fromMilliseconds(2), .awake);
+            try b.send(io, &a.address, &sent);
+            const waited = try receiving.await(io);
+            try testing.expectEqualSlices(u8, sent[0..buffer.len], waited.data);
+            try testing.expect(waited.flags.trunc);
+        }
+    }
+}
+
 fn writeLater(io: Io, file: Io.File, bytes: []const u8) !void {
     try io.sleep(.fromMilliseconds(3), .awake);
     var w = file.writerStreaming(io, &.{});

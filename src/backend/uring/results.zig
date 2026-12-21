@@ -83,14 +83,16 @@ fn readResult(o: *op.Op, r: Io.Operation.NetRead, n: usize) net.Stream.ReadResul
 
 fn received(o: *op.Op, r: Io.Operation.NetReceive, n: usize) struct { ?net.Socket.ReceiveError, usize } {
     const m = &o.state.storage.scratch.io_uring.message;
-    fillMessage(&r.message_buffer[0], r.data_buffer[0..n], &m.address, &m.header);
+    fillMessage(&r.message_buffer[0], r.data_buffer, n, &m.address, &m.header);
     return .{ null, 1 };
 }
 
-fn fillMessage(message: *net.IncomingMessage, data: []u8, address: *const Threaded.PosixAddress, header: *const linux.msghdr) void {
+/// `buffer` holds the message, `n` bytes long: with `MSG_TRUNC` asked for,
+/// the kernel gives a cut datagram's whole length, past the buffer's end.
+fn fillMessage(message: *net.IncomingMessage, buffer: []u8, n: usize, address: *const Threaded.PosixAddress, header: *const linux.msghdr) void {
     message.* = .{
         .from = Threaded.addressFromPosix(address),
-        .data = data,
+        .data = buffer[0..@min(n, buffer.len)],
         .control = message.control[0..header.controllen], // the control buffer the caller gave, as the kernel filled it
         .flags = .{
             .eor = header.flags & posix.MSG.EOR != 0,
@@ -348,7 +350,7 @@ pub fn attempt(operation: Io.Operation) ?Io.Operation.Result {
             const e = linux.errno(rc);
             if (e == .AGAIN) return null;
             if (e != .SUCCESS) return .{ .net_receive = .{ receive(e), 0 } };
-            fillMessage(message, r.data_buffer[0..rc], &address, &msg);
+            fillMessage(message, r.data_buffer, rc, &address, &msg);
             return .{ .net_receive = .{ null, 1 } };
         },
         .net_send => |s| {

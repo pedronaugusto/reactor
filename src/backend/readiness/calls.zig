@@ -300,9 +300,12 @@ fn netReceive(r: Io.Operation.NetReceive) ?struct { ?net.Socket.ReceiveError, us
         const rc = posix.system.recvmsg(r.socket_handle, &msg, receiveFlags(r.flags) | posix.MSG.DONTWAIT);
         const err: net.Socket.ReceiveError = switch (posix.errno(rc)) {
             .SUCCESS => {
+                // With `MSG_TRUNC` asked for, the kernel gives a cut
+                // datagram's whole length, past the buffer's end.
+                const n: usize = @intCast(rc);
                 message.* = .{
                     .from = Threaded.addressFromPosix(&storage),
-                    .data = r.data_buffer[0..@intCast(rc)],
+                    .data = r.data_buffer[0..@min(n, r.data_buffer.len)],
                     .control = message.control[0..msg.controllen], // the caller's control buffer, as the kernel filled it
                     .flags = .{
                         .eor = msg.flags & posix.MSG.EOR != 0,
