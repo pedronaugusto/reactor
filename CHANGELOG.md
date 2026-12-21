@@ -18,6 +18,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On kqueue, under a load that fills its changelist (some 250 registrations in one pass), an operation that waits on a descriptor is woken by it, and every event the kernel gave is acted on. Handing over a full changelist takes events, and one of them could let go of the record the operation was about to wait on, which was then used all the same, so the operation never completed; and a `real` or `boot` timer that fired as the changelist was full took the next events over those not read yet.
 - On io_uring an accept made while the loop has no room for another operation fails with `SystemResources`, as any other operation does, where it could wait with nothing armed for it.
 - On io_uring a listener keeps to eight accepts, armed or accepted ahead, also where its ring's queues are full as it arms one: a completion handed back at that moment could have it arm one more, and a ninth connection accepted ahead stopped the program.
+- `Loop.cancel` of a timer from the callback of another timer due at the same tick completes it once, with `Canceled`, inside the call, and the other timers of that tick still fire. A tick's timers are all listed as due before the first of them fires, so a cancel from a callback takes the timer out of the list it is in.
 
 ## [0.10.3] - 2026-12-20
 

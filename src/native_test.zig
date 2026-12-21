@@ -58,6 +58,50 @@ test "native: callback delivery permits reuse and never also enters reap" {
     try testing.expectEqual(@as(u32, 0), loop.in_flight);
 }
 
+test "native: a timer canceled from the callback of another due at its tick completes once, canceled" {
+    const Pair = struct {
+        const Self = @This();
+        ops: [2]Loop.Op = undefined,
+        first: Loop.Completion = .{ .run = cancelSecond },
+        second: Loop.Completion = .{ .run = countSecond },
+        fired: usize = 0,
+        canceled: usize = 0,
+
+        fn cancelSecond(c: *Loop.Completion, loop: *Loop, _: *Loop.Op) void {
+            const pair: *Self = @fieldParentPtr("first", c);
+            pair.fired += 1;
+            loop.cancel(&pair.ops[1]);
+        }
+        fn countSecond(c: *Loop.Completion, _: *Loop, op: *Loop.Op) void {
+            const pair: *Self = @fieldParentPtr("second", c);
+            if (op.backend.result.timer) |_| {
+                pair.fired += 1;
+            } else |_| pair.canceled += 1;
+        }
+    };
+    var loop: Loop = undefined;
+    loop.init(testing.allocator, .{ .max_ops = 4 }) catch |err| switch (err) {
+        error.BackendUnavailable => return error.SkipZigTest,
+        else => return err,
+    };
+    defer loop.deinit();
+    // One tick for both, not the first of a slot above level 0.
+    var at = Io.Clock.Timestamp.now(testing.io, .awake).addDuration(.{ .raw = .fromMilliseconds(2), .clock = .awake });
+    at.raw.nanoseconds += 5 * std.time.ns_per_us - @mod(at.raw.nanoseconds, 64 * std.time.ns_per_us);
+    var pair: Pair = .{};
+    pair.ops = .{
+        .{ .backend = .{ .kind = .{ .timer = at } }, .completion = &pair.first },
+        .{ .backend = .{ .kind = .{ .timer = at } }, .completion = &pair.second },
+    };
+    for (&pair.ops) |*op| try loop.submit(op);
+    while (pair.fired == 0) _ = try loop.run(.once);
+    _ = try loop.run(.nowait);
+    try testing.expectEqual(@as(usize, 1), pair.fired);
+    try testing.expectEqual(@as(usize, 1), pair.canceled);
+    try testing.expectEqual(@as(u32, 0), loop.in_flight);
+    try testing.expect(!loop.waiting());
+}
+
 fn ownershipProperty(_: void, c: *shakedown.Case) !void {
     // Exhaust every ordering, including a notification before the primary
     // and a linked timer before either. A frame is free only after all 3.

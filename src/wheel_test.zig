@@ -84,6 +84,36 @@ test "a disarmed timer never fires, and its node can be armed again" {
     w.disarm(&a); // not armed: nothing happens
 }
 
+test "a timer disarmed as another of its tick fires never fires, and the rest of the tick does" {
+    const Disarming = struct {
+        const Self = @This();
+        wheel: *Wheel,
+        other: *Wheel.Node,
+        fired: [3]*Wheel.Node = undefined,
+        n: usize = 0,
+
+        pub fn fire(d: *Self, node: *Wheel.Node) void {
+            if (d.n < d.fired.len) d.fired[d.n] = node;
+            d.n += 1;
+            if (d.n == 1) d.wheel.disarm(d.other);
+        }
+    };
+    // Due straight from level 0, from a level above it, and past the horizon.
+    for ([_]u64{ 5, 64, 64 * 9 + 5, (@as(u64, 1) << Wheel.horizon_bits) + 5 }) |at| {
+        var w: Wheel = .init(tick(0));
+        var nodes: [3]Wheel.Node = @splat(.{});
+        for (&nodes) |*n| w.arm(n, tick(at));
+        var d: Disarming = .{ .wheel = &w, .other = &nodes[1] };
+        w.advance(tick(at), &d);
+        try testing.expectEqual(@as(usize, 2), d.n);
+        try testing.expectEqual(&nodes[0], d.fired[0]);
+        try testing.expectEqual(&nodes[2], d.fired[1]);
+        try testing.expect(!nodes[1].armed());
+        try testing.expectEqual(@as(u32, 0), w.count);
+        try testing.expectEqual(@as(?u64, null), raw(w.next()));
+    }
+}
+
 test "a timer armed for a passed tick fires at the next advance" {
     var w: Wheel = .init(tick(1000));
     var a: Wheel.Node = .{};

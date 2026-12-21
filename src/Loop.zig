@@ -363,7 +363,7 @@ pub fn closing(fd: Io.File.Handle) void {
 
 /// Asks the kernel to end `o`. Its completion still arrives: `Canceled`,
 /// or its result if it won. A timer on the wheel completes at once, inside
-/// this call.
+/// this call, from another operation's callback too.
 pub fn cancel(l: *Loop, o: *Op) void {
     l.assertOwner();
     switch (o.backend.state.current()) {

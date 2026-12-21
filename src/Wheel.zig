@@ -154,7 +154,8 @@ const exact_scan = 32;
 
 /// Moves time to `now` and calls `sink.fire(node)` for every timer whose
 /// deadline is at or before it, earliest first, unlinked before the call;
-/// a fired node may be armed again from the callback.
+/// a fired node may be armed again from the callback, and any other node
+/// disarmed there, one due at the same tick included: it does not fire.
 pub fn advance(w: *Wheel, to: Tick, sink: anytype) void {
     const now = to.raw();
     w.fireList(&w.due, sink);
@@ -168,19 +169,14 @@ pub fn advance(w: *Wheel, to: Tick, sink: anytype) void {
         w.elapsed = @max(w.elapsed, start);
         // A level-0 slot is one tick: everything in it is due now. Above,
         // the slot's timers move down, so that they still fire earliest
-        // first however far `now` is.
+        // first however far `now` is. All are placed before any fires, so a
+        // callback finds each of them in the list its `place` names.
         while (list.head) |n| {
             list.remove(n);
-            if (level == 0) {
-                n.place = .unlinked;
-                w.count -= 1;
-                sink.fire(n);
-            } else {
-                w.place(n);
-            }
+            w.place(n);
         }
-        // Those that moved down onto the current tick, and timers armed
-        // from a callback for a time already passed.
+        // Those of the current tick, and timers armed from a callback for a
+        // time already passed.
         w.fireList(&w.due, sink);
     }
     const crossed = now >> horizon_bits != w.epoch();
