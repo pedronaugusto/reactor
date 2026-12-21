@@ -14,6 +14,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On epoll and kqueue closing a descriptor ends what waits on that descriptor and nothing else, in a process with any number of them open. Descriptors whose numbers were a multiple of 4096 apart shared one record of their closes, so a close of one could end another's waiting read or write as `SocketUnconnected`, or a listener's accepts as `SocketNotListening`. Each number has its own record now; a process past 65,536 descriptors takes 256 KiB from the system for each further 65,536.
 - On io_uring an accept made after one failed (`ProcessFdQuotaExceeded`, say) is tried at once, and a listener serves every task waiting on it. A failure kept the listener from arming another accept until all it had armed before had completed, so the connection the failure left in the backlog waited for the next client to come, and of two tasks waiting the second could wait on with nothing armed for it.
 - On io_uring closing a listener ends every accept waiting on it with `SocketNotListening`: one whose request had just taken a connection as the close came was left waiting.
+- On io_uring `Loop.nextTimeout` is zero while an accept the loop has answered or canceled waits for the next `run` to deliver it, as for any other completion, so a host that sleeps by it does not sleep past one.
 
 ## [0.10.3] - 2026-12-20
 

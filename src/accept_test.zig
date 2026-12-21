@@ -152,6 +152,29 @@ test "an accept made again from its own failure is tried, not failed with it" {
     try testing.expectError(error.SocketNotListening, o.result.accept);
 }
 
+test "an accept a cancel ended is work for a host's next run" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    var server = try (Io.net.IpAddress{ .ip4 = .loopback(0) }).listen(testing.io, .{});
+    defer server.deinit(testing.io);
+    var l: Loop = undefined;
+    l.init(testing.allocator, .{ .backend = .io_uring }) catch |err| switch (err) {
+        error.BackendUnavailable => return error.SkipZigTest,
+        else => |e| return e,
+    };
+    defer l.deinit();
+    var o: Loop.Op = .{ .backend = .{ .kind = .{ .accept = server.socket.handle } } };
+    try l.submit(&o);
+    try testing.expectEqual(@as(u32, 0), try l.run(.nowait));
+    l.cancel(&o);
+    // The kernel holds the listener's request yet: no event of its own
+    // tells the host.
+    const due = l.nextTimeout();
+    try testing.expectEqual(@as(u32, 1), try l.run(.nowait));
+    var out: [1]*Loop.Op = undefined;
+    try testing.expectError(error.Canceled, l.reap(&out)[0].backend.result.accept);
+    try testing.expectEqual(@as(?Io.Duration, .zero), due);
+}
+
 fn accept(io: Io, server: *Io.net.Server) !Io.net.Stream {
     return server.accept(io);
 }

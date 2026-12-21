@@ -163,13 +163,14 @@ pub const Backend = union(enum) {
         }
     }
 
-    /// Completions a readiness backend made outside a poll, which the next
-    /// poll delivers without waiting.
+    /// Completions made outside a poll (a readiness backend's, an accept
+    /// io_uring's listeners answered or let go), which the next poll
+    /// delivers without waiting.
     pub fn hasCompletions(b: *const Backend) bool {
         return switch (b.*) {
             .epoll => |e| if (has_epoll) e.hasCompletions() else unreachable, // unreachable: no such backend here
             .kqueue => |k| if (has_kqueue) k.hasCompletions() else unreachable, // unreachable: no such backend here
-            .io_uring => |u| if (builtin.target.os.tag == .linux) u.deferred_count != 0 or @atomicLoad(u32, u.ring.cq.tail, .acquire) != @atomicLoad(u32, u.ring.cq.head, .monotonic) else false,
+            .io_uring => |u| if (builtin.target.os.tag == .linux) u.deferred_count != 0 or u.accepts.ready_head != null or @atomicLoad(u32, u.ring.cq.tail, .acquire) != @atomicLoad(u32, u.ring.cq.head, .monotonic) else false,
             .iocp, .custom => false,
         };
     }
