@@ -108,7 +108,11 @@ const Enrolment = struct {
 fn registerAwaiter(after: *Scheduler.After, waiter: *Task) void {
     const e: *Enrolment = @alignCast(@fieldParentPtr("after", after)); // safe: the field belongs to this record
     const a = &e.awaiting.awaiter;
-    if (a.target.?.awaiter.swap(a, .acq_rel) == e.finished) e.awaiting.scheduler.?.ready(waiter, .woken);
+    // Read before the swap: once registered, the future's end wakes the
+    // waiter from any thread, and the record goes with the waiter's frame.
+    const finished = e.finished;
+    const own = e.awaiting.scheduler.?;
+    if (a.target.?.awaiter.swap(a, .acq_rel) == finished) own.ready(waiter, .woken);
 }
 
 /// Tests only: called by an await of a task between finding its future still
