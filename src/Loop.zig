@@ -10,7 +10,10 @@
 //!
 //! On epoll and kqueue a regular file has no readiness: positional reads
 //! and writes, syncs, and streaming calls on such a file are made in place,
-//! inside `submit`.
+//! inside `submit`. The first operation there on a descriptor numbered past
+//! 65,535 takes memory from the system for the process, once for each
+//! 65,536 numbers (`backend/readiness/closes.zig`); the loop's allocator is
+//! still not asked.
 const Loop = @This();
 
 const builtin = @import("builtin");

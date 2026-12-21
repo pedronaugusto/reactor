@@ -642,6 +642,7 @@ pub fn Readiness(comptime Poller: type) type {
                 }
                 return index;
             }
+            try closes.reserve(fd);
             const index = self.records.insert(fd) orelse blk: {
                 const idle = self.records.idleOne() orelse return error.SystemResources;
                 try self.letGo(idle);

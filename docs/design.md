@@ -120,7 +120,12 @@ short: a write that sent less than its call handed over, and, where the poller
 counts no bytes, a TCP read with no control data asked and no urgent data
 there. Any other descriptor is called until `EAGAIN`.
 A close epoch invalidates that hint along with cached readiness and stream
-kind before a descriptor number is reused.
+kind before a descriptor number is reused. Each number has an epoch of its
+own, as a loop that finds one moved ends what waited on the number: a shared
+one would end a healthy connection's waits for another's close. The epochs of
+the numbers under 65,536 are in the program's memory; a process that goes past
+them takes the next 65,536 from the system as a loop first registers one, and
+a registration it refuses fails with `SystemResources`.
 
 A group's `await` returns only once every member has given its stack back.
 Members count themselves in before they leave the group and out after the

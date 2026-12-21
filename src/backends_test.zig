@@ -1042,6 +1042,40 @@ test "a read stopped by urgent data leaves the bytes behind it to the next read"
     }
 }
 
+test "closing a descriptor leaves what waits on every other alone" {
+    // Descriptors are handles there, not numbers.
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
+    for (readiness) |backend| {
+        var l: Loop = undefined;
+        try loopOf(&l, backend);
+        defer l.deinit();
+        const io = testing.io;
+        const pair = try tcpPair(io);
+        defer closePair(io, pair);
+        const socket = pair[0].socket.handle;
+        var buffer: [8]u8 = undefined;
+        var data: [1][]u8 = .{&buffer};
+        var read: Loop.Op = .{ .backend = .{ .kind = .{ .io = .{ .net_read = .{ .socket_handle = socket, .data = &data } } } } };
+        try l.submit(&read);
+        try testing.expectEqual(@as(u32, 0), try l.run(.nowait));
+        // Numbers far above the socket's, equal to it in their low bits.
+        for ([_]posix.fd_t{ 1 << 12, 1 << 16, 1 << 20 }) |apart| Loop.closing(socket + apart);
+        // A wait looks the socket's record up again.
+        var writable: Loop.Op = .{ .backend = .{ .kind = .{ .wait = .{ .writable = socket } } } };
+        try l.submit(&writable);
+        const deadline = Io.Clock.Timestamp.now(io, .awake).addDuration(.{ .raw = .fromSeconds(2), .clock = .awake });
+        try testing.expectEqual(@as(u32, 1), try l.run(.{ .within = deadline }));
+        var out: [2]*Loop.Op = undefined;
+        const done = l.reap(&out);
+        try testing.expectEqual(@as(usize, 1), done.len);
+        try testing.expectEqual(&writable, done[0]);
+        try writable.backend.result.wait;
+        try writeAll(io, pair[1], "here");
+        try finish(&l, &read);
+        try testing.expectEqual(@as(usize, 4), (try (try read.backend.result.io).net_read).data_len);
+    }
+}
+
 test "r6: refused IPv6 connect followed by IPv4 reuses readiness" {
     const timed = @import("reactor.zig").net;
     for (readiness) |backend| {
