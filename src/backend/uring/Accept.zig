@@ -181,10 +181,12 @@ fn arm(_: *Accept, u: anytype, r: *Record) void {
         // No room in the ring's table: fewer accepts are armed ahead.
         const key = u.register(.listener, .{ .listener = slot }) orelse break;
         slot.* = .{ .record = r, .active = true, .key = key };
+        // Counted before its entry is taken: a full queue may hand this
+        // listener's completions back there, and they arm by the count.
+        r.pending += 1;
         const sqe = u.entry();
         sqe.prep_accept(r.fd, &slot.address.any, &slot.address_len, linux.SOCK.CLOEXEC);
         sqe.user_data = key;
-        r.pending += 1;
     }
     r.armed = r.pending != 0;
 }

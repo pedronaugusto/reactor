@@ -130,6 +130,51 @@ test "an accept no slot can be armed for is refused, not left waiting" {
     try testing.expectError(error.SocketNotListening, o.result.accept);
 }
 
+/// A ring under pressure: an armed accept's completion comes as another's
+/// entry is taken.
+const Pressed = struct {
+    ring: Harness = .{},
+    table: *Accept,
+    due: ?*Accept.Slot = null,
+
+    pub const Key = Uring.Key;
+
+    pub fn entry(p: *Pressed) *std.os.linux.io_uring_sqe {
+        if (p.due) |slot| {
+            p.due = null;
+            p.table.complete(p, slot, .{ .user_data = 0, .res = 1000, .flags = 0 }, &p.ring);
+        }
+        return p.ring.entry();
+    }
+
+    pub fn register(p: *Pressed, tag: Uring.Tag, target: Uring.Target) ?u64 {
+        return p.ring.register(tag, target);
+    }
+};
+
+test "a completion that comes as a listener arms leaves no more armed than it asked for" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    var table = try Accept.init(testing.allocator, 2, true);
+    defer table.deinit(testing.allocator);
+    var p: Pressed = .{ .table = &table };
+    var a: op.Op = .{ .kind = .{ .accept = 17 } };
+    var b: op.Op = .{ .kind = .{ .accept = 17 } };
+    try testing.expect(table.submit(&p, &a));
+    const record = &table.records[1];
+    record.ahead = 2;
+    // The first accept takes a connection as the second's request is made.
+    // Its number is only passed on.
+    p.due = &record.slots[0];
+    try testing.expect(table.submit(&p, &b));
+    try testing.expectEqual(@as(usize, 1), p.ring.completed);
+    try testing.expectEqual(@as(i32, 1000), (try a.result.accept).handle);
+    try testing.expectEqual(@as(usize, 2), record.pending);
+    table.close(&p, 17);
+    for (&record.slots) |*slot| if (slot.active) table.complete(&p, slot, failedWith(.CANCELED), &p.ring);
+    try testing.expectError(error.SocketNotListening, b.result.accept);
+    try testing.expectEqual(@as(i32, -1), record.fd);
+}
+
 /// A sink that accepts again as an accept completes, as a callback may.
 const Again = struct {
     table: *Accept,
