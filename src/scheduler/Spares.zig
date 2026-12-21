@@ -98,6 +98,10 @@ pub fn Of(comptime Item: type) type {
             sp.signal.wake(system(), 1);
         }
 
+        /// Tests only: called by a waiting thread that found no processor and
+        /// no stop, with the state's lock held, where a test stops the runtime.
+        pub var window_for_test: aegis.Atomic(?*const fn () void) = .init(null);
+
         /// A processor for the calling thread, or null once `stopping` is set.
         /// `fresh`: the thread was just started as a spare.
         pub fn wait(sp: *Spares, stopping: *const Raised, fresh: bool) ?*Item {
@@ -110,12 +114,16 @@ pub fn Of(comptime Item: type) type {
                 state.waiting.pop(&p) catch |err| switch (err) {
                     // No processor yet: the thread waits for one, unless stopping.
                     error.Empty => {
+                        // Read before `stopping`: a stop raises that first and
+                        // moves the signal after, so one missed below has not
+                        // moved the signal yet, and the wait sees it move.
+                        const seen = sp.signal.load(.acquire);
                         if (stopping.raised(.acquire)) {
                             state.idle -= 1;
                             held.deinit(system());
                             return null;
                         }
-                        const seen = sp.signal.load(.acquire);
+                        if (builtin.is_test) if (window_for_test.load(.acquire)) |window| window();
                         held.deinit(system());
                         sp.signal.waitUncancelable(system(), seen);
                         held = sp.state.acquireUncancelable(system());
@@ -128,7 +136,8 @@ pub fn Of(comptime Item: type) type {
             }
         }
 
-        /// At stop: every waiting thread returns, and every started spare is joined.
+        /// At stop, `stopping` raised before: every waiting thread returns, and
+        /// every started spare is joined.
         pub fn stop(sp: *Spares) void {
             _ = sp.signal.fetchAddWrapping(.fromRaw(1), .release);
             sp.signal.wake(system(), std.math.maxInt(u32));

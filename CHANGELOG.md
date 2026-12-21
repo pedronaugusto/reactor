@@ -22,6 +22,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A task that waits through another runtime's `Io` (a sleep, a futex wait and so an `Io.Mutex`, `Io.Event` or `Io.Queue`, a socket or file operation, a batch, a lookup, an await of its future or group) resumes on its own runtime's processors, and its stack goes back to its own runtime's pool, as docs/design.md says of a foreign task. An await of another runtime's future returns when the future ends as the await registers. In Debug builds a wake checks that the task is the scheduler's it wakes on.
 - `Io.Group.await` and `cancel` return only once every member has ended, also when a member is started while the last one before it is ending. A member that counts the group empty counts again under the group's lock before it wakes the awaiter; the runtime stopped on an assertion there.
 - A runtime's `HostName.lookup` whose lane can make no thread for the call (the system or `Offload` has none left) returns `error.SystemResources`, where it read a result no lookup had written.
+- `Runtime.stop` and `deinit` return also when a spare thread, or a worker whose processor was handed on, goes to wait for a processor just as the runtime stops: it sees the stop, or is woken by it.
 
 ## [0.10.3] - 2026-12-20
 
