@@ -117,8 +117,8 @@ Sockets are called with `MSG_DONTWAIT`, which a send on Darwin ignores while the
 Readiness records retain terminal read edges through the final bytes and EOF.
 A short call says a socket is not ready only where nothing else cuts a call
 short: a write that sent less than its call handed over, and, where the poller
-counts no bytes, a TCP read with no control data asked and no urgent data
-there. Any other descriptor is called until `EAGAIN`.
+counts no bytes, a TCP read with no control data asked, on a socket that has
+had no urgent data. Any other descriptor is called until `EAGAIN`.
 A close epoch invalidates that hint along with cached readiness and stream
 kind before a descriptor number is reused. Each number has an epoch of its
 own, as a loop that finds one moved ends what waited on the number: a shared

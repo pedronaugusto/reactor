@@ -111,6 +111,11 @@ pub fn Records(comptime Waiter: type) type {
             read_ended: bool = false,
             /// Whether the descriptor is a TCP socket, once asked.
             tcp: ?bool = null,
+            /// The poller has reported a priority condition: urgent data's
+            /// mark stops a read short of the bytes behind it, also once the
+            /// urgent byte is taken and a later wait for another has cleared
+            /// `ready`. Kept until the descriptor is replaced.
+            urgent: bool = false,
             /// The backend switched the descriptor to non-blocking mode: a
             /// listening socket, and where a send ignores `MSG_DONTWAIT`
             /// (`socket.send_honors_dontwait`) a socket that is written.

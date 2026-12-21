@@ -388,10 +388,9 @@ pub fn Readiness(comptime Poller: type) type {
                     }
                     // Without a count, a short read drains a TCP socket
                     // alone (`calls.isTcp`), and only where nothing but the
-                    // end of the bytes stops it: not control data, nor
-                    // urgent data, which the poller said there is.
-                    if (read.got >= read.asked or read.control) break :drained false;
-                    if (r.ready.has(.{ .priority = true })) break :drained false;
+                    // end of the bytes stops it: not control data, nor the
+                    // mark urgent data leaves.
+                    if (read.got >= read.asked or read.control or r.urgent) break :drained false;
                     if (r.tcp == null) r.tcp = calls.isTcp(r.fd);
                     break :drained r.tcp.?;
                 },
@@ -664,6 +663,7 @@ pub fn Readiness(comptime Poller: type) type {
                     r.room = null;
                     r.room_counted = null;
                     r.tcp = null;
+                    r.urgent = false;
                     r.read_ended = false;
                     r.generation +%= 1;
                     r.epoch = epoch;
@@ -794,7 +794,10 @@ pub fn Readiness(comptime Poller: type) type {
                         r.ready = r.ready.with(.{ .write = true });
                         r.room = e.room;
                     }
-                    if (e.priority) r.ready = r.ready.with(.{ .priority = true });
+                    if (e.priority) {
+                        r.ready = r.ready.with(.{ .priority = true });
+                        r.urgent = true;
+                    }
                     if (r.idle()) {
                         r.idle_events += 1;
                         // Let go where the changelist has room now: a full

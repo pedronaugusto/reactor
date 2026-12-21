@@ -1042,6 +1042,42 @@ test "a read stopped by urgent data leaves the bytes behind it to the next read"
     }
 }
 
+test "a read stopped where urgent data was leaves the bytes behind it, with the next urgent byte waited for" {
+    // The backend with a filter for urgent data and no count of bytes.
+    if (comptime builtin.target.os.tag != .linux) return error.SkipZigTest;
+    var l: Loop = undefined;
+    try loopOf(&l, .epoll);
+    defer l.deinit();
+    const io = testing.io;
+    const pair = try tcpPair(io);
+    defer closePair(io, pair);
+    const socket = pair[0].socket.handle;
+    var urgent: Loop.Op = .{ .backend = .{ .kind = .{ .wait = .{ .priority = socket } } } };
+    try l.submit(&urgent);
+    try testing.expectEqual(@as(u32, 0), try l.run(.nowait));
+    try writeAll(io, pair[1], "ab");
+    try sendOutOfBand(pair[1].socket.handle);
+    try writeAll(io, pair[1], "cd");
+    try finish(&l, &urgent);
+    try urgent.backend.result.wait;
+    var byte: [1]u8 = undefined;
+    try testing.expectEqual(posix.E.SUCCESS, posix.errno(posix.system.recvfrom(socket, &byte, 1, posix.MSG.OOB, null, null)));
+    // The next urgent byte is waited for; the last one's mark is still in
+    // the stream.
+    try l.submit(&urgent);
+    defer {
+        l.cancel(&urgent);
+        _ = l.run(.nowait) catch unreachable; // unreachable: cancelling this registered wait needs no allocation
+        var out: [1]*Loop.Op = undefined;
+        _ = l.reap(&out);
+    }
+    try testing.expectEqual(@as(u32, 0), try l.run(.nowait));
+    var buffer: [16]u8 = undefined;
+    var data: [1][]u8 = .{&buffer};
+    try testing.expectEqualStrings("ab", buffer[0..try readNext(&l, socket, &data)]);
+    try testing.expectEqualStrings("cd", buffer[0..try readNext(&l, socket, &data)]);
+}
+
 test "closing a descriptor leaves what waits on every other alone" {
     // Descriptors are handles there, not numbers.
     if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
