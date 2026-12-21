@@ -116,6 +116,54 @@ test "messages carry data and control data, on Threaded and on a runtime" {
     try task.await(r.io());
 }
 
+/// One byte and the descriptor sent with it, read as std's stream read
+/// carries them.
+fn readRights(io: Io, socket: posix.fd_t) !void {
+    var byte: [1]u8 = undefined;
+    // Room for more than the message has: the read is short.
+    var rest: [16]u8 = undefined;
+    var data: [2][]u8 = .{ &byte, &rest };
+    var room: Rights align(@alignOf(usize)) = undefined;
+    const got = try (try io.operateTimeout(.{ .net_read = .{ .socket_handle = socket, .data = &data, .control = std.mem.asBytes(&room) } }, ms(5_000))).net_read;
+    try testing.expectEqual(@as(usize, 1), got.data_len);
+    try testing.expect(got.control_len >= @offsetOf(Rights, "fd") + @sizeOf(posix.fd_t));
+    _ = posix.system.close(room.fd);
+}
+
+test "two messages with control data queued together are two reads, on each backend" {
+    if (is_windows or !supported) return error.SkipZigTest;
+    const backends: []const reactor.Loop.Backend = if (builtin.target.os.tag == .linux) &.{ .io_uring, .epoll } else &.{.auto};
+    for (backends) |backend| {
+        var r: reactor.Runtime = undefined;
+        r.init(testing.allocator, .{ .backend = backend, .workers = 0, .max_tasks = 256, .stack_size = .fromRaw(256 << 10), .offload = .none }) catch |err| switch (err) {
+            error.BackendUnavailable => continue,
+            else => |e| return e,
+        };
+        defer r.deinit();
+        try r.start();
+        const io = r.io();
+        const ends = try pair();
+        defer closeAll(&ends);
+        var pipe_ends: [2]posix.fd_t = undefined;
+        if (posix.errno(posix.system.pipe(&pipe_ends)) != .SUCCESS) return error.Pipe;
+        defer closeAll(&pipe_ends);
+        // The first read waits; both messages are there before the loop,
+        // which runs on this thread alone, looks again.
+        var first = try io.concurrent(readRights, .{ io, ends[1] });
+        defer first.cancel(io) catch {};
+        try io.sleep(.fromMilliseconds(1), .awake);
+        for (0..2) |_| {
+            var rights: Rights = .{
+                .header = .{ .len = @offsetOf(Rights, "fd") + @sizeOf(posix.fd_t), .level = posix.SOL.SOCKET, .type = 1 }, // SCM_RIGHTS
+                .fd = pipe_ends[1],
+            };
+            try testing.expectEqual(@as(usize, 1), try message.send(testing.io, ends[0], &.{"x"}, std.mem.asBytes(&rights)[0..rights.header.len], ms(5_000)));
+        }
+        try first.await(io);
+        try readRights(io, ends[1]);
+    }
+}
+
 test {
     _ = @import("sys/message.zig");
 }

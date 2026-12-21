@@ -21,6 +21,7 @@ const E = posix.E;
 
 const op = @import("../op.zig");
 const file = @import("../../sys/file.zig");
+const sys_options = @import("../../sys/options.zig");
 const sys_poll = @import("../../sys/poll.zig");
 const sys_socket = @import("../../sys/socket.zig");
 
@@ -92,32 +93,37 @@ pub fn make(operation: Io.Operation, room: usize) ?Io.Operation.Result {
     };
 }
 
-/// What a completed call says of what is left: a stream read reports how
-/// much it took of what it asked for (less means it took all there was), a
-/// stream write that sent less than its call handed over filled the socket.
+/// What a completed call says of what is left: a read reports how much it
+/// took of what its call asked for (less means it took all there was, from
+/// a TCP socket: `isTcp`) and whether it asked for control data, a stream
+/// write that sent less than its call handed over filled the socket.
 /// The readiness core keeps a descriptor it knows to be drained from being
 /// called again before its next event. Datagram receives say nothing of
 /// what remains. A file write says how much it moved, which the room
 /// counted for it loses.
 pub const Progress = union(enum) {
     other,
-    read: struct { got: usize, asked: usize },
+    read: struct { got: usize, asked: usize, control: bool },
     short_write,
     wrote: usize,
 };
 
 pub fn progress(operation: Io.Operation, result: Io.Operation.Result) Progress {
     return switch (operation) {
-        .net_read => |r| if (result.net_read) |got| .{ .read = .{ .got = got.data_len, .asked = total(r.data) } } else |_| .other,
+        .net_read => |r| if (result.net_read) |got| .{ .read = .{ .got = got.data_len, .asked = asked(r.data), .control = r.control.len != 0 } } else |_| .other,
         .net_write => |w| if (result.net_write) |n| (if (cutShort(w, n)) .short_write else .other) else |_| .other,
         .file_write_streaming => if (result.file_write_streaming) |n| .{ .wrote = n } else |_| .other,
         else => .other,
     };
 }
 
-fn total(data: []const []u8) usize {
+/// How many bytes one call reads into `data`, which may be less than all of
+/// it holds: a call takes so many pieces.
+fn asked(data: []const []u8) usize {
+    var iovecs: [Threaded.max_iovecs_len]posix.iovec = undefined;
+    const count = gather(&iovecs, data);
     var n: usize = 0;
-    for (data) |d| n += d.len;
+    for (iovecs[0..count]) |v| n += v.len;
     return n;
 }
 
@@ -140,13 +146,16 @@ fn writeTotal(data: []const []const u8, splat: usize) usize {
     return n + data[data.len - 1].len * splat;
 }
 
-/// Whether `fd` is a byte-stream socket, whose short read means it is
-/// drained.
-pub fn isStream(fd: posix.fd_t) bool {
-    var kind: i32 = 0;
+/// Whether `fd` is a TCP socket, the one whose short read means it is
+/// drained: a read of any other may stop at the end of a message with the
+/// next one queued (a datagram, a sequenced packet, what a Unix stream
+/// socket was sent with control data). Only TCP has a `TCP_NODELAY` to ask.
+pub fn isTcp(fd: posix.fd_t) bool {
+    const option = sys_options.nodelay orelse return false;
+    var value: i32 = 0;
     var len: posix.socklen_t = @sizeOf(i32);
-    const rc = posix.system.getsockopt(fd, posix.SOL.SOCKET, posix.SO.TYPE, std.mem.asBytes(&kind), &len); // the option is an int, its length given
-    return posix.errno(rc) == .SUCCESS and kind == posix.SOCK.STREAM;
+    const rc = posix.system.getsockopt(fd, option.level, option.name, std.mem.asBytes(&value), &len); // the option is an int, its length given
+    return posix.errno(rc) == .SUCCESS;
 }
 
 /// Whether the room the poller counts for writes to `fd` is room a write

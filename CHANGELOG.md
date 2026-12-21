@@ -10,6 +10,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - On Linux a message received with `ReceiveFlags.trunc` holds no more than the buffer it was received into, on io_uring and on epoll, in a batch or alone: `message.data` is the part of a cut datagram that is there, and `message.flags.trunc` says it was cut.
 - On epoll a stream write of more pieces than one call takes (more than eight buffers, or a byte repeated past 512 times) leaves the socket as writable as it is: the next write is made at once. It was taken for a write that had filled the socket, so the next one waited for room the kernel had no reason to announce, until the peer sent something or closed.
+- On epoll a stream read that takes less than its buffers hold leaves what is still queued to the next read: one that stopped at a Unix socket's message with control data (a descriptor passed), at TCP's urgent data, or at the eight buffers one call fills. It was taken to have emptied the socket, so the next read waited until the peer sent again. A short read says a socket is empty only for plain TCP bytes.
 
 ## [0.10.3] - 2026-12-20
 

@@ -90,9 +90,10 @@ pub fn Records(comptime Waiter: type) type {
             epoch: closes.Epoch = .fromRaw(0),
             registered: Directions = .{},
             /// The ways the descriptor may be ready: cleared when a call
-            /// finds it is not (`EAGAIN`, or a short stream read or write,
-            /// which drains it), set by the next readiness event. A call
-            /// the way it is not ready waits for the event without trying.
+            /// finds it is not (`EAGAIN`, or a short TCP read or stream
+            /// write, which drains it), set by the next readiness event. A
+            /// call the way it is not ready waits for the event without
+            /// trying.
             ready: Directions = .both,
             /// Bytes the poller last said were there to read (kqueue's
             /// event says), less what reads have taken since; null where
@@ -108,8 +109,8 @@ pub fn Records(comptime Waiter: type) type {
             /// A terminal read event remains ready through the final bytes
             /// and EOF; cleared when the descriptor is replaced.
             read_ended: bool = false,
-            /// Whether the descriptor is a byte stream, once asked.
-            stream: ?bool = null,
+            /// Whether the descriptor is a TCP socket, once asked.
+            tcp: ?bool = null,
             /// The backend switched the descriptor to non-blocking mode: a
             /// listening socket, and where a send ignores `MSG_DONTWAIT`
             /// (`socket.send_honors_dontwait`) a socket that is written.

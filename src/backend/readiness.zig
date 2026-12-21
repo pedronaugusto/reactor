@@ -380,12 +380,14 @@ pub fn Readiness(comptime Poller: type) type {
                         r.available = available - read.got;
                         break :drained false;
                     }
-                    // Without a count, a short read drains a byte stream
-                    // alone: a datagram or a sequenced packet leaves the
-                    // next one queued.
-                    if (read.got >= read.asked) break :drained false;
-                    if (r.stream == null) r.stream = calls.isStream(r.fd);
-                    break :drained r.stream.?;
+                    // Without a count, a short read drains a TCP socket
+                    // alone (`calls.isTcp`), and only where nothing but the
+                    // end of the bytes stops it: not control data, nor
+                    // urgent data, which the poller said there is.
+                    if (read.got >= read.asked or read.control) break :drained false;
+                    if (r.ready.has(.{ .priority = true })) break :drained false;
+                    if (r.tcp == null) r.tcp = calls.isTcp(r.fd);
+                    break :drained r.tcp.?;
                 },
             };
             if (drained) {
@@ -633,7 +635,7 @@ pub fn Readiness(comptime Poller: type) type {
                     r.available = null;
                     r.room = null;
                     r.room_counted = null;
-                    r.stream = null;
+                    r.tcp = null;
                     r.read_ended = false;
                     r.generation +%= 1;
                     r.epoch = epoch;

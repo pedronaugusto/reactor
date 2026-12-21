@@ -950,6 +950,14 @@ fn finish(l: *Loop, o: *Loop.Op) !void {
     try testing.expectEqual(@as(usize, 1), l.reap(&out).len);
 }
 
+/// The next read of `socket` into `data`; how much it took.
+fn readNext(l: *Loop, socket: net.Socket.Handle, data: [][]u8) !usize {
+    var read: Loop.Op = .{ .backend = .{ .kind = .{ .io = .{ .net_read = .{ .socket_handle = socket, .data = data } } } } };
+    try l.submit(&read);
+    try finish(l, &read);
+    return (try (try read.backend.result.io).net_read).data_len;
+}
+
 /// A write on `socket` that `l` makes at once; how much it sent.
 fn writeNow(l: *Loop, socket: net.Socket.Handle, data: []const []const u8, splat: usize) !usize {
     var write: Loop.Op = .{ .backend = .{ .kind = .{ .io = .{ .net_write = .{ .socket_handle = socket, .data = data, .splat = splat } } } } };
@@ -984,6 +992,53 @@ test "a write of more pieces than a call takes leaves the socket writable: the n
         const pieces: [Io.Threaded.max_iovecs_len + 1][]const u8 = @splat("x");
         for (0..3) |_| try testing.expectEqual(@as(usize, Io.Threaded.max_iovecs_len), try writeNow(&l, pair[0].socket.handle, &pieces, 1));
         for (0..3) |_| try testing.expectEqual(@as(usize, Io.Threaded.max_iovecs_len * Io.Threaded.splat_buffer_size), try writeNow(&l, pair[0].socket.handle, &.{" "}, 4096));
+    }
+}
+
+test "a read into more buffers than a call fills leaves the rest to the next read" {
+    for (readiness) |backend| {
+        var l: Loop = undefined;
+        try loopOf(&l, backend);
+        defer l.deinit();
+        const io = testing.io;
+        const pair = try tcpPair(io);
+        defer closePair(io, pair);
+        const pieces = Io.Threaded.max_iovecs_len;
+        var bytes: [pieces + 1]u8 = undefined;
+        var data: [bytes.len][]u8 = undefined;
+        for (&data, 0..) |*d, i| d.* = bytes[i..][0..1];
+        var read: Loop.Op = .{ .backend = .{ .kind = .{ .io = .{ .net_read = .{ .socket_handle = pair[0].socket.handle, .data = &data } } } } };
+        try l.submit(&read);
+        try testing.expectEqual(@as(u32, 0), try l.run(.nowait));
+        try writeAll(io, pair[1], "0123456789");
+        try finish(&l, &read);
+        try testing.expectEqual(@as(usize, pieces), (try (try read.backend.result.io).net_read).data_len);
+        try testing.expectEqualStrings("01234567", bytes[0..pieces]);
+        try testing.expectEqual(@as(usize, 10 - pieces), try readNext(&l, pair[0].socket.handle, &data));
+        try testing.expectEqualStrings("89", bytes[0 .. 10 - pieces]);
+    }
+}
+
+test "a read stopped by urgent data leaves the bytes behind it to the next read" {
+    for (readiness) |backend| {
+        var l: Loop = undefined;
+        try loopOf(&l, backend);
+        defer l.deinit();
+        const io = testing.io;
+        const pair = try tcpPair(io);
+        defer closePair(io, pair);
+        var buffer: [16]u8 = undefined;
+        var data: [1][]u8 = .{&buffer};
+        var read: Loop.Op = .{ .backend = .{ .kind = .{ .io = .{ .net_read = .{ .socket_handle = pair[0].socket.handle, .data = &data } } } } };
+        try l.submit(&read);
+        try testing.expectEqual(@as(u32, 0), try l.run(.nowait));
+        // All of it there before the loop looks: one event for it all.
+        try writeAll(io, pair[1], "ab");
+        try sendOutOfBand(pair[1].socket.handle);
+        try writeAll(io, pair[1], "cd");
+        try finish(&l, &read);
+        try testing.expectEqualStrings("ab", buffer[0..(try (try read.backend.result.io).net_read).data_len]);
+        try testing.expectEqualStrings("cd", buffer[0..try readNext(&l, pair[0].socket.handle, &data)]);
     }
 }
 

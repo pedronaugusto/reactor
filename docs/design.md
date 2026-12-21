@@ -115,6 +115,10 @@ most operations never need.
 Sockets are called with `MSG_DONTWAIT`, which a send on Darwin ignores while the socket is in blocking mode: there the backend puts a socket in non-blocking mode before it writes to it (`socket.send_honors_dontwait`), where elsewhere every socket keeps the mode it was opened in.
 
 Readiness records retain terminal read edges through the final bytes and EOF.
+A short call says a socket is not ready only where nothing else cuts a call
+short: a write that sent less than its call handed over, and, where the poller
+counts no bytes, a TCP read with no control data asked and no urgent data
+there. Any other descriptor is called until `EAGAIN`.
 A close epoch invalidates that hint along with cached readiness and stream
 kind before a descriptor number is reused.
 
