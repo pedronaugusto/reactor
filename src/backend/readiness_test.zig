@@ -1,0 +1,179 @@
+//! The readiness core on a poller the test plays, for what a kernel's queue
+//! does only under load: a changelist that is full as a descriptor is
+//! registered, and events that come as it is handed over.
+const std = @import("std");
+const testing = std.testing;
+const posix = std.posix;
+
+const op = @import("op.zig");
+const pending = @import("pending.zig");
+const readiness = @import("readiness.zig");
+const Wait = @import("wait.zig").Wait;
+
+/// Whether this system has a readiness backend, whose waiter an operation
+/// keeps.
+const has_poller = op.has_epoll or op.has_kqueue;
+
+const Scripted = struct {
+    /// An operation keeps its waiter under its poller's name: here the
+    /// system's own.
+    pub const name = if (op.has_epoll) "epoll" else "kqueue";
+    pub const max_events = 4;
+    pub const rearms = true;
+
+    /// The changelist is full, until a wait hands it over.
+    crowded: bool = false,
+    /// It fills as a clock's timer fires.
+    crowds: bool = false,
+    /// What the next wait takes, and how much of it there is.
+    coming: [max_events]readiness.Decoded = @splat(.ignore),
+    count: usize = 0,
+    /// The buffer every wait takes its events into.
+    taken: [max_events]readiness.Decoded = @splat(.ignore),
+    /// The key each descriptor was last registered under.
+    keys: [32]u64 = @splat(0),
+
+    pub fn init() readiness.InitError!Scripted {
+        return .{};
+    }
+
+    pub fn deinit(p: *Scripted) void {
+        p.* = undefined;
+    }
+
+    pub fn register(p: *Scripted, fd: posix.fd_t, key: u64, have: readiness.Directions, direction: readiness.Direction) readiness.RegisterError!readiness.Directions {
+        p.keys[@intCast(fd)] = key;
+        return have.with(switch (direction) {
+            .read => .{ .read = true },
+            .write => .{ .write = true },
+            .priority => .{ .priority = true },
+        });
+    }
+
+    pub fn deregister(_: *Scripted, _: posix.fd_t, _: readiness.Directions, _: readiness.Leaving) void {}
+
+    pub fn full(p: *const Scripted) bool {
+        return p.crowded;
+    }
+
+    pub fn wait(p: *Scripted, _: Wait) readiness.PollError![]const readiness.Decoded {
+        p.crowded = false;
+        p.taken = p.coming;
+        p.coming = @splat(.ignore);
+        defer p.count = 0;
+        return p.taken[0..p.count];
+    }
+
+    pub fn decode(event: *const readiness.Decoded) readiness.Decoded {
+        return event.*;
+    }
+
+    pub fn woken(_: *Scripted) void {}
+
+    pub fn armClock(_: *Scripted, _: readiness.Clock, _: anytype) readiness.SubmitError!void {}
+
+    pub fn clockFired(p: *Scripted, _: readiness.Clock) void {
+        if (p.crowds) p.crowded = true;
+    }
+
+    fn push(p: *Scripted, event: readiness.Decoded) void {
+        p.coming[p.count] = event;
+        p.count += 1;
+    }
+
+    fn pushReadable(p: *Scripted, fd: usize) void {
+        p.push(.{ .record = .{ .key = p.keys[fd], .read = true } });
+    }
+};
+
+const Completed = struct {
+    count: usize = 0,
+
+    pub fn complete(c: *Completed, _: *op.Op) void {
+        c.count += 1;
+    }
+
+    pub fn completePending(c: *Completed, _: pending.Token, _: pending.Outcome) void {
+        c.count += 1;
+    }
+};
+
+/// Hands `o` to the core, as a loop does; it waits.
+fn park(core: anytype, o: *op.Op) !void {
+    o.state.storage = .{ .scratch = undefined };
+    try testing.expect(!try core.submit(o));
+}
+
+test "a descriptor whose record goes as its registration makes room is still waited on" {
+    if (comptime !has_poller) return error.SkipZigTest;
+    var core = try readiness.Readiness(Scripted).init(testing.allocator, 4);
+    defer core.deinit();
+    var completed: Completed = .{};
+    const fd = 9;
+    var readable: op.Op = .{ .kind = .{ .wait = .{ .readable = fd } } };
+    try park(&core, &readable);
+    core.poller.pushReadable(fd);
+    try core.poll(.nowait, &completed);
+    try testing.expectEqual(@as(usize, 1), completed.count);
+    // An event that finds nobody waiting; the next lets go of the record.
+    core.poller.pushReadable(fd);
+    try core.poll(.nowait, &completed);
+    // It comes as the changelist is handed over for the write's
+    // registration.
+    core.poller.pushReadable(fd);
+    core.poller.crowded = true;
+    var writable: op.Op = .{ .kind = .{ .wait = .{ .writable = fd } } };
+    try park(&core, &writable);
+    core.poller.push(.{ .record = .{ .key = core.poller.keys[fd], .write = true } });
+    try core.poll(.nowait, &completed);
+    try testing.expectEqual(@as(usize, 2), completed.count);
+    try writable.result.wait;
+}
+
+test "a full table's idle record that goes as room is made for it to go leaves its place to the next" {
+    if (comptime !has_poller) return error.SkipZigTest;
+    var core = try readiness.Readiness(Scripted).init(testing.allocator, 16);
+    defer core.deinit();
+    var completed: Completed = .{};
+    // Every record taken, each idle.
+    var waits: [16]op.Op = undefined;
+    for (&waits, 0..) |*o, fd| {
+        o.* = .{ .kind = .{ .wait = .{ .readable = @intCast(fd) } } };
+        try park(&core, o);
+        core.poller.pushReadable(fd);
+        try core.poll(.nowait, &completed);
+    }
+    try testing.expectEqual(waits.len, completed.count);
+    // The first is the one to go: its second event with nobody waiting comes
+    // as its room is made.
+    core.poller.pushReadable(0);
+    try core.poll(.nowait, &completed);
+    core.poller.pushReadable(0);
+    core.poller.crowded = true;
+    const fd = 20;
+    var readable: op.Op = .{ .kind = .{ .wait = .{ .readable = fd } } };
+    try park(&core, &readable);
+    core.poller.pushReadable(fd);
+    try core.poll(.nowait, &completed);
+    try testing.expectEqual(waits.len + 1, completed.count);
+    try readable.result.wait;
+}
+
+test "a clock's timer that fires with the changelist full loses none of the events taken with it" {
+    if (comptime !has_poller) return error.SkipZigTest;
+    var core = try readiness.Readiness(Scripted).init(testing.allocator, 4);
+    defer core.deinit();
+    var completed: Completed = .{};
+    var timer: op.Op = .{ .kind = .{ .timer = .{ .raw = .zero, .clock = .real } } };
+    try park(&core, &timer);
+    const fd = 9;
+    var readable: op.Op = .{ .kind = .{ .wait = .{ .readable = fd } } };
+    try park(&core, &readable);
+    core.poller.crowds = true;
+    core.poller.push(.{ .clock = .real });
+    core.poller.pushReadable(fd);
+    try core.poll(.nowait, &completed);
+    try testing.expectEqual(@as(usize, 2), completed.count);
+    try timer.result.timer;
+    try readable.result.wait;
+}

@@ -202,6 +202,9 @@ pub fn Readiness(comptime Poller: type) type {
         /// for a change, or asked a write's room): the next poll returns
         /// without waiting, as the wake asked.
         woke: bool = false,
+        /// The clocks whose kernel timer an event said has fired, until the
+        /// pump that took it looks at their timers.
+        fired: [2]bool = .{ false, false },
 
         /// Tables for `max_ops` operations in flight.
         pub fn init(gpa: Allocator, max_ops: u32) InitError!Self {
@@ -321,6 +324,9 @@ pub fn Readiness(comptime Poller: type) type {
                         .boot => .boot,
                         else => unreachable, // unreachable: the loop keeps every other clock on its wheel
                     };
+                    // Before the timer is listed: the events this takes may
+                    // fire the clock's.
+                    try self.room();
                     w.clock = clock;
                     w.deadline = kernel_time.of(deadline.raw);
                     w.place = .timer;
@@ -447,14 +453,21 @@ pub fn Readiness(comptime Poller: type) type {
             if (r.room == null) {
                 if (!counts(r)) return .unknown;
                 const generation = r.generation;
+                // The events either takes may let the record go.
                 self.room() catch return .unknown;
+                if (!self.holds(fd, index, generation)) return .unknown;
                 r.registered = self.poller.register(fd, (@as(u64, generation) << 32) | index, r.registered, .write) catch return .unknown;
                 _ = self.pump(.nowait) catch return .unknown;
-                // Its event (or another's) may have let the record go.
-                if (self.records.find(fd) != index or r.generation != generation) return .unknown;
+                if (!self.holds(fd, index, generation)) return .unknown;
             }
             const n = countedRoom(r) orelse return .unknown;
             return if (n == 0) .full else .{ .room = n };
+        }
+
+        /// Whether record `index` is still the one of `fd` it was at
+        /// `generation`.
+        fn holds(self: *Self, fd: posix.fd_t, index: u32, generation: u32) bool {
+            return self.records.find(fd) == index and self.records.at(index).generation == generation;
         }
 
         /// Asks for `o` to end; its completion arrives at the next poll,
@@ -552,11 +565,10 @@ pub fn Readiness(comptime Poller: type) type {
         /// operation cannot (its descriptor cannot be polled) and was made
         /// in place, its result set.
         fn park(self: *Self, w: *Waiter, fd: posix.fd_t, direction: Direction, how: How) SubmitError!bool {
-            const index = try self.recordFor(fd);
+            const index = try self.recordToWaitOn(fd, direction);
             const r = self.records.at(index);
             w.direction = direction;
             if (!r.registered.has(directions(direction))) {
-                try self.room();
                 const key = (@as(u64, r.generation) << 32) | index;
                 r.registered = self.poller.register(fd, key, r.registered, direction) catch |err| switch (err) {
                     error.Unpollable => {
@@ -584,14 +596,30 @@ pub fn Readiness(comptime Poller: type) type {
             return false;
         }
 
+        /// The record of `fd`, with room in the poller's changelist for its
+        /// registration where it is not registered `direction`'s way yet.
+        /// Making the room takes events, which may let go of the record
+        /// found: it is looked up again after. One registered that way needs
+        /// no room, and none is made, as an event taken now would be the one
+        /// the caller is about to wait for.
+        fn recordToWaitOn(self: *Self, fd: posix.fd_t, direction: Direction) SubmitError!u32 {
+            while (true) {
+                const index = try self.recordFor(fd);
+                if (self.records.at(index).registered.has(directions(direction)) or !self.poller.full()) return index;
+                try self.room();
+            }
+        }
+
         /// Parks `w` with the descriptor registered anew, so the poller
         /// reports it at its next wait if it is ready now (`Poller.rearms`):
         /// the readiness question without a call of its own.
         fn parkAfresh(self: *Self, w: *Waiter, fd: posix.fd_t, direction: Direction, how: How) SubmitError!bool {
+            // Before the record is found: the events it takes may let go of
+            // records. An event of `fd`'s among them is reported again.
+            try self.room();
             const index = try self.recordFor(fd);
             const r = self.records.at(index);
             if (r.registered.has(directions(direction))) {
-                try self.room();
                 const key = (@as(u64, r.generation) << 32) | index;
                 r.registered = self.poller.register(fd, key, r.registered, direction) catch |err| switch (err) {
                     error.Unpollable => unreachable, // unreachable: it was registered this way before
@@ -644,18 +672,16 @@ pub fn Readiness(comptime Poller: type) type {
             }
             try closes.reserve(fd);
             const index = self.records.insert(fd) orelse blk: {
-                const idle = self.records.idleOne() orelse return error.SystemResources;
-                try self.letGo(idle);
+                // An idle record's place is taken. The events that making
+                // room for its deregistration takes may let go of one by
+                // themselves.
+                try self.room();
+                if (self.records.insert(fd)) |freed| break :blk freed;
+                self.release(self.records.idleOne() orelse return error.SystemResources);
                 break :blk self.records.insert(fd).?;
             };
             self.records.at(index).epoch = epoch;
             return index;
-        }
-
-        /// Frees an idle record, deregistering its descriptor.
-        fn letGo(self: *Self, index: u32) SubmitError!void {
-            if (deregisters(self.records.at(index))) try self.room();
-            self.release(index);
         }
 
         /// Whether letting go of `r` deregisters its descriptor: it is the
@@ -664,8 +690,8 @@ pub fn Readiness(comptime Poller: type) type {
             return r.epoch == closes.epoch(r.fd) and !r.registered.none();
         }
 
-        /// Frees an idle record, where the poller's changelist has room for
-        /// its deregistration if it needs one.
+        /// Frees an idle record, deregistering its descriptor where it needs
+        /// it, for which the poller's changelist has room.
         fn release(self: *Self, index: u32) void {
             const r = self.records.at(index);
             assert(r.idle(), "r.idle()");
@@ -677,10 +703,12 @@ pub fn Readiness(comptime Poller: type) type {
         }
 
         /// Room for a change in the poller's next call: a kqueue changelist
-        /// that is full goes to the kernel now.
+        /// that is full goes to the kernel now. That takes events, which are
+        /// acted on: waiters complete, and idle records are let go, so a
+        /// record found before is not to be trusted after. Letting go of
+        /// many may fill the changelist again.
         fn room(self: *Self) SubmitError!void {
-            if (!self.poller.full()) return;
-            _ = try self.pump(.nowait);
+            while (self.poller.full()) _ = try self.pump(.nowait);
         }
 
         fn arm(self: *Self, clock: Clock, deadline: ?KernelTime) SubmitError!void {
@@ -728,6 +756,14 @@ pub fn Readiness(comptime Poller: type) type {
         fn pump(self: *Self, timeout: Wait) PollError!usize {
             const events = try self.poller.wait(timeout);
             for (events) |*event| self.handleEvent(Poller.decode(event));
+            // Arming a clock's next timer may hand over a full changelist,
+            // which takes the next events into the buffer these are read
+            // from: once all of them are.
+            for ([_]Clock{ .real, .boot }) |clock| {
+                if (!self.fired[@backingInt(clock)]) continue;
+                self.fired[@backingInt(clock)] = false;
+                self.expire(clock);
+            }
             return events.len;
         }
 
@@ -738,7 +774,7 @@ pub fn Readiness(comptime Poller: type) type {
                     self.poller.woken();
                     self.woke = true;
                 },
-                .clock => |clock| self.expire(clock),
+                .clock => |clock| self.fired[@backingInt(clock)] = true,
                 .record => |e| {
                     const index: u32 = @truncate(e.key);
                     if (index >= self.records.records.len) return;

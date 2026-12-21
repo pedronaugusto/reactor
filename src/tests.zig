@@ -19,6 +19,7 @@ test {
     _ = @import("handoff_test.zig");
     _ = @import("held_wait_test.zig");
     _ = @import("backend/readiness/records_test.zig");
+    _ = @import("backend/readiness_test.zig");
     _ = @import("iocp_test.zig");
     _ = @import("threaded_test.zig");
     _ = @import("ext_test.zig");
