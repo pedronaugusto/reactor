@@ -50,19 +50,24 @@ pub const Receive = struct {
 /// One receive: data into `data`, control data into `control`, waiting
 /// until the socket has something or the timeout passes. `data_len` 0 is the
 /// end of the stream when `data` had room. At most `max_pieces` of `data`
-/// are filled.
+/// are filled. A cancelation point whether or not it waits.
 pub const receive = if (is_windows) @compileError("socket messages are POSIX's") else receivePosix;
 
 /// One send: as much of `data` as the socket takes, with `control` going
 /// with its first byte, or alone when `data` is empty; waits for room until
 /// `timeout` passes. Returns the bytes of data sent: a stream may take less
 /// than all, and the rest goes in another send, with no control data again.
+/// A cancelation point whether or not it waits.
 pub const send = if (is_windows) @compileError("socket messages are POSIX's") else sendPosix;
 
 pub const max_pieces = system.max_pieces;
 
 fn receivePosix(io: Io, socket: Io.net.Socket.Handle, data: []const []u8, control: []u8, options: Receive) Error!Received {
     const sys = system.of(io) orelse return receiveThrough(io, socket, data, control, options.timeout);
+    // A canceled task gets Canceled whether or not a message is waiting, as std's operations
+    // do (Threaded's `Syscall.start`): a loop on a peer that keeps sending is still canceled,
+    // and on a runtime pays for each turn from its budget.
+    try io.checkCancel();
     const deadline = options.timeout.toDeadline(io);
     // The socket ended the last wait for new keys: a stop found again then
     // hides the socket's end or a failure.
@@ -85,6 +90,8 @@ fn receivePosix(io: Io, socket: Io.net.Socket.Handle, data: []const []u8, contro
 
 fn sendPosix(io: Io, socket: Io.net.Socket.Handle, data: []const []const u8, control: []const u8, timeout: Io.Timeout) Error!usize {
     const sys = system.of(io) orelse return sendThrough(io, socket, data, control, timeout);
+    // As a receive: a loop on a socket that always has room is still canceled.
+    try io.checkCancel();
     const deadline = timeout.toDeadline(io);
     while (true) {
         if (try sys.call(.message_send, .{ socket, data, control })) |sent| return sent;

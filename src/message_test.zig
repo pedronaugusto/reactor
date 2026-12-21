@@ -1,7 +1,7 @@
 //! A stream socket's messages with their control data, on `Io.Threaded` and
 //! on a runtime: data and a descriptor passed as a control message
 //! (`SCM_RIGHTS`) over a pair of Unix stream sockets, a receive that waits
-//! for the sender, and one that ends at its timeout.
+//! for the sender, one that ends at its timeout, and a cancel of each.
 const builtin = @import("builtin");
 const std = @import("std");
 const testing = std.testing;
@@ -162,6 +162,60 @@ test "two messages with control data queued together are two reads, on each back
         try first.await(io);
         try readRights(io, ends[1]);
     }
+}
+
+/// A task that computes until its cancel is in, then calls on a socket that
+/// is ready: what a loop on a peer that keeps sending, or keeps taking, does
+/// once canceled.
+const Late = struct {
+    var go: std.atomic.Value(bool) = .init(false);
+
+    fn receiveReady(io: Io, socket: posix.fd_t) message.Error!message.Received {
+        while (!go.load(.acquire)) std.atomic.spinLoopHint();
+        var data: [16]u8 = undefined;
+        return message.receive(io, socket, &.{&data}, &.{}, .{});
+    }
+
+    fn sendReady(io: Io, socket: posix.fd_t) message.Error!usize {
+        while (!go.load(.acquire)) std.atomic.spinLoopHint();
+        return message.send(io, socket, &.{"x"}, &.{}, .none);
+    }
+
+    fn release() void {
+        var threaded: Io.Threaded = .init_single_threaded;
+        threaded.io().sleep(.fromMilliseconds(10), .awake) catch |err| switch (err) {
+            // The cancel stays asked for, at the thread's next cancelation point; the task is let go either way.
+            error.Canceled => threaded.io().recancel(),
+        };
+        go.store(true, .release);
+    }
+};
+
+test "a canceled task's receive and send are Canceled even when the socket is ready, as std's operations are" {
+    if (is_windows) return error.SkipZigTest;
+    const io = testing.io;
+    const ends = try pair();
+    defer closeAll(&ends);
+    try testing.expectEqual(@as(usize, 7), try message.send(io, ends[0], &.{"waiting"}, &.{}, ms(5_000)));
+    {
+        Late.go.store(false, .release);
+        var receiving = io.concurrent(Late.receiveReady, .{ io, ends[1] }) catch return error.SkipZigTest;
+        const releaser = try std.Thread.spawn(.{}, Late.release, .{});
+        defer releaser.join();
+        try testing.expectError(error.Canceled, receiving.cancel(io));
+    }
+    {
+        Late.go.store(false, .release);
+        var sending = io.concurrent(Late.sendReady, .{ io, ends[0] }) catch return error.SkipZigTest;
+        const releaser = try std.Thread.spawn(.{}, Late.release, .{});
+        defer releaser.join();
+        try testing.expectError(error.Canceled, sending.cancel(io));
+    }
+    // Nothing was taken by the canceled receive, nor sent by the canceled send.
+    var data: [16]u8 = undefined;
+    const got = try message.receive(io, ends[1], &.{&data}, &.{}, .{ .timeout = ms(5_000) });
+    try testing.expectEqualStrings("waiting", data[0..got.data_len]);
+    try testing.expectError(error.Timeout, message.receive(io, ends[1], &.{&data}, &.{}, .{ .timeout = ms(10) }));
 }
 
 test {
