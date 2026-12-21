@@ -96,12 +96,11 @@ test "an accept made after one failed is armed afresh while those armed before s
     try testing.expectEqual(@as(i32, -1), record.fd);
 }
 
-test "closing a listener ends every accept waiting on it, whatever its armed ones came to" {
+test "closing a listener ends the accept waiting on it when its armed one took a connection" {
     if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     const linux = std.os.linux;
     var table = try Accept.init(testing.allocator, 2, true);
     defer table.deinit(testing.allocator);
-    // The armed accept took a connection before the close could end it.
     var h: Harness = .{};
     var a: op.Op = .{ .kind = .{ .accept = 17 } };
     try testing.expect(table.submit(&h, &a));
@@ -112,15 +111,23 @@ test "closing a listener ends every accept waiting on it, whatever its armed one
     try testing.expectEqual(@as(usize, 1), h.completed);
     try testing.expectError(error.SocketNotListening, a.result.accept);
     try testing.expectEqual(@as(i32, -1), table.records[1].fd);
-    // None could be armed.
-    h.crowded = true;
-    var b: op.Op = .{ .kind = .{ .accept = 17 } };
-    try testing.expect(table.submit(&h, &b));
-    table.close(&h, 17);
-    try testing.expect(table.deliver(&h));
-    try testing.expectEqual(@as(usize, 2), h.completed);
-    try testing.expectError(error.SocketNotListening, b.result.accept);
+}
+
+test "an accept no slot can be armed for is refused, not left waiting" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    var table = try Accept.init(testing.allocator, 2, true);
+    defer table.deinit(testing.allocator);
+    var h: Harness = .{ .crowded = true };
+    var o: op.Op = .{ .kind = .{ .accept = 17 } };
+    try testing.expect(!table.submit(&h, &o));
     try testing.expectEqual(@as(i32, -1), table.records[1].fd);
+    // With room it is taken.
+    h.crowded = false;
+    try testing.expect(table.submit(&h, &o));
+    try testing.expectEqual(@as(usize, 1), h.submissions);
+    table.close(&h, 17);
+    table.complete(&h, &table.records[1].slots[0], failedWith(.CANCELED), &h);
+    try testing.expectError(error.SocketNotListening, o.result.accept);
 }
 
 /// A sink that accepts again as an accept completes, as a callback may.

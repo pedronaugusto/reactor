@@ -140,6 +140,9 @@ fn acquire(a: *Accept, fd: linux.fd_t) ?*Record {
     return null;
 }
 
+/// Whether `o` is a listener's: answered from what it accepted ahead, or
+/// waiting on one of its armed slots. False, and nothing kept of `o`, where
+/// it can be neither.
 pub fn submit(a: *Accept, u: anytype, o: *op.Op) bool {
     const fd = o.kind.accept;
     if (!a.enabled and a.find(fd) == null) return false;
@@ -160,6 +163,13 @@ pub fn submit(a: *Accept, u: anytype, o: *op.Op) bool {
         r.tail = o;
     }
     if (a.enabled) a.arm(u, r);
+    if (r.head != null and !r.armed) {
+        // No room in the ring's table for one slot: nothing would wake `o`,
+        // the only waiter.
+        aegis.assert.invariant(pop(r) == o and r.head == null, "pop(r) == o and r.head == null");
+        a.reset(r);
+        return false;
+    }
     return true;
 }
 
@@ -246,11 +256,7 @@ pub fn close(a: *Accept, u: anytype, fd: linux.fd_t) void {
     r.closing = true;
     a.discard(r);
     if (r.armed) return stop(u, r);
-    // No completion to come tells the waiters: the next poll does.
-    while (pop(r)) |o| {
-        o.result = .{ .accept = error.SocketNotListening };
-        a.ready(o);
-    }
+    aegis.assert.invariant(r.head == null, "r.head == null");
     a.reset(r);
 }
 

@@ -16,6 +16,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On io_uring closing a listener ends every accept waiting on it with `SocketNotListening`: one whose request had just taken a connection as the close came was left waiting.
 - On io_uring `Loop.nextTimeout` is zero while an accept the loop has answered or canceled waits for the next `run` to deliver it, as for any other completion, so a host that sleeps by it does not sleep past one.
 - On kqueue, under a load that fills its changelist (some 250 registrations in one pass), an operation that waits on a descriptor is woken by it, and every event the kernel gave is acted on. Handing over a full changelist takes events, and one of them could let go of the record the operation was about to wait on, which was then used all the same, so the operation never completed; and a `real` or `boot` timer that fired as the changelist was full took the next events over those not read yet.
+- On io_uring an accept made while the loop has no room for another operation fails with `SystemResources`, as any other operation does, where it could wait with nothing armed for it.
 
 ## [0.10.3] - 2026-12-20
 
