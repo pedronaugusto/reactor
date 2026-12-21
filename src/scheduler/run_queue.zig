@@ -56,6 +56,15 @@ pub fn RunQueue(comptime T: type) type {
             return @backingInt(q.tail.load(.monotonic)) == h.real;
         }
 
+        /// How many tasks another processor could take now, from any thread;
+        /// read in one order with the flags processors go idle by. A look
+        /// that races the owner may count one too many or too few.
+        pub fn offers(q: *const Self) u32 {
+            const h = unpack(q.head.load(.seq_cst));
+            const n = @backingInt(q.tail.load(.seq_cst)) -% h.real;
+            return if (n > capacity) 0 else n;
+        }
+
         /// Owner only. False when full: the caller moves work to the global
         /// queue (`takeHalf`) and pushes again.
         pub fn push(q: *Self, item: *T) bool {

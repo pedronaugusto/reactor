@@ -193,7 +193,8 @@ pub const Processor = struct {
         cancels: Inbox(CancelMessage, "next") = .{},
         errands: Inbox(Errand, "next") = .{},
         /// Set while the processor may be waiting in the kernel: a producer
-        /// that sees it wakes the loop.
+        /// that sees it wakes the loop. Taken by whoever wakes it to look for
+        /// work (`wakeIdle`), so the next such wake goes to another.
         sleeping: Raised = .{},
         /// Set from the root's return to its host (`Runtime.run`) until the
         /// root parks again: the scheduler is not looking and the host may
@@ -467,8 +468,11 @@ pub const Processor = struct {
             if (p.index != 0 and p.scheduler.stopping.raised(.acquire)) return;
             if (p.serving != null and p.serve()) continue;
             if (p.pollKernel(.nowait)) continue;
-            if (p.scheduler.scheduling == .stealing and (p.steal() or p.spin())) continue;
-            p.block();
+            if (p.scheduler.scheduling == .stealing and (p.steal() or p.spin())) {
+                p.passOn();
+                continue;
+            }
+            if (p.block()) p.passOn();
         }
     }
 
@@ -628,15 +632,29 @@ pub const Processor = struct {
         return n > 0 or !p.pinned.isEmpty() or !p.local.isEmpty() or !p.latency_pinned.isEmpty() or !p.latency.isEmpty() or p.lifo != null;
     }
 
-    /// Waits in the kernel until a completion, a timer, or a wake.
-    fn block(p: *Processor) void {
+    /// Waits in the kernel until a completion, a timer, or a wake. True when
+    /// it was woken to look for work (`wakeIdle`).
+    fn block(p: *Processor) bool {
+        const s = p.scheduler;
         _ = p.remote.sleeping.raise(.seq_cst);
-        defer p.remote.sleeping.clear(.monotonic);
-        // Publish idleness before checking the global queue. An injector
+        // Publish idleness before checking the queues others fill. A producer
         // between the check and publication must still find someone to wake.
-        p.scheduler.idle(p, true);
-        defer p.scheduler.idle(p, false);
-        if (!p.remote.inbox.isEmpty() or !p.remote.cancels.isEmpty() or !p.remote.errands.isEmpty() or p.scheduler.injectedLen() > 0) return;
+        s.idle(p, true);
+        p.wait();
+        s.idle(p, false);
+        if (p.remote.sleeping.take(.seq_cst)) return false;
+        // Whoever took the flag counted this processor as looking.
+        _ = s.shared.searching.fetchSubWrapping(.fromRaw(1), .seq_cst);
+        return true;
+    }
+
+    /// The wait of `block`, unless there is work already.
+    fn wait(p: *Processor) void {
+        if (!p.remote.inbox.isEmpty() or !p.remote.cancels.isEmpty() or !p.remote.errands.isEmpty()) return;
+        if (!p.scheduler.shared.inject_len.load(.seq_cst).eql(.fromRaw(0))) return;
+        // A task queued while this processor was still counted as looking
+        // woke no one: this is the look it was left to.
+        if (p.scheduler.scheduling == .stealing and p.workElsewhere()) return;
         if (p.index != 0 and p.scheduler.stopping.raised(.acquire)) return;
         // The home thread wants its processor back: its wake may have come
         // while this thread was still taking an earlier one.
@@ -647,6 +665,36 @@ pub const Processor = struct {
         } else .once;
         _ = p.pollKernel(mode);
         if (p.serving) |*s| s.polled = true;
+    }
+
+    /// Whether another processor's queue holds a task this one could steal.
+    fn workElsewhere(p: *Processor) bool {
+        for (p.scheduler.processors) |*other| {
+            if (other != p and (other.local.offers() > 0 or other.latency.offers() > 0)) return true;
+        }
+        return false;
+    }
+
+    /// After this processor found work, or was woken to: when more is left
+    /// than the one task it runs next, another idle processor is woken for
+    /// it, and does the same. So a burst of ready tasks, whose pushes wake one
+    /// processor between them, reaches as many as it has work for.
+    fn passOn(p: *Processor) void {
+        const s = p.scheduler;
+        if (s.shared.idle_count.load(.seq_cst).eql(.fromRaw(0))) return;
+        // One still looking passes it on itself.
+        if (!s.shared.searching.load(.seq_cst).eql(.fromRaw(0))) return;
+        // With a task here no other processor can take, that one is next.
+        const own = p.lifo != null or !p.pinned.isEmpty() or !p.latency_pinned.isEmpty() or !p.remote.inbox.isEmpty();
+        const next_here: usize = @intFromBool(!own);
+        var left: usize = s.shared.inject_len.load(.seq_cst).raw();
+        if (left > next_here) return s.wakeIdle();
+        if (s.scheduling != .stealing) return;
+        for (s.processors) |*other| {
+            left += other.local.offers();
+            left += other.latency.offers();
+            if (left > next_here) return s.wakeIdle();
+        }
     }
 
     /// Whether the root's `run(mode)` is over, and if so makes the root
@@ -706,7 +754,7 @@ pub const Processor = struct {
         if (s.processors.len < 2) return false;
         if (@as(usize, s.shared.searching.load(.monotonic).raw()) * 2 >= s.processors.len) return false;
         _ = s.shared.searching.fetchAddWrapping(.fromRaw(1), .acq_rel);
-        defer _ = s.shared.searching.fetchSubWrapping(.fromRaw(1), .acq_rel);
+        defer _ = s.shared.searching.fetchSubWrapping(.fromRaw(1), .seq_cst);
         const start = p.loop.clock.awake();
         var round: u32 = 0;
         while (true) : (round += 1) {
@@ -822,7 +870,8 @@ pub const Shared = struct {
     inject_len: aegis.Atomic(Tasks) = .init(.fromRaw(0)),
     /// Processors waiting in their kernel.
     idle_count: aegis.Atomic(Processors) = .init(.fromRaw(0)),
-    /// Processors spinning for work before they wait.
+    /// Processors looking for work: spinning before they wait, or woken to
+    /// look (`wakeIdle`) and not yet out of their kernel.
     searching: aegis.Atomic(Processors) = .init(.fromRaw(0)),
     /// Stacks given back to the system in part (`Trims`).
     stack_trims: aegis.Atomic(Trims.Count) = .init(.fromRaw(0)),
@@ -1467,7 +1516,8 @@ pub fn serveThread(s: *Scheduler, first: ?*Processor) void {
 pub fn notify(s: *Scheduler, p: *Processor) void {
     if (s.scheduling != .stealing) return;
     if (s.shared.idle_count.load(.seq_cst).eql(.fromRaw(0))) return;
-    // A spinning processor will find it.
+    // A processor already looking will find it, and passes the wake on while
+    // there is more (`Processor.passOn`).
     if (!s.shared.searching.load(.seq_cst).eql(.fromRaw(0))) return;
     const runnable = p.local.len() + p.latency.len() + @intFromBool(p.lifo != null);
     if (runnable == 0) return;
@@ -1482,17 +1532,24 @@ pub fn notify(s: *Scheduler, p: *Processor) void {
     s.wakeIdle();
 }
 
+/// Wakes one idle processor to look for work, unless one is looking already.
 fn wakeIdle(s: *Scheduler) void {
     // A host outside run() is waiting on the home loop's handle, rather
     // than counted as a processor waiting in its kernel.
     const home = &s.processors[0];
     if (home.remote.away.raised(.seq_cst)) wakeProcessor(home);
     if (s.shared.idle_count.load(.seq_cst).eql(.fromRaw(0))) return;
+    if (!s.shared.searching.load(.seq_cst).eql(.fromRaw(0))) return;
+    // Completions are delivered while the flag of the processor taking them
+    // is still up: it is awake, and the wake is for another.
+    const own = heldNow();
     for (s.processors) |*other| {
-        if (other.remote.sleeping.raised(.seq_cst)) {
-            wakeProcessor(other);
-            return;
-        }
+        if (other == own or !other.remote.sleeping.raised(.seq_cst)) continue;
+        // Counted before the flag is taken: a processor that finds its flag
+        // taken counts itself out (`Processor.block`).
+        _ = s.shared.searching.fetchAddWrapping(.fromRaw(1), .seq_cst);
+        if (other.remote.sleeping.take(.seq_cst)) return wakeProcessor(other);
+        _ = s.shared.searching.fetchSubWrapping(.fromRaw(1), .seq_cst);
     }
 }
 

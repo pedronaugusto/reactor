@@ -16,6 +16,24 @@ test "the owner pops in push order" {
     try testing.expectEqual(@as(?*Item, null), q.pop());
 }
 
+test "a queue offers what it holds, and nothing once emptied" {
+    var q: Queue = .{};
+    var items: [3]Item = undefined;
+    try testing.expectEqual(@as(u32, 0), q.offers());
+    for (&items, 0..) |*it, i| {
+        it.* = .{ .id = @intCast(i) };
+        try testing.expect(q.push(it));
+    }
+    try testing.expectEqual(@as(u32, 3), q.offers());
+    _ = q.pop();
+    try testing.expectEqual(@as(u32, 2), q.offers());
+    var into: Queue = .{};
+    _ = q.stealInto(&into);
+    try testing.expectEqual(@as(u32, 1), q.offers());
+    _ = q.pop();
+    try testing.expectEqual(@as(u32, 0), q.offers());
+}
+
 test "a full queue refuses, and gives its older half away" {
     var q: Queue = .{};
     var items: [run_queue.capacity + 1]Item = undefined;

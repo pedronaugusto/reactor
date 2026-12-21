@@ -427,6 +427,68 @@ test "a futex wake from a thread outside the runtime reaches a waiting task" {
     while (word.load(.acquire) == 0) try io.futexWait(u32, &word.raw, 0);
 }
 
+/// Tasks that each hold a processor, with no call into their `Io`, until all
+/// have come: they do only when each has a processor of its own.
+const Meeting = struct {
+    expected: u32,
+    arrived: std.atomic.Value(u32) = .init(0),
+    given_up: std.atomic.Value(bool) = .init(false),
+
+    fn come(m: *Meeting) void {
+        _ = m.arrived.fetchAdd(1, .acq_rel);
+        const until = Io.Clock.awake.now(testing.io).nanoseconds + 5 * std.time.ns_per_s;
+        while (m.arrived.load(.acquire) < m.expected and !m.given_up.load(.acquire)) {
+            if (Io.Clock.awake.now(testing.io).nanoseconds > until) m.given_up.store(true, .release);
+            std.Thread.yield() catch std.atomic.spinLoopHint();
+        }
+    }
+
+    fn comeFromOutside(m: *Meeting, io: Io) void {
+        var first = io.concurrent(come, .{m}) catch @panic("the runtime has room");
+        var second = io.concurrent(come, .{m}) catch @panic("the runtime has room");
+        first.await(io);
+        second.await(io);
+    }
+};
+
+/// Until every worker waits in its kernel.
+fn untilWorkersSleep(t: *Threads) !void {
+    const s = &t.runtime.core.scheduler;
+    for (0..5000) |_| {
+        if (s.shared.idle_count.load(.acquire).raw() == s.processors.len - 1) return;
+        try testing.io.sleep(.fromMilliseconds(1), .awake);
+    }
+    return error.WorkersNeverSlept;
+}
+
+test "a burst of tasks wakes as many sleeping workers as it has work for" {
+    try skipWithoutFibers();
+    var t: Threads = undefined;
+    try t.init(testing.allocator, .{ .workers = 4, .max_tasks = 64, .stack_size = .fromRaw(256 << 10), .offload = .none });
+    defer t.deinit();
+    const io = t.io();
+    try untilWorkersSleep(&t);
+    // One for each worker, and one the home processor runs.
+    var meeting: Meeting = .{ .expected = 5 };
+    var group: Io.Group = .init;
+    for (0..meeting.expected) |_| try group.concurrent(io, Meeting.come, .{&meeting});
+    try group.await(io);
+    try testing.expect(!meeting.given_up.load(.acquire));
+}
+
+test "tasks started together by a thread outside the runtime each wake a worker" {
+    try skipWithoutFibers();
+    var t: Threads = undefined;
+    try t.init(testing.allocator, .{ .workers = 4, .max_tasks = 64, .stack_size = .fromRaw(256 << 10), .offload = .none });
+    defer t.deinit();
+    try untilWorkersSleep(&t);
+    // This thread waits outside the scheduler: only workers run them.
+    var meeting: Meeting = .{ .expected = 2 };
+    const thread = try std.Thread.spawn(.{}, Meeting.comeFromOutside, .{ &meeting, t.io() });
+    thread.join();
+    try testing.expect(!meeting.given_up.load(.acquire));
+}
+
 fn connectBriefly(io: Io, rounds: usize, failures: *std.atomic.Value(u32)) Io.Cancelable!void {
     const address: Io.net.IpAddress = .{ .ip4 = .loopback(9) };
     for (0..rounds) |_| {

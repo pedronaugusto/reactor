@@ -87,6 +87,14 @@ message submitted immediately (a source that never returns to its loop would
 otherwise leave the target asleep with work waiting), elsewhere as the
 backend's own wake.
 
+A burst of ready tasks wakes one processor, not one each. A wake for work
+claims the sleeper it goes to and counts it as looking until it is out of its
+kernel, and while any processor is looking a push wakes no other. The one that
+looks passes the wake on: when it finds work and more is left than the task it
+runs next, it wakes another idle processor, which does the same. A processor
+about to wait looks at the other queues once more after it has said it is idle,
+for a task pushed while it still counted as looking.
+
 Everything several threads write sits on lines of its own: the queues' heads,
 tails and slots, a processor's inboxes and flags, the scheduler's counters.
 On a two-thread runtime, a thief reading a queue that shared a line with a
