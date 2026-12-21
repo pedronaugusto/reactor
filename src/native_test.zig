@@ -68,12 +68,12 @@ test "native: a timer canceled from the callback of another due at its tick comp
         canceled: usize = 0,
 
         fn cancelSecond(c: *Loop.Completion, loop: *Loop, _: *Loop.Op) void {
-            const pair: *Self = @fieldParentPtr("first", c);
+            const pair: *Self = @alignCast(@fieldParentPtr("first", c)); // safe: the field belongs to this record
             pair.fired += 1;
             loop.cancel(&pair.ops[1]);
         }
         fn countSecond(c: *Loop.Completion, _: *Loop, op: *Loop.Op) void {
-            const pair: *Self = @fieldParentPtr("second", c);
+            const pair: *Self = @alignCast(@fieldParentPtr("second", c)); // safe: the field belongs to this record
             if (op.backend.result.timer) |_| {
                 pair.fired += 1;
             } else |_| pair.canceled += 1;
