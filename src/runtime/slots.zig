@@ -405,12 +405,14 @@ fn futexWaitForever(r: *Core) Io.Cancelable!void {
     while (true) try futex.wait(&r.futex, &word, 0, .none, true);
 }
 
-// Randomness: a CSPRNG per processor, seeded from the system's.
+// Randomness: a CSPRNG per processor, seeded from the system's. A task of
+// another runtime runs on none of these processors: it takes std's.
 
 fn random(userdata: ?*anyopaque, buffer: []u8) void {
     const r = Core.running(userdata);
     const borrowed = r.lanes.borrowedIo();
     const p = Scheduler.processor() orelse return borrowed.vtable.random(borrowed.userdata, buffer);
+    if (p.scheduler != &r.scheduler) return borrowed.vtable.random(borrowed.userdata, buffer);
     const csprng = &r.csprngs[p.index];
     if (!csprng.isInitialized()) {
         var seed: [Io.Threaded.Csprng.seed_len]u8 = undefined;

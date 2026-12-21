@@ -439,6 +439,19 @@ test "a task that waits through another runtime's Io resumes on its own runtime,
     try testing.expectEqual(@as(u32, 0), foreign.left);
 }
 
+test "a task that asks another runtime's Io for random bytes leaves that runtime's generators alone" {
+    var foreign: Foreign = .{};
+    const thread = try foreign.start();
+    defer foreign.end(thread);
+    var r: Runtime = undefined;
+    try init(&r);
+    defer r.deinit();
+    var bytes: [32]u8 = @splat(0);
+    foreign.io.random(&bytes);
+    try testing.expect(!std.mem.allEqual(u8, &bytes, 0));
+    for (Runtime.recognize(foreign.io).?.core.csprngs) |*csprng| try testing.expect(!csprng.isInitialized());
+}
+
 fn untilEnded(future: *Task) void {
     while (future.awaiter.load(.acquire) == null) std.atomic.spinLoopHint();
 }
