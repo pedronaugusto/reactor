@@ -218,6 +218,50 @@ test "a canceled task's receive and send are Canceled even when the socket is re
     try testing.expectError(error.Timeout, message.receive(io, ends[1], &.{&data}, &.{}, .{ .timeout = ms(10) }));
 }
 
+fn raiseFlag(flag: *std.atomic.Value(bool)) void {
+    flag.store(true, .release);
+}
+
+/// Receives, or sends, one byte at a time on a socket that is ready until the
+/// task it started has run; false when that one never did.
+fn callsUntilOther(io: Io, socket: posix.fd_t, receives: bool) !bool {
+    var ran: std.atomic.Value(bool) = .init(false);
+    var other = try io.concurrent(raiseFlag, .{&ran});
+    defer other.await(io);
+    var byte: [1]u8 = undefined;
+    for (0..32) |_| {
+        if (ran.load(.acquire)) return true;
+        if (receives) {
+            const got = try message.receive(io, socket, &.{&byte}, &.{}, .{ .timeout = ms(5_000) });
+            try testing.expectEqual(@as(usize, 1), got.data_len);
+        } else try testing.expectEqual(@as(usize, 1), try message.send(io, socket, &.{"x"}, &.{}, ms(5_000)));
+    }
+    return false;
+}
+
+test "a runtime's task whose receives and sends never wait lets another task run, and ends at its cancel" {
+    if (is_windows or !supported) return error.SkipZigTest;
+    var r: reactor.Runtime = undefined;
+    // One processor, and a budget well under the calls made.
+    try r.init(testing.allocator, .{ .workers = 0, .budget_ops = 8, .max_tasks = 256, .stack_size = .fromRaw(256 << 10), .offload = .none });
+    defer r.deinit();
+    try r.start();
+    const io = r.io();
+    const ends = try pair();
+    defer closeAll(&ends);
+    // More than the receives take: none of them waits.
+    const queued: [64]u8 = @splat('q');
+    try testing.expectEqual(queued.len, try message.send(io, ends[0], &.{&queued}, &.{}, ms(5_000)));
+    for ([_]bool{ true, false }) |receives| {
+        const socket = if (receives) ends[1] else ends[0];
+        var calling = try io.concurrent(callsUntilOther, .{ io, socket, receives });
+        try testing.expect(try calling.await(io));
+        // Canceled before it runs: its first call ends it.
+        var canceled = try io.concurrent(callsUntilOther, .{ io, socket, receives });
+        try testing.expectError(error.Canceled, canceled.cancel(io));
+    }
+}
+
 test {
     _ = @import("sys/message.zig");
 }
