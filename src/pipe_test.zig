@@ -79,6 +79,18 @@ test "a client and a server speak over a named pipe on Threaded, its security na
     try roundTrip(testing.io, .token_default);
 }
 
+test "a pipe's security is read whole, however many accounts its SDDL names" {
+    try skipOffWindows();
+    const account = "(A;;GA;;;OW)";
+    var text: [3 + 200 * account.len]u8 = undefined;
+    @memcpy(text[0..3], "D:P");
+    for (0..200) |i| @memcpy(text[3 + i * account.len ..][0..account.len], account);
+    try roundTrip(testing.io, .{ .sddl = &text });
+    // One the system cannot read is refused by name at that length too.
+    text[text.len - 1] = '(';
+    try testing.expectError(error.InvalidSecurityDescriptor, net.listenPipe(testing.io, "\\\\.\\pipe\\reactor-test-bad-long-sddl", .{ .security = .{ .sddl = &text } }));
+}
+
 test "a pipe nobody made, a name outside the pipe namespace and SDDL the system cannot read are refused by name" {
     try skipOffWindows();
     const io = testing.io;

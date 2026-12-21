@@ -28,6 +28,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A burst of ready tasks reaches every sleeping worker it has work for, whether a task or a thread outside the runtime started it. A wake goes to a worker no other wake is on its way to, and a worker that finds more than it runs next wakes another; the pushes of a burst all woke the same worker, and tasks that only compute then ran one after another while the rest slept.
 - `net.message.receive` and `net.message.send` are cancelation points whether or not the socket is ready, as `net.Receiver.next`, `waitAny` and std's operations are, and on a runtime each call pays from the task's budget.
 - Off a runtime `kernel.overlapped` is a cancelation point whether or not the call ends at once, as it is on one: a task looping on calls that do was not canceled.
+- `net.listenPipe` reads an SDDL security descriptor (`net.pipe.Security.sddl`) of any length the system does; one it cannot read is `InvalidSecurityDescriptor` at any length, and one there is no memory for `SystemResources`.
 
 ## [0.10.3] - 2026-12-20
 

@@ -88,7 +88,8 @@ fn connectWindows(sys: system.System, io: Io, path: []const u8, options: Connect
 /// door into the server, and the caller says who it is for.
 pub const Security = union(enum) {
     /// A security descriptor in SDDL, as Docker's daemon gives its pipe
-    /// (`D:P(A;;GA;;;BA)(A;;GA;;;SY)`: administrators and the system).
+    /// (`D:P(A;;GA;;;BA)(A;;GA;;;SY)`: administrators and the system), of
+    /// any length the system reads.
     sddl: []const u8,
     /// The creating token's default DACL, the system's choice when none
     /// is named: said out loud here.
@@ -210,11 +211,14 @@ fn listenWindows(sys: system.System, path: []const u8, options: ListenOptions) L
     switch (options.security) {
         .token_default => {},
         .sddl => |text| {
-            var wide: [1024:0]u16 = undefined;
-            const n = std.unicode.utf8ToUtf16Le(&wide, text) catch return error.InvalidSecurityDescriptor;
-            if (n >= wide.len) return error.InvalidSecurityDescriptor;
-            wide[n] = 0;
-            if (sys.call(.pipe_security_descriptor, .{ wide[0..n :0], pipe_windows.sddl_revision_1, &l.descriptor, null }) == .FALSE)
+            // As long as its list of accounts, which nothing here bounds: held
+            // to its own size, off the task's stack, for the one call.
+            const wide = std.unicode.utf8ToUtf16LeAllocZ(std.heap.page_allocator, text) catch |err| return switch (err) {
+                error.InvalidUtf8 => error.InvalidSecurityDescriptor,
+                error.OutOfMemory => error.SystemResources,
+            };
+            defer std.heap.page_allocator.free(wide);
+            if (sys.call(.pipe_security_descriptor, .{ wide, pipe_windows.sddl_revision_1, &l.descriptor, null }) == .FALSE)
                 return error.InvalidSecurityDescriptor;
         },
     }
