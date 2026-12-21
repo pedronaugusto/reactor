@@ -28,6 +28,9 @@ pub extern "kernel32" fn WaitForMultipleObjects(
     dwMilliseconds: windows.DWORD,
 ) callconv(.winapi) windows.DWORD;
 
+/// Forever for `infinite`.
+pub extern "kernel32" fn Sleep(dwMilliseconds: windows.DWORD) callconv(.winapi) void;
+
 pub const synchronize: windows.DWORD = 0x0010_0000;
 pub extern "kernel32" fn DuplicateHandle(
     hSourceProcessHandle: windows.HANDLE,

@@ -30,6 +30,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Off a runtime `kernel.overlapped` is a cancelation point whether or not the call ends at once, as it is on one: a task looping on calls that do was not canceled.
 - `net.listenPipe` reads an SDDL security descriptor (`net.pipe.Security.sddl`) of any length the system does; one it cannot read is `InvalidSecurityDescriptor` at any length, and one there is no memory for `SystemResources`.
 - `net.PipeListener.accept` passes over a client that connected and closed before it and waits for the next, on the same instance, so the pipe's name is never free for another server meanwhile. A failure of the waiting instance is one accept's: the next one starts on a new instance.
+- On Windows a program whose `Signals` listener is told of a console's `close`, a `logoff` or a `shutdown` has the time the system gives a process to act on it (5 s for a close): the console's handler stays until the process exits or that time is up, where it returned at once and the system ended the process with it. `Signals.stop` returns meanwhile as at any time.
 
 ## [0.10.3] - 2026-12-20
 

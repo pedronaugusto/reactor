@@ -8,7 +8,11 @@
 //! `write`, safe in a handler); `next` waits on that like any other
 //! descriptor, so on a runtime it is a cancelation point that holds no
 //! thread. On Windows the console's control handler does the same for
-//! Ctrl+C, Ctrl+Break, closing the console, logoff and shutdown.
+//! Ctrl+C, Ctrl+Break, closing the console, logoff and shutdown. Those last
+//! three end the process: while the handler that told a listener of one has
+//! not returned, the system gives the process time to act on it (5 s for a
+//! close), so the handler never returns, and the process ends when it exits
+//! by itself or that time is up.
 const Signals = @This();
 
 const builtin = @import("builtin");
@@ -22,6 +26,7 @@ const windows = std.os.windows;
 const Notify = @import("../sys/Notify.zig");
 const win32 = @import("../sys/win32.zig");
 const wait = @import("wait.zig");
+const Raised = @import("../sync/Raised.zig");
 const Wake = wait.Wake;
 
 const is_windows = builtin.target.os.tag == .windows;
@@ -43,12 +48,22 @@ pub const Signal = enum(u4) {
     window_change,
     /// SIGCHLD.
     child,
-    /// Windows: the console is closing.
+    /// Windows: the console is closing. The process ends once it exits, or
+    /// the system's time for it is up.
     close,
-    /// Windows: the user is logging off.
+    /// Windows: the user is logging off; the process ends as at a `close`.
     logoff,
-    /// Windows: the system is shutting down.
+    /// Windows: the system is shutting down; the process ends as at a
+    /// `close`.
     shutdown,
+
+    /// Whether the system ends the process as the handler of it returns.
+    fn endsProcess(s: Signal) bool {
+        return switch (s) {
+            .close, .logoff, .shutdown => true,
+            .interrupt, .terminate, .hangup, .quit, .user1, .user2, .window_change, .child => false,
+        };
+    }
 };
 
 const signal_count = @typeInfo(Signal).@"enum".field_names.len;
@@ -100,12 +115,13 @@ pub fn stop(s: *Signals, io: Io) void {
         var it = l.wanted.iterator();
         while (it.next()) |sig| {
             for (&table[@backingInt(sig)]) |*slot| if (slot.load(.acquire) == Slot.of(l)) slot.store(.none, .seq_cst);
-            if (count(sig) == 0) uninstall(held.value(), sig);
         }
         // A handler running now may still hold `l`: wait for it to leave.
         // Sequentially consistent with the handler's count and load, so that
         // either it saw the slot empty or this sees it counted.
         while (!in_handler.load(.seq_cst).eql(.fromRaw(0))) std.atomic.spinLoopHint();
+        it = l.wanted.iterator();
+        while (it.next()) |sig| if (count(sig) == 0) uninstall(held.value(), sig);
     }
     // Keep the record reserved while the close may yield.
     l.notify.close(io);
@@ -218,6 +234,10 @@ var listeners: [max_listeners]Listener = @splat(.{});
 // lock: atomic slots, written under the registry's lock.
 var table: [signal_count][max_per_signal]aegis.Atomic(Slot) = @splat(@splat(.init(.none)));
 var in_handler: aegis.Atomic(Running) = .init(.fromRaw(0));
+// Windows: a handler told a listener of an event that ends the process, and
+// stays in the system's call of it until the process ends. Raised while that
+// handler is counted in `in_handler`.
+var ending: Raised = .{};
 var registry: aegis.BlockingGuarded(Registry) = .init(.{});
 
 fn system() Io {
@@ -295,6 +315,10 @@ fn install(r: *Registry, s: Signal) void {
 fn uninstall(r: *Registry, s: Signal) void {
     if (is_windows) {
         for (std.enums.values(Signal)) |other| if (count(other) != 0) return;
+        // A handler that stays in the system's call may hold the system's
+        // list of handlers, and taking it out would wait for it. With no
+        // listener left it handles nothing, as if it were out.
+        if (ending.raised(.acquire)) return;
         _ = win32.SetConsoleCtrlHandler(consoleHandler, .FALSE);
         r.console_handler = false;
         return;
@@ -334,5 +358,41 @@ fn consoleHandler(kind: windows.DWORD) callconv(.winapi) windows.BOOL {
     };
     // Handled when someone listened; else the next handler (the default
     // ends the process).
-    return if (deliver(s)) .TRUE else .FALSE;
+    _ = in_handler.fetchAddWrapping(.fromRaw(1), .seq_cst);
+    const told = deliver(s);
+    const stays = told and s.endsProcess();
+    if (stays) _ = ending.raise(.release);
+    _ = in_handler.fetchSubWrapping(.fromRaw(1), .release);
+    // The system ends the process as this returns: it stays, touching
+    // nothing, while the listener acts.
+    while (stays) win32.Sleep(win32.infinite);
+    return if (told) .TRUE else .FALSE;
+}
+
+test "Windows: a console's close keeps the process while its listener acts, and the listener stops meanwhile" {
+    if (!is_windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    // The system calls the handler on a thread of its own.
+    const Console = struct {
+        var returned: std.atomic.Value(bool) = .init(false);
+        fn close() void {
+            _ = consoleHandler(win32.ctrl.close);
+            returned.store(true, .release);
+        }
+    };
+    {
+        var s = try start(io, &.{.close});
+        defer s.stop(io);
+        const thread = try std.Thread.spawn(.{}, Console.close, .{});
+        thread.detach();
+        try std.testing.expectEqual(Signal.close, try s.next(io, .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } }));
+        try io.sleep(.fromMilliseconds(100), .awake);
+        try std.testing.expect(!Console.returned.load(.acquire));
+    }
+    try std.testing.expect(!Console.returned.load(.acquire));
+    // Listening goes on, on the handler still in place.
+    var again = try start(io, &.{.interrupt});
+    defer again.stop(io);
+    try std.testing.expect(consoleHandler(win32.ctrl.c) == .TRUE);
+    try std.testing.expectEqual(Signal.interrupt, try again.next(io, .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } }));
 }
