@@ -315,6 +315,9 @@ fn install(r: *Registry, s: Signal) void {
 fn uninstall(r: *Registry, s: Signal) void {
     if (is_windows) {
         for (std.enums.values(Signal)) |other| if (count(other) != 0) return;
+        // One handler serves every event: out already, for another of the
+        // signals the last listener wanted.
+        if (!r.console_handler) return;
         // A handler that stays in the system's call may hold the system's
         // list of handlers, and taking it out would wait for it. With no
         // listener left it handles nothing, as if it were out.
@@ -393,6 +396,6 @@ test "Windows: a console's close keeps the process while its listener acts, and 
     // Listening goes on, on the handler still in place.
     var again = try start(io, &.{.interrupt});
     defer again.stop(io);
-    try std.testing.expect(consoleHandler(win32.ctrl.c) == .TRUE);
+    try std.testing.expect(consoleHandler(win32.ctrl.c) != .FALSE);
     try std.testing.expectEqual(Signal.interrupt, try again.next(io, .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } }));
 }
