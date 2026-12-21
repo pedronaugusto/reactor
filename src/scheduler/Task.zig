@@ -12,6 +12,7 @@
 //! so a hook never runs on a frame that is gone.
 const Task = @This();
 
+const builtin = @import("builtin");
 const std = @import("std");
 const assert = aegis.assert.invariant;
 const Io = std.Io;
@@ -410,6 +411,11 @@ fn listGroupMember(t: *Task, g: *Io.Group) void {
     unlockGroup(g);
 }
 
+/// Tests only: called by an unlisted member that counted the group empty,
+/// before it takes the group's lock, where a test starts another member and
+/// awaits the group.
+pub var window_for_test: aegis.Atomic(?*const fn (g: *Io.Group) void) = .init(null);
+
 /// Off `t`'s stack: `t` leaves its group. Its awaiter, to wake, when it was
 /// the last member.
 pub fn leaveGroup(t: *Task) ?*Awaiter {
@@ -425,9 +431,17 @@ pub fn leaveGroup(t: *Task) ?*Awaiter {
         if (t.listed) unlockGroup(g);
         return null;
     }
-    // The last: an awaiter registers under the lock once it has seen a
-    // member counted, so it is there by now or will see none.
-    if (!t.listed) _ = lockGroup(g);
+    if (builtin.is_test and !t.listed) if (window_for_test.load(.acquire)) |window| window(g);
+    // The last of those counted then: an awaiter registers under the lock
+    // once it has seen a member counted, so it is there by now or will see
+    // none. A member may have joined before the lock was had, and an awaiter
+    // there waits for that one too: whoever counts the group empty again
+    // takes it.
+    const token = if (t.listed) tokenOf(g).load(.monotonic) else lockGroup(g);
+    if (token.members() != 0) {
+        unlockGroup(g);
+        return null;
+    }
     const awaiter = awaiterOf(g);
     // No member is listed now: the group's list goes back to its `state`, empty.
     if (awaiter) |a| {

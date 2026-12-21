@@ -467,3 +467,29 @@ test "an await of another runtime's future that ends as the await registers retu
     var future = try foreign.io.concurrent(One.run, .{});
     try testing.expectEqual(@as(u32, 1), future.await(foreign.io));
 }
+
+/// Starts another member of a group and awaits the group, as its owner may
+/// while an earlier member is between its count and the group's lock.
+const JoinAndAwait = struct {
+    var member: Task = .{ .kind = .member };
+    var awaiter: Task.Awaiter = .{ .task = null };
+
+    fn window(g: *Io.Group) void {
+        Task.window_for_test.store(null, .release);
+        member.joinGroup(g);
+        _ = Task.lockGroup(g);
+        Task.awaitGroup(g, &awaiter);
+        Task.unlockGroup(g);
+    }
+};
+
+test "a group's awaiter waits for a member started as the last one before it left" {
+    var group: Io.Group = .init;
+    var first: Task = .{ .kind = .member };
+    first.joinGroup(&group);
+    Task.window_for_test.store(&JoinAndAwait.window, .release);
+    defer Task.window_for_test.store(null, .release);
+    try testing.expectEqual(@as(?*Task.Awaiter, null), first.leaveGroup());
+    try testing.expectEqual(@as(?*Task.Awaiter, &JoinAndAwait.awaiter), JoinAndAwait.member.leaveGroup());
+    Task.settleGroup(&group);
+}
