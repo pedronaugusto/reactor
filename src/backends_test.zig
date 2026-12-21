@@ -936,6 +936,57 @@ test "r6: a short final stream read preserves EOF readiness" {
     }
 }
 
+/// Runs `l` until `o`, the one operation it holds, is delivered.
+fn finish(l: *Loop, o: *Loop.Op) !void {
+    const deadline = Io.Clock.Timestamp.now(testing.io, .awake).addDuration(.{ .raw = .fromSeconds(2), .clock = .awake });
+    var out: [1]*Loop.Op = undefined;
+    if (try l.run(.{ .within = deadline }) == 0) {
+        // Taken back, as the caller's frame holds it.
+        l.cancel(o);
+        _ = try l.run(.nowait);
+        _ = l.reap(&out);
+        return error.NeverCompleted;
+    }
+    try testing.expectEqual(@as(usize, 1), l.reap(&out).len);
+}
+
+/// A write on `socket` that `l` makes at once; how much it sent.
+fn writeNow(l: *Loop, socket: net.Socket.Handle, data: []const []const u8, splat: usize) !usize {
+    var write: Loop.Op = .{ .backend = .{ .kind = .{ .io = .{ .net_write = .{ .socket_handle = socket, .data = data, .splat = splat } } } } };
+    if (!try l.start(&write)) {
+        l.cancel(&write);
+        _ = try l.run(.nowait);
+        var out: [1]*Loop.Op = undefined;
+        _ = l.reap(&out);
+        return error.WaitedForRoom;
+    }
+    return try (try write.backend.result.io).net_write;
+}
+
+test "a write of more pieces than a call takes leaves the socket writable: the next is made at once" {
+    for (readiness) |backend| {
+        var l: Loop = undefined;
+        try loopOf(&l, backend);
+        defer l.deinit();
+        const io = testing.io;
+        const pair = try tcpPair(io);
+        defer closePair(io, pair);
+        // A read that waited registers the socket, so what a write says of
+        // the room left is kept.
+        var buffer: [8]u8 = undefined;
+        var data: [1][]u8 = .{&buffer};
+        var read: Loop.Op = .{ .backend = .{ .kind = .{ .io = .{ .net_read = .{ .socket_handle = pair[0].socket.handle, .data = &data } } } } };
+        try l.submit(&read);
+        try testing.expectEqual(@as(u32, 0), try l.run(.nowait));
+        try writeAll(io, pair[1], "go");
+        try finish(&l, &read);
+        try testing.expectEqual(@as(usize, 2), (try (try read.backend.result.io).net_read).data_len);
+        const pieces: [Io.Threaded.max_iovecs_len + 1][]const u8 = @splat("x");
+        for (0..3) |_| try testing.expectEqual(@as(usize, Io.Threaded.max_iovecs_len), try writeNow(&l, pair[0].socket.handle, &pieces, 1));
+        for (0..3) |_| try testing.expectEqual(@as(usize, Io.Threaded.max_iovecs_len * Io.Threaded.splat_buffer_size), try writeNow(&l, pair[0].socket.handle, &.{" "}, 4096));
+    }
+}
+
 test "r6: refused IPv6 connect followed by IPv4 reuses readiness" {
     const timed = @import("reactor.zig").net;
     for (readiness) |backend| {

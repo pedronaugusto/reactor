@@ -94,8 +94,8 @@ pub fn make(operation: Io.Operation, room: usize) ?Io.Operation.Result {
 
 /// What a completed call says of what is left: a stream read reports how
 /// much it took of what it asked for (less means it took all there was), a
-/// stream write that sent less than it was given filled the socket. The
-/// readiness core keeps a descriptor it knows to be drained from being
+/// stream write that sent less than its call handed over filled the socket.
+/// The readiness core keeps a descriptor it knows to be drained from being
 /// called again before its next event. Datagram receives say nothing of
 /// what remains. A file write says how much it moved, which the room
 /// counted for it loses.
@@ -109,7 +109,7 @@ pub const Progress = union(enum) {
 pub fn progress(operation: Io.Operation, result: Io.Operation.Result) Progress {
     return switch (operation) {
         .net_read => |r| if (result.net_read) |got| .{ .read = .{ .got = got.data_len, .asked = total(r.data) } } else |_| .other,
-        .net_write => |w| if (result.net_write) |n| (if (n < w.header.len + writeTotal(w.data, w.splat)) .short_write else .other) else |_| .other,
+        .net_write => |w| if (result.net_write) |n| (if (cutShort(w, n)) .short_write else .other) else |_| .other,
         .file_write_streaming => if (result.file_write_streaming) |n| .{ .wrote = n } else |_| .other,
         else => .other,
     };
@@ -119,6 +119,18 @@ fn total(data: []const []u8) usize {
     var n: usize = 0;
     for (data) |d| n += d.len;
     return n;
+}
+
+/// Whether a write that sent `n` bytes sent less than its call handed over,
+/// which may be less than all of it: a call takes so many pieces.
+fn cutShort(w: Io.Operation.NetWrite, n: usize) bool {
+    if (n >= w.header.len + writeTotal(w.data, w.splat)) return false;
+    var iovecs: [Threaded.max_iovecs_len]posix.iovec_const = undefined;
+    var splat: [Threaded.splat_buffer_size]u8 = undefined;
+    const count = scatter(&iovecs, &splat, w.header, w.data, w.splat, std.math.maxInt(usize));
+    var handed: usize = 0;
+    for (iovecs[0..count]) |v| handed += v.len;
+    return n < handed;
 }
 
 fn writeTotal(data: []const []const u8, splat: usize) usize {
