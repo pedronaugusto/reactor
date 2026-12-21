@@ -145,13 +145,20 @@ const Waiter = struct {
     }
 };
 
+// An await is a cancelation point at entry when the batch has an operation to
+// make or to wait for, as std's is, and one that ends without parking is paid
+// for by the task's budget: a task whose operations all complete at once is
+// canceled and yields as one that waits.
+
 pub fn awaitAsync(borrowed: Io, batch: *Io.Batch) Io.Cancelable!void {
-    _ = Scheduler.current() orelse return borrowed.vtable.batchAwaitAsync(borrowed.userdata, batch);
+    const t = Scheduler.current() orelse return borrowed.vtable.batchAwaitAsync(borrowed.userdata, batch);
+    if (idle(batch)) return;
+    if (t.takeCancel()) return takeBack(batch, error.Canceled);
     drain(borrowed, batch, false) catch |err| switch (err) {
         error.ConcurrencyUnavailable => unreachable, // unreachable: only asked for concurrency
         error.Canceled => |e| return takeBack(batch, e),
     };
-    if (ready(batch)) return;
+    if (ready(batch)) return Scheduler.spend();
     switch (wait(batch, .any, null) catch |err| return takeBack(batch, err)) {
         .completed => {},
         .timed_out => unreachable, // unreachable: no timer armed
@@ -159,10 +166,12 @@ pub fn awaitAsync(borrowed: Io, batch: *Io.Batch) Io.Cancelable!void {
 }
 
 pub fn awaitConcurrent(borrowed: Io, batch: *Io.Batch, timeout: Io.Timeout) Io.Batch.AwaitConcurrentError!void {
-    _ = Scheduler.current() orelse return borrowed.vtable.batchAwaitConcurrent(borrowed.userdata, batch, timeout);
+    const t = Scheduler.current() orelse return borrowed.vtable.batchAwaitConcurrent(borrowed.userdata, batch, timeout);
+    if (idle(batch)) return;
+    if (t.takeCancel()) return takeBack(batch, error.Canceled);
     if (try awaitSingle(batch, timeout)) return;
     drain(borrowed, batch, true) catch |err| return takeBack(batch, err);
-    if (ready(batch)) return;
+    if (ready(batch)) return Scheduler.spend();
     const p = Scheduler.processor().?;
     switch (wait(batch, .any, perform.deadline(p, timeout)) catch |err| return takeBack(batch, err)) {
         .completed => return,
@@ -205,6 +214,11 @@ pub fn cancel(borrowed: Io, batch: *Io.Batch) void {
 fn takeBack(batch: *Io.Batch, err: anytype) @TypeOf(err) {
     if (batch.pending.head != .none) drainAll(batch, .to_submitted);
     return err;
+}
+
+/// Nothing submitted and nothing pending: an await has nothing to do.
+fn idle(batch: *const Io.Batch) bool {
+    return batch.submitted.head == .none and batch.pending.head == .none;
 }
 
 fn ready(batch: *const Io.Batch) bool {

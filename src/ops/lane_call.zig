@@ -204,8 +204,9 @@ fn direct(lanes: *Lanes, lane: Lanes.Lane, func: anytype, args: anytype) ReturnO
 /// std's code run on the calling worker, inside a blocking call's bracket:
 /// should it block, the monitor hands the worker's processor to a spare
 /// thread and the task goes on wherever it lands. For calls that may block
-/// on a disk but never call back into their own `Io`. Null when no bracket
-/// can be had here (no handoff, or not on a task): nothing ran.
+/// on a disk but never call back into their own `Io`. A cancelation point at
+/// entry, which the task's budget pays for. Null when no bracket can be had
+/// here (no handoff, or not on a task): nothing ran.
 pub fn onWorker(func: anytype, args: anytype) ?ReturnOf(@TypeOf(func)) {
     const R = ReturnOf(@TypeOf(func));
     // Once the bracket is published, a spare may own the processor. Read
@@ -216,15 +217,19 @@ pub fn onWorker(func: anytype, args: anytype) ?ReturnOf(@TypeOf(func)) {
     var b = Scheduler.enterBlocking() orelse return null;
     const result = @call(.auto, func, args);
     Scheduler.leaveBlocking(&b);
+    if (comptime cancelable(R)) Scheduler.spend();
     return result;
 }
 
 /// std's code run on the calling worker: for calls that never block and
-/// never call back into their own `Io`. A cancelation point at entry.
+/// never call back into their own `Io`. A cancelation point at entry, which
+/// the task's budget pays for.
 pub fn borrow(func: anytype, args: anytype) ReturnOf(@TypeOf(func)) {
     const R = ReturnOf(@TypeOf(func));
     if (comptime cancelable(R)) {
         if (Scheduler.current()) |t| if (t.takeCancel()) return error.Canceled;
     }
-    return @call(.auto, func, args);
+    const result = @call(.auto, func, args);
+    if (comptime cancelable(R)) Scheduler.spend();
+    return result;
 }

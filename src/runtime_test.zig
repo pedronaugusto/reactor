@@ -51,6 +51,45 @@ test "a sleep on the driver moves virtual time by exactly its length" {
     try testing.expect(slept < 251 * std.time.ns_per_ms);
 }
 
+fn raiseFlag(flag: *std.atomic.Value(bool)) void {
+    flag.store(true, .release);
+}
+
+/// Awaits batches whose one operation completes at once until the task it
+/// started has run; false when that one never did.
+fn awaitUntilOther(io: Io, concurrently: bool) !bool {
+    var ran: std.atomic.Value(bool) = .init(false);
+    var other = try io.concurrent(raiseFlag, .{&ran});
+    defer other.await(io);
+    const handle: Io.File.Handle = if (builtin.target.os.tag == .windows) @ptrFromInt(42) else 42; // safe: a read of nothing never uses its descriptor
+    const nothing: [1][]u8 = .{&.{}};
+    var storage: [1]Io.Operation.Storage = undefined;
+    var batch: Io.Batch = .init(&storage);
+    defer batch.cancel(io);
+    for (0..2000) |_| {
+        if (ran.load(.acquire)) return true;
+        _ = batch.add(.{ .file_read_streaming = .{ .file = .{ .handle = handle, .flags = .{ .nonblocking = false } }, .data = &nothing } });
+        if (concurrently) try batch.awaitConcurrent(io, .none) else try batch.awaitAsync(io);
+        while (batch.next()) |_| {}
+    }
+    return false;
+}
+
+test "a task whose batches complete at once lets another task run, and ends at its cancel" {
+    try skipWithoutFibers();
+    var d: Driver = undefined;
+    try d.init(testing.allocator, 1, small);
+    defer d.deinit();
+    const io = d.io();
+    for ([_]bool{ false, true }) |concurrently| {
+        var awaiting = try io.concurrent(awaitUntilOther, .{ io, concurrently });
+        try testing.expect(try awaiting.await(io));
+        // Canceled before it runs: its first await ends it.
+        var canceled = try io.concurrent(awaitUntilOther, .{ io, concurrently });
+        try testing.expectError(error.Canceled, canceled.cancel(io));
+    }
+}
+
 fn addOne(x: u32) u32 {
     return x + 1;
 }

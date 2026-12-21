@@ -169,6 +169,7 @@ pub fn fileReadPositional(userdata: ?*anyopaque, file: Io.File, data: []const []
             }
             const result = sys_file.readAt(file.handle, data, offset);
             Scheduler.leaveBlocking(&b);
+            Scheduler.spend();
             return result;
         };
         return perFiles(r, "fileReadPositional", .{ file, data, offset });
@@ -177,7 +178,13 @@ pub fn fileReadPositional(userdata: ?*anyopaque, file: Io.File, data: []const []
     const buffer = for (data) |d| {
         if (d.len > 0) break d;
     } else return 0;
-    if (cachedRead(file.handle, buffer, offset)) |n| return n;
+    // Answered without the ring it is a cancelation point all the same, and
+    // the task's budget pays for it.
+    if (Scheduler.current()) |t| if (t.takeCancel()) return error.Canceled;
+    if (cachedRead(file.handle, buffer, offset)) |n| {
+        Scheduler.spend();
+        return n;
+    }
     var o: Loop.Op = .{ .backend = .{ .kind = .{ .read_at = .{ .file = file.handle, .buffer = buffer, .offset = offset } } } };
     run(r, &o, .{}) catch |err| return switch (err) {
         error.Canceled => error.Canceled,

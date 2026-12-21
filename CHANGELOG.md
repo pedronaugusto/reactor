@@ -23,6 +23,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Io.Group.await` and `cancel` return only once every member has ended, also when a member is started while the last one before it is ending. A member that counts the group empty counts again under the group's lock before it wakes the awaiter; the runtime stopped on an assertion there.
 - A runtime's `HostName.lookup` whose lane can make no thread for the call (the system or `Offload` has none left) returns `error.SystemResources`, where it read a result no lookup had written.
 - `Runtime.stop` and `deinit` return also when a spare thread, or a worker whose processor was handed on, goes to wait for a processor just as the runtime stops: it sees the stop, or is woken by it.
+- A call a runtime's `Io` answers without waiting is a cancelation point and is paid for by the task's budget, as one that waits: a positional read of cached data on io_uring takes a cancel, and it, a file call made on the worker, the calls std's code answers at once and a batch await whose operations complete at once yield to other tasks once the budget is spent. A batch await takes a cancel at entry when it has an operation to make or to wait for, as on `Io.Threaded`; what it had submitted stays submitted.
 
 ## [0.10.3] - 2026-12-20
 

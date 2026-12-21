@@ -179,6 +179,43 @@ test "a positional write, a sync and a positional read of a file on each readine
     }
 }
 
+fn raiseFlag(flag: *std.atomic.Value(bool)) void {
+    flag.store(true, .release);
+}
+
+/// Reads a file's first byte until the task it started has run; false when
+/// that one never did.
+fn readUntilOther(io: Io, file: Io.File) !bool {
+    var ran: std.atomic.Value(bool) = .init(false);
+    var other = try io.concurrent(raiseFlag, .{&ran});
+    defer other.await(io);
+    var byte: [1]u8 = undefined;
+    for (0..2000) |_| {
+        if (ran.load(.acquire)) return true;
+        _ = try file.readPositional(io, &.{&byte}, 0);
+    }
+    return false;
+}
+
+test "a task that reads a cached file lets another task run, and ends at its cancel, on each backend" {
+    for (all) |backend| {
+        var r: Runtime = undefined;
+        try runtime(&r, backend, 0);
+        defer r.deinit();
+        const io = r.io();
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const file = try tmp.dir.createFile(io, "cached.bin", .{ .read = true });
+        defer file.close(io);
+        try file.writePositionalAll(io, "cached", 0);
+        var reading = try io.concurrent(readUntilOther, .{ io, file });
+        try testing.expect(try reading.await(io));
+        // Canceled before it runs: its first read ends it.
+        var canceled = try io.concurrent(readUntilOther, .{ io, file });
+        try testing.expectError(error.Canceled, canceled.cancel(io));
+    }
+}
+
 fn readUntilClosed(io: Io, socket: net.Socket.Handle, out: *(Io.Operation.NetRead.Error!usize)) Io.Cancelable!void {
     var buffer: [16]u8 = undefined;
     var data: [1][]u8 = .{&buffer};
