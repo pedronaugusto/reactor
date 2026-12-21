@@ -684,8 +684,11 @@ pub const Processor = struct {
         if (s.shared.idle_count.load(.seq_cst).eql(.fromRaw(0))) return;
         // One still looking passes it on itself.
         if (!s.shared.searching.load(.seq_cst).eql(.fromRaw(0))) return;
-        // With a task here no other processor can take, that one is next.
-        const own = p.lifo != null or !p.pinned.isEmpty() or !p.latency_pinned.isEmpty() or !p.remote.inbox.isEmpty();
+        // With a task here no other processor can take, that one is next; the
+        // home processor may go to the root, before it looks at any queue but
+        // its own.
+        const own = p.lifo != null or !p.pinned.isEmpty() or !p.latency_pinned.isEmpty() or !p.remote.inbox.isEmpty() or
+            p.serving != null or p.remote.home_wants.raised(.seq_cst);
         const next_here: usize = @intFromBool(!own);
         var left: usize = s.shared.inject_len.load(.seq_cst).raw();
         if (left > next_here) return s.wakeIdle();
@@ -1538,18 +1541,24 @@ fn wakeIdle(s: *Scheduler) void {
     // than counted as a processor waiting in its kernel.
     const home = &s.processors[0];
     if (home.remote.away.raised(.seq_cst)) wakeProcessor(home);
-    if (s.shared.idle_count.load(.seq_cst).eql(.fromRaw(0))) return;
-    if (!s.shared.searching.load(.seq_cst).eql(.fromRaw(0))) return;
     // Completions are delivered while the flag of the processor taking them
     // is still up: it is awake, and the wake is for another.
     const own = heldNow();
-    for (s.processors) |*other| {
-        if (other == own or !other.remote.sleeping.raised(.seq_cst)) continue;
-        // Counted before the flag is taken: a processor that finds its flag
-        // taken counts itself out (`Processor.block`).
-        _ = s.shared.searching.fetchAddWrapping(.fromRaw(1), .seq_cst);
-        if (other.remote.sleeping.take(.seq_cst)) return wakeProcessor(other);
-        _ = s.shared.searching.fetchSubWrapping(.fromRaw(1), .seq_cst);
+    scan: while (true) {
+        if (s.shared.idle_count.load(.seq_cst).eql(.fromRaw(0))) return;
+        if (!s.shared.searching.load(.seq_cst).eql(.fromRaw(0))) return;
+        for (s.processors) |*other| {
+            if (other == own or !other.remote.sleeping.raised(.seq_cst)) continue;
+            // Counted before the flag is taken: a processor that finds its flag
+            // taken counts itself out (`Processor.block`).
+            _ = s.shared.searching.fetchAddWrapping(.fromRaw(1), .seq_cst);
+            if (other.remote.sleeping.take(.seq_cst)) return wakeProcessor(other);
+            _ = s.shared.searching.fetchSubWrapping(.fromRaw(1), .seq_cst);
+            // It woke by itself. A push that saw the count meanwhile woke no
+            // one, and is owed a look at every processor.
+            continue :scan;
+        }
+        return;
     }
 }
 
