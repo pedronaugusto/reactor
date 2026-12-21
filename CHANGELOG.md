@@ -29,6 +29,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `net.message.receive` and `net.message.send` are cancelation points whether or not the socket is ready, as `net.Receiver.next`, `waitAny` and std's operations are, and on a runtime each call pays from the task's budget.
 - Off a runtime `kernel.overlapped` is a cancelation point whether or not the call ends at once, as it is on one: a task looping on calls that do was not canceled.
 - `net.listenPipe` reads an SDDL security descriptor (`net.pipe.Security.sddl`) of any length the system does; one it cannot read is `InvalidSecurityDescriptor` at any length, and one there is no memory for `SystemResources`.
+- `net.PipeListener.accept` passes over a client that connected and closed before it and waits for the next, on the same instance, so the pipe's name is never free for another server meanwhile. A failure of the waiting instance is one accept's: the next one starts on a new instance.
 
 ## [0.10.3] - 2026-12-20
 

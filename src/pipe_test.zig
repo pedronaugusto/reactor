@@ -60,8 +60,13 @@ fn roundTrip(io: Io, security: pipe.Security) !void {
     defer listener.deinit(io);
     // A second server for the same name is refused.
     try testing.expectError(error.AddressInUse, net.listenPipe(io, name, .{ .security = .token_default }));
+    try speak(io, name, &listener);
+}
+
+/// A client's line to `listener`'s next accept, and its answer.
+fn speak(io: Io, name: []const u8, listener: *net.PipeListener) !void {
     var served: anyerror!void = {};
-    var task = io.concurrent(Served.echoOnce, .{ io, &listener, &served }) catch return error.SkipZigTest;
+    var task = io.concurrent(Served.echoOnce, .{ io, listener, &served }) catch return error.SkipZigTest;
     var connected = try net.connectPipe(io, name, .{ .timeout = .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } } });
     defer connected.deinit(io);
     const client = connected.borrow().*;
@@ -73,10 +78,34 @@ fn roundTrip(io: Io, security: pipe.Security) !void {
     try served;
 }
 
+/// A client that connects and closes before the accept, as a health probe
+/// does, then one that stays: twice, so the instance made after the first
+/// accept is left the same way.
+fn passesOverTheGone(io: Io) !void {
+    var name_buffer: [64]u8 = undefined;
+    const name = uniqueName(io, &name_buffer);
+    var listener = try net.listenPipe(io, name, .{ .security = .token_default });
+    defer listener.deinit(io);
+    for (0..2) |_| {
+        var gone = try net.connectPipe(io, name, .{ .timeout = .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } } });
+        gone.deinit(io);
+        try speak(io, name, &listener);
+    }
+}
+
 test "a client and a server speak over a named pipe on Threaded, its security named" {
     try skipOffWindows();
     try roundTrip(testing.io, .{ .sddl = "D:P(A;;GA;;;OW)(A;;GA;;;SY)" });
     try roundTrip(testing.io, .token_default);
+}
+
+test "a client gone before the accept is passed over, and the next one served" {
+    try skipOffWindows();
+    try passesOverTheGone(testing.io);
+    var r: Runtime = undefined;
+    try runtime(&r);
+    defer r.deinit();
+    try passesOverTheGone(r.io());
 }
 
 test "a pipe's security is read whole, however many accounts its SDDL names" {

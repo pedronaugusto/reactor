@@ -139,7 +139,8 @@ pub const PipeListener = struct {
     sys: system.System,
 
     /// The next client: its instance, connected, an `Io.File` owned by the
-    /// caller. A canceled accept leaves the instance waiting for the next.
+    /// caller. A client that has gone before the accept is passed over. A
+    /// canceled accept leaves the instance waiting for the next.
     /// Under a hooked `Io` `NamedPipeUnsupported`.
     pub fn accept(l: *PipeListener, io: Io) AcceptError!OwnedFile {
         if (system.of(io) == null) return error.NamedPipeUnsupported;
@@ -152,19 +153,35 @@ pub const PipeListener = struct {
             else => error.Unexpected,
         };
         const owned = &l.next.?;
-        const result = try io.operate(.{ .device_io_control = .{ .file = owned.borrow().*, .code = pipe_windows.fsctl_pipe_listen } });
-        switch (result.device_io_control.u.Status) {
+        while (true) switch (try control(io, owned.borrow().*, pipe_windows.fsctl_pipe_listen)) {
             // A client came during the wait, or before it.
-            .SUCCESS, .PIPE_CONNECTED => {},
+            .SUCCESS, .PIPE_CONNECTED => break,
+            // A client came before it and has gone: with that one disconnected
+            // the instance waits for the next, and the pipe is never without an
+            // instance, in whose absence another server could make one.
+            .PIPE_CLOSING => switch (try control(io, owned.borrow().*, pipe_windows.fsctl_pipe_disconnect)) {
+                .SUCCESS => {},
+                else => return l.unusable(io),
+            },
             .INSUFFICIENT_RESOURCES, .NO_MEMORY => return error.SystemResources,
-            else => return error.Unexpected,
-        }
+            else => return l.unusable(io),
+        };
         // The connected instance is the caller's from here.
         const waiting = owned.move();
         // The next client's instance; one not made now is made by the
         // next accept, and this client is served regardless.
         l.next = l.instance(false) catch null;
         return waiting;
+    }
+
+    /// The waiting instance takes no client: the next accept starts on a new
+    /// one, made before this one is closed so that the pipe is never without
+    /// an instance. With none to be had, the next accept tries this one again.
+    fn unusable(l: *PipeListener, io: Io) error{Unexpected} {
+        const fresh = l.instance(false) catch return error.Unexpected;
+        l.next.?.deinit(io);
+        l.next = fresh;
+        return error.Unexpected;
     }
 
     pub fn deinit(l: *PipeListener, io: Io) void {
@@ -241,9 +258,15 @@ pub fn disconnect(io: Io, server_end: Io.File) void {
 
 fn disconnectWindows(io: Io, server_end: Io.File) void {
     // An instance that cannot be disconnected has no client, which is what this asks; a cancel stays asked for.
-    _ = io.operate(.{ .device_io_control = .{ .file = server_end, .code = pipe_windows.fsctl_pipe_disconnect } }) catch |err| switch (err) {
+    _ = control(io, server_end, pipe_windows.fsctl_pipe_disconnect) catch |err| switch (err) {
         error.Canceled => return io.recancel(),
     };
+}
+
+/// One device control on a pipe's end: the status it ended with.
+fn control(io: Io, file: Io.File, code: windows.CTL_CODE) Io.Cancelable!windows.NTSTATUS {
+    const result = try io.operate(.{ .device_io_control = .{ .file = file, .code = code } });
+    return result.device_io_control.u.Status;
 }
 
 /// What `readPipeWithin` found.
