@@ -862,6 +862,41 @@ test "off a runtime an overlapped call completes, times out, and hands back what
     try testing.expectEqualStrings("late", buffer[0..ended.Information]);
 }
 
+/// A call that ends as it starts, from a task that computes until its cancel
+/// is in.
+const AtOnce = struct {
+    var go: std.atomic.Value(bool) = .init(false);
+
+    fn start(_: void, iosb: *std.os.windows.IO_STATUS_BLOCK, _: reactor.kernel.Completion) std.os.windows.NTSTATUS {
+        iosb.* = .{ .u = .{ .Status = .SUCCESS }, .Information = 3 };
+        return .SUCCESS;
+    }
+
+    fn late(io: Io) reactor.kernel.Error!std.os.windows.IO_STATUS_BLOCK {
+        while (!go.load(.acquire)) std.atomic.spinLoopHint();
+        return reactor.kernel.overlapped(io, start, std.os.windows.INVALID_HANDLE_VALUE, {}, .none);
+    }
+
+    fn release() void {
+        var threaded: Io.Threaded = .init_single_threaded;
+        threaded.io().sleep(.fromMilliseconds(10), .awake) catch |err| switch (err) {
+            // The cancel stays asked for, at the thread's next cancelation point; the task is let go either way.
+            error.Canceled => threaded.io().recancel(),
+        };
+        go.store(true, .release);
+    }
+};
+
+test "off a runtime a canceled task's overlapped call is Canceled even when it would end at once" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const io = testing.io;
+    AtOnce.go.store(false, .release);
+    var calling = io.concurrent(AtOnce.late, .{io}) catch return error.SkipZigTest;
+    const releaser = try std.Thread.spawn(.{}, AtOnce.release, .{});
+    defer releaser.join();
+    try testing.expectError(error.Canceled, calling.cancel(io));
+}
+
 test "held overlapped calls and a Wake wait together, on a runtime and off one" {
     if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     var r: Runtime = undefined;

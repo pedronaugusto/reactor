@@ -27,6 +27,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A call a runtime's `Io` answers without waiting is a cancelation point and is paid for by the task's budget, as one that waits: a positional read of cached data on io_uring takes a cancel, and it, a file call made on the worker, the calls std's code answers at once and a batch await whose operations complete at once yield to other tasks once the budget is spent. A batch await takes a cancel at entry when it has an operation to make or to wait for, as on `Io.Threaded`; what it had submitted stays submitted.
 - A burst of ready tasks reaches every sleeping worker it has work for, whether a task or a thread outside the runtime started it. A wake goes to a worker no other wake is on its way to, and a worker that finds more than it runs next wakes another; the pushes of a burst all woke the same worker, and tasks that only compute then ran one after another while the rest slept.
 - `net.message.receive` and `net.message.send` are cancelation points whether or not the socket is ready, as `net.Receiver.next`, `waitAny` and std's operations are, and on a runtime each call pays from the task's budget.
+- Off a runtime `kernel.overlapped` is a cancelation point whether or not the call ends at once, as it is on one: a task looping on calls that do was not canceled.
 
 ## [0.10.3] - 2026-12-20
 

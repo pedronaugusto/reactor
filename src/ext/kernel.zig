@@ -87,6 +87,9 @@ pub fn overlapped(io: Io, comptime start: anytype, handle: windows.HANDLE, conte
             return (try op.backend.result.raw).windows;
         }
     }
+    // A canceled task gets Canceled whether or not the call would end at once, as std's
+    // operations do (Threaded's `Syscall.start`): a loop on calls that do is still canceled.
+    try io.checkCancel();
     var request = try Overlapped.init();
     defer request.deinit();
     if (request.start(start, handle, context)) |ended| return ended;
