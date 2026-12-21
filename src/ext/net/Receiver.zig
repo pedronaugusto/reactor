@@ -136,7 +136,8 @@ pub const NextError = Io.Operation.NetRead.Error || error{ Timeout, EndOfStream 
 
 /// The next bytes the socket has, in a buffer from the pool, waiting
 /// until `timeout` for them. `SystemResources` when every buffer is lent (on
-/// io_uring, every buffer of the share the task's ring has of the pool).
+/// io_uring, every buffer of the share the task's ring has of the pool, or
+/// its loop has no room for another operation).
 /// The bytes are borrowed until `release` or the next `next`.
 pub fn next(r: *Receiver, io: Io, timeout: Io.Timeout) NextError![]const u8 {
     // A canceled task gets Canceled whether or not bytes are waiting, as std's operations
