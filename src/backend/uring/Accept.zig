@@ -33,8 +33,9 @@ pub const Record = struct {
     count: usize = 0,
     first: usize = 0,
     armed: bool = false,
-    ending: bool = false,
     closing: bool = false,
+    /// The accepts waiting for a connection. While the listener is open one
+    /// of its slots is armed for them.
     head: ?*op.Op = null,
     tail: ?*op.Op = null,
 };
@@ -158,7 +159,7 @@ pub fn submit(a: *Accept, u: anytype, o: *op.Op) bool {
         if (r.tail) |tail| tail.state.next = o else r.head = o;
         r.tail = o;
     }
-    if (a.enabled and !r.ending) a.arm(u, r);
+    if (a.enabled) a.arm(u, r);
     return true;
 }
 
@@ -190,6 +191,17 @@ fn pop(r: *Record) ?*op.Op {
     if (r.head == null) r.tail = null;
     o.state.next = null;
     return o;
+}
+
+/// Takes every waiter off `r`, `err` its result: the oldest, the rest linked
+/// behind it.
+fn fail(r: *Record, err: Io.net.Server.AcceptError) ?*op.Op {
+    const oldest = r.head;
+    r.head = null;
+    r.tail = null;
+    var it = oldest;
+    while (it) |o| : (it = o.state.next) o.result = .{ .accept = err };
+    return oldest;
 }
 
 pub fn deliver(a: *Accept, sink: anytype) bool {
@@ -233,12 +245,18 @@ pub fn close(a: *Accept, u: anytype, fd: linux.fd_t) void {
     };
     r.closing = true;
     a.discard(r);
-    if (r.armed) stop(u, r) else if (r.head == null) a.reset(r);
+    if (r.armed) return stop(u, r);
+    // No completion to come tells the waiters: the next poll does.
+    while (pop(r)) |o| {
+        o.result = .{ .accept = error.SocketNotListening };
+        a.ready(o);
+    }
+    a.reset(r);
 }
 
+/// Asks the kernel to end every armed accept of `r`, whose completions end
+/// its waiters.
 fn stop(u: anytype, r: *Record) void {
-    if (r.ending) return;
-    r.ending = true;
     for (&r.slots) |*slot| {
         if (!slot.active) continue;
         const sqe = u.entry();
@@ -247,19 +265,26 @@ fn stop(u: anytype, r: *Record) void {
     }
 }
 
-/// A slot is retained until its sole completion, including after close.
+/// A slot is retained until its sole completion, including after close. A
+/// failed accept ends the accepts waiting now and leaves the listener as it
+/// was: the next one is armed afresh, so it tries at once what the failure
+/// left in the backlog, which wakes none of the accepts armed before.
 pub fn complete(a: *Accept, u: anytype, slot: *Slot, cqe: linux.io_uring_cqe, sink: anytype) void {
     const r = slot.record;
     aegis.assert.invariant(slot.active, "slot.active");
     slot.active = false;
     r.pending -= 1;
     r.armed = r.pending != 0;
-    if (cqe.res >= 0) {
-        if (r.closing) {
-            _ = linux.close(cqe.res);
-        } else if (pop(r)) |o| {
+    // Delivered once the record is settled: a callback may accept again, or
+    // close the listener.
+    var done: ?*op.Op = null;
+    if (r.closing) {
+        if (cqe.res >= 0) _ = linux.close(cqe.res);
+        done = fail(r, error.SocketNotListening);
+    } else if (cqe.res >= 0) {
+        if (pop(r)) |o| {
             o.result = .{ .accept = peer(slot, cqe.res) };
-            sink.complete(o);
+            done = o;
         } else {
             aegis.assert.invariant(r.count < bound, "r.count < bound");
             r.sockets[(r.first + r.count) % bound] = peer(slot, cqe.res);
@@ -268,19 +293,18 @@ pub fn complete(a: *Accept, u: anytype, slot: *Slot, cqe: linux.io_uring_cqe, si
             // A listener keeping up pays for one request at a time.
             r.ahead = @min(bound, r.ahead * 2);
         }
-    } else if (cqe.err() != .CANCELED or r.closing) {
-        while (pop(r)) |o| {
-            o.result = .{ .accept = failure(cqe.err()) };
-            sink.complete(o);
-        }
-        if (!r.closing) r.ending = true;
+    } else if (cqe.err() != .CANCELED) {
+        done = fail(r, failure(cqe.err()));
     }
     if (r.closing) {
         if (r.pending == 0) a.reset(r);
-    } else if (r.pending == 0 and r.ending) {
-        r.ending = false;
-    } else if (cqe.res >= 0 and !r.ending) {
+    } else if (cqe.res >= 0 or r.head != null) {
         a.arm(u, r);
+    }
+    while (done) |o| {
+        done = o.state.next;
+        o.state.next = null;
+        sink.complete(o);
     }
 }
 
