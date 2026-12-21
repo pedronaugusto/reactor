@@ -532,6 +532,28 @@ test "a canceled libc lookup detaches while its bounded storage stays alive" {
     Slow.release.set(testing.io);
 }
 
+test "a lookup whose lane can make no thread ends with SystemResources" {
+    try skipWithoutFibers();
+    const Never = struct {
+        fn lookup(_: []const u8, _: u16, _: ?Io.net.IpAddress.Family, _: []Io.net.IpAddress, _: ?*[254]u8) getaddrinfo.Error!getaddrinfo.Result {
+            @panic("a refused lookup ran");
+        }
+        fn run(t: *Threads) !usize {
+            var out: [2]Io.net.IpAddress = undefined;
+            return (try t.runtime.core.lookup.resolve(&t.runtime.core.lanes, lookup, try .init("refused.example"), .{ .port = 80 }, &out)).count;
+        }
+    };
+    var t: Threads = undefined;
+    try t.init(testing.allocator, .{ .workers = 1, .max_tasks = 16, .max_lookups = 1, .stack_size = .fromRaw(256 << 10) });
+    defer t.deinit();
+    t.runtime.core.lanes.threaded[@backingInt(Runtime.Lane.lookup)].concurrent_limit = .nothing;
+    // Twice: a refused lookup gives its record back.
+    for (0..2) |_| {
+        var task = try t.io().concurrent(Never.run, .{&t});
+        try testing.expectError(error.SystemResources, task.await(t.io()));
+    }
+}
+
 test "a runtime on a libc target answers an absolute name the hosts file has from it, as its relative name, ranked as std's Io ranks it" {
     try skipWithoutFibers();
     if (!getaddrinfo.available) return error.SkipZigTest;

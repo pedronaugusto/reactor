@@ -68,6 +68,8 @@ pub const Record = struct {
 
     fn done(job: *Lanes.Job) void {
         const r: *Record = @alignCast(@fieldParentPtr("job", job)); // safe: the job belongs to this request
+        // A call its lane refused never ran, and left no result.
+        if (job.rejected) r.result = error.SystemResources;
         const completed = r.state.cmpxchgStrong(.pending, .completed, .seq_cst, .seq_cst) == null;
         r.finished.store(.finished, .release);
         r.finished.wake(Io.Threaded.global_single_threaded.io(), 1);
