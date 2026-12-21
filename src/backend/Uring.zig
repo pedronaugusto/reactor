@@ -32,7 +32,6 @@ const pending = @import("pending.zig");
 const Wait = @import("wait.zig").Wait;
 const timeline = @import("../clock.zig");
 const kernel_time = @import("kernel_time.zig");
-const Receive = @import("uring/Receive.zig");
 const Accept = @import("uring/Accept.zig");
 const Buffers = @import("uring/Buffers.zig");
 const Files = @import("uring/Files.zig");
@@ -68,7 +67,7 @@ pub const Options = struct {
     /// Operations under way at once (the loop's bound), and batch entries
     /// waiting.
     pending_bound: u32 = 1024,
-    /// Multishot receives and messages to other rings under way at once.
+    /// Messages to other rings under way at once.
     persistent: u32 = 64,
     /// The descriptors fixed-file slots may be made for; null: none.
     kept: ?*const Kept = null,
@@ -91,14 +90,14 @@ pub const Tag = enum(u3) {
     /// A completion nobody waits for (a cancel's, a close's first step).
     ignore = 4,
     listener = 5,
-    receiver = 6,
+    /// A message to another ring: that it was taken, or that it failed.
+    message = 6,
     auxiliary = 7,
 };
 
 /// What a completion's key names.
 pub const Target = union(enum) {
     op: *op.Op,
-    receiver: *Receive,
     listener: *Accept.Slot,
     /// A message this ring sent to another: the ring it went to.
     message: *Uring,
@@ -353,7 +352,7 @@ pub fn drainListeners(u: *Uring) void {
                 u.release(cqe.user_data);
                 u.accepts.drain(target.listener, cqe.res);
             },
-            .wake, .ignore => {},
+            .wake, .ignore, .message => {},
             .auxiliary => if (Key.of(cqe.user_data).names()) std.debug.panic("reactor: an operation outlived its owner", .{}),
             else => std.debug.panic("reactor: an operation outlived its owner", .{}),
         };
@@ -832,17 +831,6 @@ pub fn complete(u: *Uring, cqe: linux.io_uring_cqe, sink: anytype) void {
             u.wake_pending.clear(.release);
             if (cqe.flags & linux.IORING_CQE_F_MORE == 0) u.wake_armed = false;
         },
-        .receiver => {
-            const target = u.lookup(ud) orelse return;
-            if (target != .receiver) return;
-            if (cqe.flags & linux.IORING_CQE_F_MORE == 0) {
-                u.active -= 1;
-                u.release(ud);
-            }
-            target.receiver.deliver(cqe);
-            // A receiver wakes tasks without completing a Loop.Op.
-            sink.notified();
-        },
         .listener => {
             const target = u.lookup(ud) orelse return;
             if (target != .listener) return;
@@ -850,9 +838,10 @@ pub fn complete(u: *Uring, cqe: linux.io_uring_cqe, sink: anytype) void {
             u.release(ud);
             u.accepts.complete(u, target.listener, cqe, sink);
         },
-        .ignore => if (Key.of(ud).names()) {
-            // A message to another ring: its one completion. One that
-            // failed leaves the other ring to be woken by its eventfd.
+        .ignore => {},
+        .message => {
+            // Its one completion. One that failed leaves the other ring to
+            // be woken by its eventfd.
             const target = u.lookup(ud) orelse return;
             if (target != .message) return;
             u.release(ud);
@@ -1041,7 +1030,7 @@ fn timespecOf(at: kernel_time.KernelTime) linux.kernel_timespec {
 pub fn messageWake(source: *Uring, target: *Uring) bool {
     if (!source.features.msg_ring) return false;
     if (target.message_pending.raise(.acq_rel)) return true;
-    const data = source.register(.ignore, .{ .message = target }) orelse {
+    const data = source.register(.message, .{ .message = target }) orelse {
         target.message_pending.clear(.release);
         return false;
     };

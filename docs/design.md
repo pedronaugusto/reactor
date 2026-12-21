@@ -26,7 +26,7 @@ backend. The fake backend and virtual clock are test support.
 | Lane queues, launch workers, admission counts and executor capacity | Lanes | One guard each; queued jobs live in waiting task frames; executor relinquishes groups before return. |
 | Futex waiters | Operations | One spin guard per bucket; hooks cannot outlive their frames. |
 | Receive memory and registered buffers | Receiver pool | Unregister on every owning ring before releasing memory. |
-| A receiver's kernel request and delivered buffers | Receiver | One guard; a buffer ring's publication has a guard of its own. |
+| A receiver's lent buffer | Receiver | At most one, from `next` to `release`. The kernel request is `next`'s frame's, over before it returns; a buffer ring's publication has a guard. |
 | Resolver requests | Lookup | Bounded capacity includes detached requests until completion. |
 
 The root task stays on the home thread. io_uring's submitter remains its loop
@@ -118,6 +118,12 @@ the `Io` is used by its number, so a slot never outlives its descriptor and
 serves a later file of that number (reactor 0.8.6; airlock's raw close of its
 temps made a later write land in an earlier file). A bare `Loop` holds those
 its caller records in `Options.kept`.
+A `Receiver`'s receive on io_uring is one request at a time, its buffer
+picked by the kernel once the bytes are there, and not multishot: that fills
+buffers whether or not a reader is there to take them, and the pool is every
+receiver's. Between two calls a receiver has nothing in the kernel, so it may
+be moved, and bytes nobody has asked for wait in the socket, whose window
+holds the peer back.
 A deadline is the wheel's timer and a cancel of the operation, except for
 `connect` on io_uring, which links a kernel timeout: for every other operation
 a linked timeout is two more entries and a kernel timer to save a cancel that
@@ -333,7 +339,7 @@ code before.
 - **Guards.** A lock beside its data is a `BlockingGuarded` (`Guarded`, the
   spin form, for a few stores that never park): the lane queue, launch workers
   and admission counts, the global inject queue, the spare-thread pool, a
-  receiver's mailbox and a buffer ring's publication, a Windows job's notification mailbox, and a futex bucket's waiters. A
+  buffer ring's publication, a Windows job's notification mailbox, and a futex bucket's waiters. A
   parked task keeps its bucket's guard until it is off its stack; the
   scheduler releases it there.
 - **Limits.** Executor capacity is a `Budget`: two units per admitted call,
@@ -378,8 +384,7 @@ which beside the code (`glint-ignore: A004 -- <reason>: docs/design.md#safety-ty
 ### Lock order
 
 Each lock is taken by itself, except these nestings, always in this order: a
-lane's queue before its launch workers, a receiver's mailbox before its buffer
-ring's publication, and a task's cancel bit before a futex bucket (a cancel
+lane's queue before its launch workers, and a task's cancel bit before a futex bucket (a cancel
 hook runs under the bit and unlinks the waiter from its bucket). Every lock
 here is taken uncancelable, since a cancel must not leave one half held, and
 aegis's ordered guards only take a lock that may return `Canceled`; the order

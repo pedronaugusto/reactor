@@ -1,46 +1,37 @@
-//! Persistent multishot receive storage, owned by a Receiver rather than a task.
+//! One receive into a buffer the kernel picks, from a group it holds, once
+//! the bytes are there: a request its caller waits for in its own frame, so
+//! a socket nobody is receiving on takes no buffer, and nothing of it is the
+//! kernel's once the wait is over. Not multishot: such a request goes on
+//! filling buffers while its reader is busy, as many as the peer sends for,
+//! and a cancel comes after the kernel has taken them.
 const Receive = @This();
 const std = @import("std");
 const linux = std.os.linux;
 const BufferRing = @import("../../sys/BufferRing.zig");
-const aegis = @import("aegis");
+const op = @import("../op.zig");
 
-socket: linux.fd_t,
+/// What the operation names; the record it is in is found from it.
+raw: op.UringRequest,
 group: BufferRing.Id,
-/// Given each completion; its owner finds itself from the record, which
-/// it holds (`@fieldParentPtr`).
-complete: *const fn (*Receive, linux.io_uring_cqe) void,
-active: bool = false,
-ending: bool = false,
-/// Its `user_data` while armed: the key of its entry in the ring's table.
-key: u64 = 0,
+/// The most it takes: the length of a group's buffer.
+length: u32,
 
-/// Called only by the thread owning the ring. `SystemResources` when the
-/// ring's table has no room for it.
-pub fn arm(r: *Receive, u: anytype) error{SystemResources}!void {
-    aegis.assert.invariant(!r.active, "!r.active");
-    r.key = u.register(.receiver, .{ .receiver = r }) orelse return error.SystemResources;
-    const sqe = u.entry();
-    sqe.prep_recv(r.socket, &.{}, 0);
+pub fn init(socket: linux.fd_t, group: BufferRing.Id, length: u32) Receive {
+    return .{ .raw = .{ .prepare = prepare, .descriptor = socket }, .group = group, .length = length };
+}
+
+fn prepare(raw: *op.UringRequest, sqe: *linux.io_uring_sqe) void {
+    const r: *Receive = @fieldParentPtr("raw", raw);
+    sqe.prep_recv(raw.descriptor.?, &.{}, 0);
+    // Named, as a length of zero is a whole buffer only from Linux 6.0 on.
+    sqe.len = r.length;
     sqe.flags |= linux.IOSQE_BUFFER_SELECT;
-    sqe.ioprio |= linux.IORING_RECV_MULTISHOT;
     sqe.buf_index = r.group.raw(); // c-os-boundary: the submission entry names the group
-    sqe.user_data = r.key;
-    r.active = true;
-    u.active += 1;
-    r.ending = false;
 }
 
-/// The terminal receive completion still follows.
-pub fn cancel(r: *Receive, u: anytype) void {
-    if (!r.active or r.ending) return;
-    r.ending = true;
-    const sqe = u.entry();
-    sqe.prep_cancel(r.key, 0);
-    sqe.user_data = @TypeOf(u.*).Key.ignored;
-}
-
-pub fn deliver(r: *Receive, cqe: linux.io_uring_cqe) void {
-    if (cqe.flags & linux.IORING_CQE_F_MORE == 0) r.active = false;
-    r.complete(r, cqe);
+/// The place in its group of the buffer a completion took, the caller's to
+/// give back; null when it took none.
+pub fn picked(cqe: linux.io_uring_cqe) ?u32 {
+    if (cqe.flags & linux.IORING_CQE_F_BUFFER == 0) return null;
+    return @as(u16, @truncate(cqe.flags >> 16));
 }

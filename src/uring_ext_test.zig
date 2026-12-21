@@ -176,6 +176,92 @@ test "native provided buffers survive a receive timeout and return after detach"
     receiver.release(bytes);
 }
 
+fn sendAll(io: Io, stream: Io.net.Stream, bytes: []const u8) !void {
+    var out: [16]u8 = undefined;
+    var writer = stream.writer(io, &out);
+    try writer.interface.writeAll(bytes);
+    try writer.interface.flush();
+}
+
+test "a receiver nobody reads takes none of the pool's buffers, however much its peer sends" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    var r: Runtime = undefined;
+    try runtime(&r, 0);
+    defer r.deinit();
+    const io = r.io();
+    const flooded = try tcpPair(io);
+    defer for (flooded) |stream| stream.close(io);
+    const quiet = try tcpPair(io);
+    defer for (quiet) |stream| stream.close(io);
+    var pool: reactor.net.Receiver.Pool = try .init(testing.allocator, io, .{ .buffer_len = .fromRaw(64), .buffers = 8 });
+    defer pool.deinit(testing.allocator, io);
+    if (pool.groups == null) return error.SkipZigTest;
+    var unread: reactor.net.Receiver = .init(io, &pool, flooded[0].socket.handle);
+    defer unread.deinit(io);
+    var reader: reactor.net.Receiver = .init(io, &pool, quiet[0].socket.handle);
+    defer reader.deinit(io);
+    // Each has waited once: whatever a wait leaves behind is there.
+    try testing.expectError(error.Timeout, unread.next(io, ms(1)));
+    try testing.expectError(error.Timeout, reader.next(io, ms(1)));
+    // Twice what the pool holds.
+    try sendAll(io, flooded[1], &@as([1024]u8, @splat('f')));
+    try io.sleep(.fromMilliseconds(5), .awake);
+    try sendAll(io, quiet[1], "calm");
+    try testing.expectEqualStrings("calm", try reader.next(io, ms(5000)));
+    // What was sent waited in the socket, all of it.
+    var left: usize = 1024;
+    while (left > 0) {
+        const bytes = try unread.next(io, ms(5000));
+        try testing.expect(bytes.len <= left);
+        for (bytes) |byte| try testing.expectEqual(@as(u8, 'f'), byte);
+        left -= bytes.len;
+    }
+}
+
+test "a receiver may be moved between receives, after one that timed out" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    var r: Runtime = undefined;
+    try runtime(&r, 0);
+    defer r.deinit();
+    const io = r.io();
+    const pair = try tcpPair(io);
+    defer for (pair) |stream| stream.close(io);
+    var pool: reactor.net.Receiver.Pool = try .init(testing.allocator, io, .{ .buffer_len = .fromRaw(64), .buffers = 2 });
+    defer pool.deinit(testing.allocator, io);
+    if (pool.groups == null) return error.SkipZigTest;
+    var made: reactor.net.Receiver = .init(io, &pool, pair[0].socket.handle);
+    try testing.expectError(error.Timeout, made.next(io, ms(1)));
+    var moved = made;
+    made = undefined;
+    defer moved.deinit(io);
+    try sendAll(io, pair[1], "moved");
+    try testing.expectEqualStrings("moved", try moved.next(io, ms(5000)));
+}
+
+test "a reset that comes between two receives is told as one, not as the end of the stream" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    var r: Runtime = undefined;
+    try runtime(&r, 1);
+    defer r.deinit();
+    const io = r.io();
+    const pair = try tcpPair(io);
+    defer pair[0].close(io);
+    var peer_open = true;
+    defer if (peer_open) pair[1].close(io);
+    var pool: reactor.net.Receiver.Pool = try .init(testing.allocator, io, .{ .buffer_len = .fromRaw(64), .buffers = 4 });
+    defer pool.deinit(testing.allocator, io);
+    if (pool.groups == null) return error.SkipZigTest;
+    var receiver: reactor.net.Receiver = .init(io, &pool, pair[0].socket.handle);
+    defer receiver.deinit(io);
+    try testing.expectError(error.Timeout, receiver.next(io, ms(1)));
+    // Closed with bytes it never read, the peer's end resets the connection.
+    try sendAll(io, pair[0], "unread");
+    pair[1].close(io);
+    peer_open = false;
+    try io.sleep(.fromMilliseconds(5), .awake);
+    try testing.expectError(error.ConnectionResetByPeer, receiver.next(io, ms(5000)));
+}
+
 test "closing a file removes an idle registration on another ring" {
     if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     const Cached = struct {
@@ -479,17 +565,17 @@ test "a listener's queued connection follows a consumer on another processor" {
     try accepting.await(io);
 }
 
-test "a native receive alone returns from a loop waiting for a completion" {
+test "a receive says which of the group's buffers it took, and alone returns from a loop waiting for a completion" {
     if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     const linux = std.os.linux;
     const Loop = @import("Loop.zig");
     const BufferRing = @import("sys/BufferRing.zig");
     const Receive = @import("backend/uring/Receive.zig");
     const Observed = struct {
-        request: Receive,
+        completion: Loop.Completion = .{ .run = complete },
         count: u32 = 0,
-        fn complete(request: *Receive, _: linux.io_uring_cqe) void {
-            const observed: *@This() = @fieldParentPtr("request", request);
+        fn complete(completion: *Loop.Completion, _: *Loop, _: *Loop.Op) void {
+            const observed: *@This() = @fieldParentPtr("completion", completion);
             observed.count += 1;
         }
     };
@@ -510,20 +596,25 @@ test "a native receive alone returns from a loop waiting for a completion" {
     defer buffers.deinit();
     var bytes: [64]u8 = undefined;
     linux.IoUring.buf_ring_init(buffers.br);
-    linux.IoUring.buf_ring_add(buffers.br, &bytes, 0, 1, 0);
+    linux.IoUring.buf_ring_add(buffers.br, &bytes, 1, 1, 0);
     linux.IoUring.buf_ring_advance(buffers.br, 1);
-    var observed: Observed = .{ .request = .{ .socket = sockets[0], .group = .fromRaw(1), .complete = Observed.complete } };
-    const request = &observed.request;
-    try request.arm(ring);
+    var observed: Observed = .{};
+    var request: Receive = .init(sockets[0], .fromRaw(1), bytes.len);
+    var op: Loop.Op = .{ .backend = .{ .kind = .{ .raw = .{ .uring = &request.raw } } }, .completion = &observed.completion };
+    try loop.submit(&op);
     defer {
-        request.cancel(ring);
-        while (request.active) _ = loop.run(.nowait) catch unreachable; // unreachable: this live ring accepts its cancel
+        loop.cancel(&op);
+        while (observed.count == 0) _ = loop.run(.nowait) catch unreachable; // unreachable: this live ring accepts its cancel
     }
     try testing.expectEqual(@as(usize, 1), linux.write(sockets[1], "x", 1));
     const until = Io.Clock.Timestamp.now(Scheduler.system(), .awake).addDuration(.{ .raw = .fromMilliseconds(500), .clock = .awake });
     const delivered = try loop.run(.{ .within = until });
     try testing.expectEqual(@as(u32, 1), observed.count);
     try testing.expectEqual(@as(u32, 1), delivered);
+    const answer = op.backend.state.uring.primary;
+    try testing.expectEqual(@as(i32, 1), answer.res);
+    try testing.expectEqual(@as(?u32, 1), Receive.picked(answer));
+    try testing.expectEqual(@as(u8, 'x'), bytes[0]);
 }
 
 test "provided buffer pools register before startup and during worker adoption" {
@@ -576,7 +667,7 @@ test "a completion whose key names nothing of the ring's is refused, counted, an
         .{ .tag = .op, .generation = 7, .index = 3 },
         // A slot past the table's end.
         .{ .tag = .listener, .generation = 1, .index = 1_000_000 },
-        .{ .tag = .receiver, .generation = 2, .index = 0 },
+        .{ .tag = .message, .generation = 2, .index = 0 },
         .{ .tag = .auxiliary, .generation = 5, .index = 1 },
     };
     const before = ring.targets.stale;

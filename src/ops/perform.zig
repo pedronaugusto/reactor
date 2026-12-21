@@ -270,7 +270,7 @@ pub fn descriptorOf(kind: Loop.Op.Kind) ?Io.File.Handle {
             .object => |h| if (builtin.target.os.tag == .windows) h else unreachable, // unreachable: only Windows has objects
         },
         .raw => |raw| switch (raw) {
-            .uring => null,
+            .uring => |request| request.descriptor,
             .windows => |request| if (builtin.target.os.tag == .windows) request.handle else unreachable, // unreachable: only Windows issues overlapped requests
         },
         .close, .abort, .timer => null,

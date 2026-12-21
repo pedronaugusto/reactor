@@ -239,6 +239,10 @@ pub const Raw = union(enum) {
 /// A request a caller writes into an io_uring submission entry itself.
 pub const UringRequest = struct {
     prepare: *const fn (*UringRequest, *std.os.linux.io_uring_sqe) void,
+    /// The descriptor the request waits on, which a close elsewhere must end
+    /// it on; null for a request that waits on none, or whose caller keeps
+    /// its descriptor open.
+    descriptor: ?Io.File.Handle = null,
 };
 
 /// An NT overlapped call a caller makes itself on `handle`, its status
