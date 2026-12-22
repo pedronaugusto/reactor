@@ -47,4 +47,5 @@ pub const kernel = ext.kernel;
 
 /// Per-task stack reservation and latency class.
 pub const TaskOptions = ext.tasks.Options;
-pub const concurrentWith = ext.tasks.concurrentWith;
+/// `Io.concurrent` with those options for its one task.
+pub const concurrent = ext.tasks.concurrent;

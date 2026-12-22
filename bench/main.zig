@@ -947,10 +947,10 @@ fn spawnOptions(r: Report, io: Io, c: Config) !void {
     const n: usize = if (c.smoke) 100 else 200_000;
     const start = now(io);
     for (0..n) |_| {
-        var future = try reactor.concurrentWith(io, .{ .stack_size = if (c.task_size) |size| .fromRaw(size) else null, .priority = if (c.latency) .latency else .normal }, nothing, .{});
+        var future = try reactor.concurrent(io, nothing, .{}, .{ .stack_size = if (c.task_size) |size| .fromRaw(size) else null, .priority = if (c.latency) .latency else .normal });
         future.await(io);
     }
-    try r.line("spawn-options", "concurrentWith + await, empty", nsBetween(start, now(io)) / @as(f64, @floatFromInt(n)), "ns/task");
+    try r.line("spawn-options", "reactor.concurrent + await, empty", nsBetween(start, now(io)) / @as(f64, @floatFromInt(n)), "ns/task");
 }
 fn priorityLane(io: Io) !void {
     return reactor.blocking(io, .general, emptyLane, .{});
@@ -960,7 +960,7 @@ fn priorityLanes(r: Report, io: Io, c: Config) !void {
     const n: usize = if (c.smoke) 10 else 2000;
     const start = now(io);
     for (0..n) |_| {
-        var future = try reactor.concurrentWith(io, .{ .priority = if (c.latency) .latency else .normal }, priorityLane, .{io});
+        var future = try reactor.concurrent(io, priorityLane, .{io}, .{ .priority = if (c.latency) .latency else .normal });
         try future.await(io);
     }
     try r.line("priority-lanes", "task + owned lane + await", nsBetween(start, now(io)) / @as(f64, @floatFromInt(n)), "ns/call");

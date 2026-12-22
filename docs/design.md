@@ -76,7 +76,7 @@ calls in is never stopped.
 
 A task is found in this order: the LIFO slot (at most three times in a row),
 the pinned and local queues, the global queue, the inbox, then half of another
-processor's queue. Latency tasks (`concurrentWith`) run up to eight at a time
+processor's queue. Latency tasks (`reactor.concurrent`) run up to eight at a time
 before queued normal work; a processor that has seen none takes the plain
 path and never looks at priorities.
 

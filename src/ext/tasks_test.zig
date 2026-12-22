@@ -15,12 +15,12 @@ test "per-task sizes use init-reserved classes, remain bounded, and recycle" {
     try d.init(testing.allocator, 0, .{ .max_tasks = 4, .stack_classes = &.{ .{ .size = .fromRaw(64 << 10), .count = 2 }, .{ .size = .fromRaw(2 << 20), .count = 1 } }, .offload = .none });
     defer d.deinit();
     const io = d.io();
-    var small = try reactor.concurrentWith(io, .{ .stack_size = .fromRaw(64 << 10) }, stackSize, .{});
-    var large = try reactor.concurrentWith(io, .{ .stack_size = .fromRaw(2 << 20) }, stackSize, .{});
-    try testing.expectError(error.ConcurrencyUnavailable, reactor.concurrentWith(io, .{ .stack_size = .fromRaw(4 << 20) }, stackSize, .{}));
+    var small = try reactor.concurrent(io, stackSize, .{}, .{ .stack_size = .fromRaw(64 << 10) });
+    var large = try reactor.concurrent(io, stackSize, .{}, .{ .stack_size = .fromRaw(2 << 20) });
+    try testing.expectError(error.ConcurrencyUnavailable, reactor.concurrent(io, stackSize, .{}, .{ .stack_size = .fromRaw(4 << 20) }));
     try testing.expectEqual(@as(usize, 64 << 10), small.await(io));
     try testing.expectEqual(@as(usize, 2 << 20), large.await(io));
-    var recycled = try reactor.concurrentWith(io, .{ .stack_size = .fromRaw(2 << 20) }, stackSize, .{});
+    var recycled = try reactor.concurrent(io, stackSize, .{}, .{ .stack_size = .fromRaw(2 << 20) });
     try testing.expectEqual(@as(usize, 2 << 20), recycled.await(io));
 }
 
@@ -38,7 +38,7 @@ test "latency tasks run ahead while normal work gets a turn after eight" {
     var used: usize = 0;
     var normal = try io.concurrent(record, .{ &order, &used, @as(u8, 0) });
     var high: [10]std.Io.Future(void) = undefined;
-    for (&high) |*future| future.* = try reactor.concurrentWith(io, .{ .priority = .latency }, record, .{ &order, &used, @as(u8, 1) });
+    for (&high) |*future| future.* = try reactor.concurrent(io, record, .{ &order, &used, @as(u8, 1) }, .{ .priority = .latency });
     normal.await(io);
     for (&high) |*future| future.await(io);
     try testing.expectEqual(@as(usize, 11), used);
@@ -66,7 +66,7 @@ test "injected latency tasks give globally queued normal work a turn after eight
                 c.failed = true;
                 return;
             };
-            for (&c.high) |*future| future.* = reactor.concurrentWith(c.io, .{ .priority = .latency }, record, .{ &c.order, &c.used, @as(u8, 1) }) catch {
+            for (&c.high) |*future| future.* = reactor.concurrent(c.io, record, .{ &c.order, &c.used, @as(u8, 1) }, .{ .priority = .latency }) catch {
                 c.failed = true;
                 return;
             };
@@ -84,10 +84,10 @@ test "injected latency tasks give globally queued normal work a turn after eight
 }
 
 test "foreign Io refuses options it cannot honor and supports defaults" {
-    try testing.expectError(error.ConcurrencyUnavailable, reactor.concurrentWith(testing.io, .{ .stack_size = .fromRaw(1024) }, record, undefined));
+    try testing.expectError(error.ConcurrencyUnavailable, reactor.concurrent(testing.io, record, undefined, .{ .stack_size = .fromRaw(1024) }));
     var order: [11]u8 = undefined;
     var used: usize = 0;
-    var future = try reactor.concurrentWith(testing.io, .{}, record, .{ &order, &used, @as(u8, 7) });
+    var future = try reactor.concurrent(testing.io, record, .{ &order, &used, @as(u8, 7) }, .{});
     future.await(testing.io);
     try testing.expectEqual(@as(u8, 7), order[0]);
 }

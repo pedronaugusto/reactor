@@ -69,7 +69,7 @@ inlined, as std's `Thread.getCurrentId` is read in reactor's own tests.
 ### Task and kernel options
 
 Reserve stack classes in `Runtime.Options.stack_classes`, whose counts come
-out of `max_tasks`. `concurrentWith(io, options, f, args)` chooses a reserved
+out of `max_tasks`. `concurrent(io, f, args, options)` chooses a reserved
 `stack_size` and a `priority` (`normal` or `latency`). Latency work receives
 up to eight turns before queued normal work, on CPU and blocking lanes.
 Byte counts in the options are aegis `units.Bytes`, written

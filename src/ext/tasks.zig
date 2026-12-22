@@ -9,7 +9,13 @@ pub const Priority = @import("../scheduler/Task.zig").Priority;
 pub const Options = struct { stack_size: ?aegis.units.Bytes(usize) = null, priority: Priority = .normal };
 pub const ConcurrentError = Io.ConcurrentError;
 
-pub fn concurrentWith(io: Io, options: Options, comptime function: anytype, args: std.meta.ArgsTuple(@TypeOf(function))) ConcurrentError!Io.Future(@typeInfo(@TypeOf(function)).@"fn".return_type.?) {
+/// As `Io.concurrent`, with a private stack reservation and a latency class
+/// for the one task: `function(args...)` on a task of its own, its result
+/// the future's. A null `stack_size` is the runtime's own; any other takes a
+/// stack at least that large from those `Runtime.Options` reserved.
+/// `ConcurrencyUnavailable` when none is free, or when `io` is not a runtime
+/// and an option is not its default.
+pub fn concurrent(io: Io, comptime function: anytype, args: std.meta.ArgsTuple(@TypeOf(function)), options: Options) ConcurrentError!Io.Future(@typeInfo(@TypeOf(function)).@"fn".return_type.?) {
     if (options.stack_size == null and options.priority == .normal) return io.concurrent(function, args);
     const core = native.runtimeOf(io) orelse return error.ConcurrencyUnavailable;
     const entered = native.enter();
