@@ -229,13 +229,15 @@ test "a receiver may be moved between receives, after one that timed out" {
     var pool: reactor.net.Receiver.Pool = try .init(testing.allocator, io, .{ .buffer_len = .fromRaw(64), .buffers = 2 });
     defer pool.deinit(testing.allocator, io);
     if (pool.groups == null) return error.SkipZigTest;
-    var made: reactor.net.Receiver = .init(io, &pool, pair[0].socket.handle);
-    try testing.expectError(error.Timeout, made.next(io, ms(1)));
-    var moved = made;
-    made = undefined;
-    defer moved.deinit(io);
+    var places: [2]reactor.net.Receiver = .{ .init(io, &pool, pair[0].socket.handle), undefined };
+    var receiver = &places[0];
+    defer receiver.deinit(io);
+    try testing.expectError(error.Timeout, receiver.next(io, ms(1)));
+    places[1] = places[0];
+    places[0] = undefined;
+    receiver = &places[1];
     try sendAll(io, pair[1], "moved");
-    try testing.expectEqualStrings("moved", try moved.next(io, ms(5000)));
+    try testing.expectEqualStrings("moved", try receiver.next(io, ms(5000)));
 }
 
 test "a reset that comes between two receives is told as one, not as the end of the stream" {
