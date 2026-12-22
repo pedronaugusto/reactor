@@ -468,6 +468,9 @@ const Trimmed = struct {
         var bytes: [192 << 10]u8 = undefined;
         const memory: *volatile [192 << 10]u8 = &bytes;
         for (0..bytes.len / 4096) |page| memory[page * 4096] = 73;
+        // The array's address leaves the function: the optimizer keeps it
+        // whole on the stack, so this park is as deep as it is long.
+        std.mem.doNotOptimizeAway(&bytes);
         c.entered.set(c.io);
         c.deep.waitUncancelable(c.io);
         std.mem.doNotOptimizeAway(memory[0]);
