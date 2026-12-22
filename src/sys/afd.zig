@@ -108,6 +108,26 @@ pub fn setOption(handle: Handle, level: i32, name: u32, value: anytype) error{ S
     };
 }
 
+/// Ends a connection with a reset: AFD's partial disconnect, both ways and
+/// abortive. The socket stays open.
+pub fn reset(handle: Handle) Status {
+    const info: windows.AFD.PARTIAL_DISCONNECT_INFO = .{
+        .DisconnectMode = .{ .SEND = true, .RECEIVE = true, .ABORTIVE = true },
+        .Timeout = -1,
+    };
+    return control(handle, windows.IOCTL.AFD.PARTIAL_DISCONNECT, std.mem.asBytes(&info), &.{});
+}
+
+/// Whether an abortive disconnect's status is one that asks no more of it:
+/// done now, the connection ended before by a reset or a disconnect, or no
+/// connection at all.
+pub fn disconnected(status: Status) bool {
+    return switch (status) {
+        .SUCCESS, .INVALID_CONNECTION, .CONNECTION_INVALID, .CONNECTION_RESET, .CONNECTION_ABORTED, .CONNECTION_DISCONNECTED, .LOCAL_DISCONNECT, .REMOTE_DISCONNECT => true,
+        else => false,
+    };
+}
+
 /// Sets one of AFD's own settings, such as the send buffer
 /// (`SEND_WINDOW_SIZE`, Winsock's `SO_SNDBUF`).
 pub fn setInformation(handle: Handle, kind: windows.AFD.INFORMATION.TYPE, value: u32) Status {

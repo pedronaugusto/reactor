@@ -489,6 +489,56 @@ test {
     _ = @import("sys/socket.zig");
 }
 
+// reset
+
+/// A connection over loopback whose far end takes 20 KB and is then reset:
+/// the reads that follow fail before they ever say the end.
+fn resetIsNoEnd(io: Io) !void {
+    var listener = try (try IpAddress.parse("127.0.0.1", 0)).listen(io, .{ .reuse_address = true });
+    defer listener.deinit(io);
+    const peer = try listener.socket.address.connect(io, .{ .mode = .stream });
+    defer peer.close(io);
+    {
+        const stream = try listener.accept(io);
+        defer net.reset(io, stream.socket);
+        var buffer: [1024]u8 = undefined;
+        var writer = stream.writer(io, &buffer);
+        try writer.interface.splatByteAll('a', 20 << 10);
+        try writer.interface.flush();
+    }
+    var taken: usize = 0;
+    while (readOne(io, peer.socket.handle)) |n| {
+        if (n == 0) return error.CleanEnd;
+        taken += n;
+    } else |err| try testing.expectEqual(@as(anyerror, error.ConnectionResetByPeer), @as(anyerror, err));
+    try testing.expect(taken <= 20 << 10);
+}
+
+test "a connection ended by reset is an error to its peer, never the end" {
+    try resetIsNoEnd(testing.io);
+}
+
+test "a connection ended by reset is an error to its peer on a runtime too" {
+    if (!@import("Scheduler.zig").supported) return error.SkipZigTest;
+    var r: reactor.Runtime = undefined;
+    r.init(testing.allocator, .{ .max_tasks = 64, .stack_size = .fromRaw(256 << 10) }) catch |err| switch (err) {
+        error.BackendUnavailable => return error.SkipZigTest,
+        else => |e| return e,
+    };
+    defer r.deinit();
+    try resetIsNoEnd(r.io());
+}
+
+test "reset of a connection its peer reset closes it" {
+    const io = testing.io;
+    var listener = try (try IpAddress.parse("127.0.0.1", 0)).listen(io, .{ .reuse_address = true });
+    defer listener.deinit(io);
+    const stream = try listener.socket.address.connect(io, .{ .mode = .stream });
+    net.reset(io, (try listener.accept(io)).socket);
+    try io.sleep(.fromMilliseconds(10), .awake);
+    net.reset(io, stream.socket);
+}
+
 // Receiver
 
 test "a receiver holds no buffer while idle and lends one per read" {

@@ -12,6 +12,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `concurrentWith` is `concurrent(io, function, args, options)`, its options last: write `reactor.concurrent(io, f, args, options)` where `reactor.concurrentWith(io, options, f, args)` was.
 - `net.pipe.readPipeWithin` is `net.pipe.readPipe`, and takes an `Io.Timeout`, as every other wait does, where it took a span; its errors are `net.pipe.ReadPipeError`. Write `readPipe(io, pipe, buffer, .{ .duration = .{ .raw = span, .clock = .awake } })` where `readPipeWithin(io, pipe, buffer, span)` was, or a deadline.
 
+### Added
+
+- `net.reset(io, socket)` ends a TCP connection with a reset and closes it: the peer's read fails, and never reports a clean end.
+
 ### Fixed
 
 - On Linux a `Runtime.init` refused for memory frees its processors when the table of its open files is what could not be allocated.

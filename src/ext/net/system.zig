@@ -72,6 +72,7 @@ pub const Call = enum {
     afd_open,
     afd_bind,
     afd_listen,
+    afd_reset,
     dial_interface,
     dial_bind,
     dial_start,
@@ -82,6 +83,7 @@ pub const Call = enum {
     getaddrinfo_lookup,
     receive_now,
     option_set,
+    option_linger_none,
     message_receive,
     message_send,
     bounded_operate,
@@ -109,6 +111,7 @@ fn Target(comptime c: Call) type {
             .afd_open => afd.open,
             .afd_bind => afd.bind,
             .afd_listen => afd.listen,
+            .afd_reset => afd.reset,
             .dial_interface => dial.interface,
             .dial_bind => dial.bind,
             .dial_start => dial.start,
@@ -119,6 +122,7 @@ fn Target(comptime c: Call) type {
             .getaddrinfo_lookup => getaddrinfo.lookup,
             .receive_now => receive.now,
             .option_set => options.set,
+            .option_linger_none => options.lingerNone,
             .message_receive => message.receive,
             .message_send => message.send,
             .bounded_operate => bounded.operate,
@@ -149,6 +153,8 @@ pub const send_honors_dontwait = sys_socket.send_honors_dontwait;
 pub const Look = sys_socket.Look;
 /// Whether the C library's lookup is here.
 pub const getaddrinfo_available = getaddrinfo.available;
+/// Whether an abortive disconnect's status asks no more of it.
+pub const disconnectAnswered = afd.disconnected;
 /// A bind's port sharing on AFD.
 pub const AfdShare = afd.Share;
 /// A message's receive and its errors, and the pieces one call fills.

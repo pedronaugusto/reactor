@@ -39,7 +39,9 @@ pub fn abort(io: Io, socket: Io.net.Socket.Handle) void {
             // A cancel stays asked for.
             error.Canceled => return io.recancel(),
         };
-        aegis.assert.debug(endedBy(result.device_io_control.u.Status), "an abortive disconnect the socket refused leaves its operations waiting");
+        // No connection leaves nothing for it to end: a wait on such a socket
+        // is ended by its own cancel, as on POSIX.
+        aegis.assert.debug(system.disconnectAnswered(result.device_io_control.u.Status), "an abortive disconnect the socket refused leaves its operations waiting");
         return;
     }
     // The system's own shutdown, which names the reset FreeBSD answers; a hooked
@@ -58,16 +60,5 @@ fn shutDown(io: Io, answer: Io.net.ShutdownError!void) void {
         // No connection: nothing for a shutdown to end (see above).
         error.SocketUnconnected => {},
         error.NetworkDown, error.SystemResources, error.Unexpected => aegis.assert.debug(false, "a shutdown the socket refused leaves its operations waiting"),
-    };
-}
-
-/// Whether an abortive disconnect's status is one this asks no more of:
-/// done now, the connection ended before by a reset or a disconnect, or no
-/// connection at all, where there is nothing for it to end (a wait on such
-/// a socket is ended by its own cancel, as on POSIX).
-fn endedBy(status: std.os.windows.NTSTATUS) bool {
-    return switch (status) {
-        .SUCCESS, .INVALID_CONNECTION, .CONNECTION_INVALID, .CONNECTION_RESET, .CONNECTION_ABORTED, .CONNECTION_DISCONNECTED, .LOCAL_DISCONNECT, .REMOTE_DISCONNECT => true,
-        else => false,
     };
 }

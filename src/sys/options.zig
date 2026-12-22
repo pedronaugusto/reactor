@@ -54,6 +54,10 @@ pub const reuse_port: ?Option = if (is_windows) null else if (posixHas("SO", "RE
 /// sends have no `MSG_NOSIGNAL`).
 pub const no_sigpipe: ?Option = if (posixHas("SO", "NOSIGPIPE")) .{ .level = posix.SOL.SOCKET, .name = posix.SO.NOSIGPIPE } else null;
 
+/// How long a close waits for what was written to be sent. Windows keeps it
+/// in Winsock, which `std.Io`'s sockets do not pass through.
+const linger: ?Option = if (posixHas("SO", "LINGER")) .{ .level = posix.SOL.SOCKET, .name = posix.SO.LINGER } else null;
+
 fn posixHas(comptime space: []const u8, comptime name: []const u8) bool {
     if (is_windows or os == .wasi) return false;
     if (!@hasDecl(posix, space)) return false;
@@ -69,7 +73,18 @@ pub fn set(handle: Handle, option: ?Option, value: c_int) Error!void {
         if (o.level == afd_own) return refusal(afd.setInformation(handle, @fromBackingInt(@intCast(o.name)), v));
         return refusal(afd.option(handle, .set, o.level, o.name, std.mem.asBytes(&v)).status);
     }
-    const bytes = std.mem.asBytes(&value);
+    return write(handle, o, std.mem.asBytes(&value));
+}
+
+/// A linger of no time: the socket's close drops what is not yet sent and
+/// resets the connection.
+pub fn lingerNone(handle: Handle) Error!void {
+    const o = linger orelse return error.OptionUnsupported;
+    const none: posix.system.linger = .{ .onoff = 1, .linger = 0 };
+    return write(handle, o, std.mem.asBytes(&none));
+}
+
+fn write(handle: Handle, o: Option, bytes: []const u8) Error!void {
     while (true) switch (posix.errno(posix.system.setsockopt(handle, o.level, o.name, bytes.ptr, @intCast(bytes.len)))) {
         .SUCCESS => return,
         .INTR => continue,

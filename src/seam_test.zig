@@ -341,6 +341,13 @@ fn everyEntry(base: Io) !void {
     net.pipe.disconnect(io, as_file);
     try testing.expect(try net.pipe.readPipe(io, as_file, &buffer, .{ .duration = .{ .raw = .fromMilliseconds(1), .clock = .awake } }) == .unbounded);
 
+    // reset: the simulation's shutdown and close, so the peer's reads end.
+    const cut = try address.connect(base, .{ .mode = .stream });
+    defer cut.close(base);
+    net.reset(io, (try plain.borrowMut().accept(io)).socket);
+    var ended: [1][]u8 = .{&buffer};
+    if ((try base.operate(.{ .net_read = .{ .socket_handle = cut.socket.handle, .data = &ended } })).net_read) |got| try testing.expectEqual(@as(usize, 0), got.data_len) else |_| {}
+
     // abort, last: the peer reads the end.
     net.abort(io, b.socket.handle);
     var end: [1][]u8 = .{&buffer};

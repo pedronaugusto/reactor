@@ -214,6 +214,7 @@ off every runtime's task counted by `reactor.fallbacks()`.
   `connect` binds a local address (`reuse_address` for a fixed port) or an
   interface, and makes a socket with no local end asked for unbound until
   it connects, so its port is picked per destination. Then `connect` with a timeout, a bounded `resolve`, `abort`,
+  `reset` (a close the peer reads as an error, never as the end),
   per-operation `Deadlines`, a `Receiver` whose idle connections hold no
   buffer, and `message`: a stream socket's sends and receives with their
   control data (POSIX), the kernel's own answers kept as their own errors

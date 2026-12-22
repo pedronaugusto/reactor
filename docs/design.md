@@ -285,8 +285,8 @@ Every failure, an allocation or a thread the system refuses, takes back what
 came before it: the threads made are joined and the memory freed, so there is
 no runtime that exists and does not run, and none half made for the caller to
 deinit. A program on the default options measured on an Apple M3 Max: `init`
-0.74 ms, `deinit` 0.1 ms, 11 MiB resident, where the stacks guarded at init and the warmed lane workers
-took 7, 1.8 and 5 ms and 16 MiB. The rest of that resident memory is the
+0.74 ms, its threads included, `deinit` 0.1 ms, 11 MiB resident; guarding every
+stack at init and warming the lane workers took 8.8 and 5 ms and 16 MiB. The rest of that resident memory is the
 tables sized by `max_tasks` (the loops' operation tables, task records), about
 half a KiB a task.
 

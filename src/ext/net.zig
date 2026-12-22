@@ -49,6 +49,7 @@ pub const listenPipe = pipe.listenPipe;
 pub const PipeListener = pipe.PipeListener;
 
 pub const abort = @import("net/abort.zig").abort;
+pub const reset = @import("net/reset.zig").reset;
 pub const Deadlines = @import("net/Deadlines.zig");
 pub const Receiver = @import("net/Receiver.zig");
 /// A stream socket's messages with their control data, the kernel's own
