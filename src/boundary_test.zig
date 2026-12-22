@@ -104,7 +104,7 @@ test "a wait of any span on a runtime ends by what it waits for, and a negative 
     try waitsAtTheEnds(io);
     // A sleep and a futex wait, each the runtime's own.
     try past.sleep(io);
-    var sleeping = io.concurrent(Io.Timeout.sleep, .{ longest, io }) catch return error.SkipZigTest;
+    var sleeping = try io.concurrent(Io.Timeout.sleep, .{ longest, io });
     try io.sleep(.fromMilliseconds(5), .awake);
     try testing.expectError(error.Canceled, sleeping.cancel(io));
     var word: u32 = 0;
