@@ -30,7 +30,10 @@ socket: Io.net.Socket.Handle,
 lent: ?u32 = null,
 /// The share of the pool `lent` goes back to, where a runtime's rings
 /// provide the buffers.
-native_state: if (builtin.target.os.tag == .linux) ?*Groups.Group else void = if (builtin.target.os.tag == .linux) null else {},
+native_state: if (builtin.target.os.tag == .linux) ?Native else void = if (builtin.target.os.tag == .linux) null else {},
+
+/// Where a buffer a runtime's ring provided goes back to.
+const Native = struct { group: *Groups.Group };
 
 /// Buffers of one length, all allocated at `init`, taken and given back
 /// from any thread without a lock.
@@ -206,7 +209,7 @@ fn provided(r: *Receiver, io: Io, groups: *Groups, timeout: Io.Timeout) NextErro
     aegis.assert.invariant(local < group.count, "local < group.count");
     const index = group.first + local;
     r.lent = index;
-    r.native_state = group;
+    r.native_state = .{ .group = group };
     return r.pool.buffer(index)[0..@intCast(cqe.res)];
 }
 
@@ -238,9 +241,9 @@ pub fn release(r: *Receiver, bytes: []const u8) void {
 fn giveBack(r: *Receiver) void {
     const index = r.lent orelse return;
     r.lent = null;
-    if (builtin.target.os.tag == .linux) if (r.native_state) |group| {
+    if (builtin.target.os.tag == .linux) if (r.native_state) |state| {
         r.native_state = null;
-        return group.give(r.pool.memory, r.pool.buffer_len, index - group.first);
+        return state.group.give(r.pool.memory, r.pool.buffer_len, index - state.group.first);
     };
     r.pool.give(index);
 }
