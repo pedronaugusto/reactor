@@ -63,18 +63,13 @@ pub const Record = struct {
 
     fn take(mailbox: *Mailbox) NextError!?Message {
         if (!mailbox.occupied) return error.Unexpected;
-        var message: Message = undefined;
-        mailbox.messages.pop(&message) catch |err| switch (err) {
-            // An empty ring holds no message: the overflow, else none, answers.
-            error.Empty => {
-                if (mailbox.overflow) {
-                    mailbox.overflow = false;
-                    return error.SystemResources;
-                }
-                return null;
-            },
-        };
-        return message;
+        if (mailbox.messages.pop()) |message| return message;
+        // An empty ring holds no message: the overflow, else none, answers.
+        if (mailbox.overflow) {
+            mailbox.overflow = false;
+            return error.SystemResources;
+        }
+        return null;
     }
 };
 
@@ -113,8 +108,7 @@ pub fn dispatch(table: *Notifications, key: usize, process: usize, code: usize) 
     defer held.deinit(system());
     const mailbox = held.value();
     if (!mailbox.occupied or key & generation_mask != mailbox.generation) return true;
-    var message: Message = .{ .code = @truncate(code), .process = @truncate(process) };
-    mailbox.messages.push(&message) catch {
+    mailbox.messages.push(.{ .code = @truncate(code), .process = @truncate(process) }) catch {
         mailbox.overflow = true;
     };
     record.arrived.broadcast(mailbox.io);

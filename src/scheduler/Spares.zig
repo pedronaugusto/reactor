@@ -82,17 +82,16 @@ pub fn Of(comptime Item: type) type {
             const state = held.value();
             if (state.idle + state.starting > state.waiting.len()) return true;
             if (state.threads.len() == sp.cap) return false;
-            var thread = std.Thread.spawn(.{ .stack_size = if (builtin.sanitize_thread) (std.Thread.SpawnConfig{}).stack_size else 512 << 10 }, body, .{ context, null }) catch return false;
-            state.threads.append(&thread) catch aegis.assert.never("fewer threads than `cap`, checked above");
+            const thread = std.Thread.spawn(.{ .stack_size = if (builtin.sanitize_thread) (std.Thread.SpawnConfig{}).stack_size else 512 << 10 }, body, .{ context, null }) catch return false;
+            state.threads.append(thread) catch aegis.assert.never("fewer threads than `cap`, checked above");
             state.starting += 1;
             return true;
         }
 
         /// Hands processor `p` to the next thread that waits; `reserve` promised one.
         pub fn post(sp: *Spares, p: *Item) void {
-            var pointer = p;
             var held = sp.state.acquireUncancelable(system());
-            held.value().waiting.append(&pointer) catch aegis.assert.invariant(false, "a processor was posted that no spare was promised for");
+            held.value().waiting.append(p) catch aegis.assert.invariant(false, "a processor was posted that no spare was promised for");
             _ = sp.signal.fetchAddWrapping(.fromRaw(1), .release);
             held.deinit(system());
             sp.signal.wake(system(), 1);
@@ -110,29 +109,25 @@ pub fn Of(comptime Item: type) type {
             if (fresh) state.starting -= 1;
             state.idle += 1;
             while (true) {
-                var p: *Item = undefined;
-                state.waiting.pop(&p) catch |err| switch (err) {
-                    // No processor yet: the thread waits for one, unless stopping.
-                    error.Empty => {
-                        // Read before `stopping`: a stop raises that first and
-                        // moves the signal after, so one missed below has not
-                        // moved the signal yet, and the wait sees it move.
-                        const seen = sp.signal.load(.acquire);
-                        if (stopping.raised(.acquire)) {
-                            state.idle -= 1;
-                            held.deinit(system());
-                            return null;
-                        }
-                        if (builtin.is_test) if (window_for_test.load(.acquire)) |window| window();
-                        held.deinit(system());
-                        sp.signal.waitUncancelable(system(), seen);
-                        held = sp.state.acquireUncancelable(system());
-                        continue;
-                    },
-                };
-                state.idle -= 1;
+                if (state.waiting.pop()) |p| {
+                    state.idle -= 1;
+                    held.deinit(system());
+                    return p;
+                }
+                // No processor yet: the thread waits for one, unless stopping.
+                // Read before `stopping`: a stop raises that first and moves
+                // the signal after, so one missed below has not moved the
+                // signal yet, and the wait sees it move.
+                const seen = sp.signal.load(.acquire);
+                if (stopping.raised(.acquire)) {
+                    state.idle -= 1;
+                    held.deinit(system());
+                    return null;
+                }
+                if (builtin.is_test) if (window_for_test.load(.acquire)) |window| window();
                 held.deinit(system());
-                return p;
+                sp.signal.waitUncancelable(system(), seen);
+                held = sp.state.acquireUncancelable(system());
             }
         }
 
@@ -150,11 +145,7 @@ pub fn Of(comptime Item: type) type {
         fn started(sp: *Spares) ?std.Thread {
             var held = sp.state.acquireUncancelable(system());
             defer held.deinit(system());
-            var thread: std.Thread = undefined;
-            held.value().threads.pop(&thread) catch |err| switch (err) {
-                error.Empty => return null,
-            };
-            return thread;
+            return held.value().threads.pop();
         }
     };
 }
