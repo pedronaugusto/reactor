@@ -48,7 +48,6 @@ pub const Pool = struct {
     links: []aegis.Atomic(Link),
     /// The free buffers, linked through `links`.
     free: FreeList = .{},
-    lengths: []u32,
     groups: if (builtin.target.os.tag == .linux) ?Groups else void = if (builtin.target.os.tag == .linux) null else {},
     fixed: if (builtin.target.os.tag == .linux) ?Registrations else void = if (builtin.target.os.tag == .linux) null else {},
     receivers: aegis.Atomic(Receivers) = .init(.fromRaw(0)),
@@ -72,9 +71,7 @@ pub const Pool = struct {
         errdefer gpa.free(memory);
         const links = try gpa.alloc(aegis.Atomic(Link), options.buffers);
         errdefer gpa.free(links);
-        const lengths = try gpa.alloc(u32, options.buffers);
-        errdefer gpa.free(lengths);
-        var p: Pool = .{ .memory = memory, .buffer_len = options.buffer_len.raw(), .links = links, .lengths = lengths };
+        var p: Pool = .{ .memory = memory, .buffer_len = options.buffer_len.raw(), .links = links };
         if (options.registered) {
             if (builtin.target.os.tag != .linux) return error.Unsupported;
             p.fixed = try Registrations.init(gpa, io, memory);
@@ -96,7 +93,6 @@ pub const Pool = struct {
             if (p.groups) |*groups| groups.deinit(gpa, io);
             if (p.fixed) |*fixed| fixed.deinit(gpa, io);
         }
-        gpa.free(p.lengths);
         gpa.free(p.memory);
         gpa.free(p.links);
         p.* = undefined;

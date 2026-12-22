@@ -7,12 +7,10 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const linux = std.os.linux;
 const BufferRing = @import("../../../sys/BufferRing.zig");
-const Uring = @import("../../../backend/Uring.zig");
 const Scheduler = @import("../../../Scheduler.zig");
 const native = @import("../../native.zig");
 
 pub const Group = struct {
-    ring: *Uring,
     owner: *Scheduler.Processor,
     /// The provided buffer ring a buffer is given back to; a buffer may be
     /// released from any worker, so its publication is serialized.
@@ -62,7 +60,7 @@ pub fn init(gpa: Allocator, io: Io, memory: []u8, length: aegis.units.Bytes(u32)
             error.Unexpected => return error.Unexpected,
         };
         const br = registration.br;
-        g.* = .{ .ring = ring, .owner = p, .ring_buffers = .init(br), .registration = registration, .id = id, .entries = entries, .first = first, .count = count };
+        g.* = .{ .owner = p, .ring_buffers = .init(br), .registration = registration, .id = id, .entries = entries, .first = first, .count = count };
         linux.IoUring.buf_ring_init(br);
         for (0..count) |i| {
             const from = length.convert(usize).mul(@as(usize, first) + i) catch aegis.assert.never("`memory` holds every buffer, so their offsets fit a usize");
