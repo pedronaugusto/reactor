@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.4] - 2026-12-22
+
 ### Fixed
 
 - A burst of ready tasks reaches every sleeping worker it has work for, whether a task or a thread outside the runtime started it. A wake goes to a worker no other wake is on its way to, and a worker that finds more than it runs next wakes another; the pushes of a burst all woke the same worker, and tasks that only compute then ran one after another while the rest slept. A worker going to sleep as tasks are queued on another either sees them or is woken for them: on x86 it could do neither, and slept until that worker was free or another wake came.
