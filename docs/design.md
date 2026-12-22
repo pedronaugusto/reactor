@@ -95,6 +95,16 @@ runs next, it wakes another idle processor, which does the same. A processor
 about to wait looks at the other queues once more after it has said it is idle,
 for a task pushed while it still counted as looking.
 
+On x86 a push can still pass a processor going idle at that moment. A push
+publishes the queue's tail with a release store and then reads the idle count;
+the store may sit in the core's store buffer while the other processor counts
+itself idle and takes that last look. The task then waits for its own
+processor, or for the next wake. aarch64 keeps the two in order.
+`scheduler/wake_model_test.zig` searches every order of the two sides under
+x86's memory model: the release store can be missed, a sequentially consistent
+one cannot. That one is a locked instruction on every push, so it waits for a
+measurement.
+
 Everything several threads write sits on lines of its own: the queues' heads,
 tails and slots, a processor's inboxes and flags, the scheduler's counters.
 On a two-thread runtime, a thief reading a queue that shared a line with a
