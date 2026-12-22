@@ -537,6 +537,9 @@ test "reset of a connection its peer reset closes it" {
     net.reset(io, (try listener.accept(io)).socket);
     try io.sleep(.fromMilliseconds(10), .awake);
     net.reset(io, stream.socket);
+    if (builtin.target.os.tag == .windows) return;
+    const posix = std.posix;
+    try testing.expectEqual(posix.E.BADF, posix.errno(posix.system.fcntl(stream.socket.handle, posix.F.GETFD, @as(usize, 0))));
 }
 
 // Receiver
