@@ -166,7 +166,7 @@ pub fn awaitAsync(borrowed: Io, batch: *Io.Batch) Io.Cancelable!void {
 }
 
 pub fn awaitConcurrent(borrowed: Io, batch: *Io.Batch, timeout: Io.Timeout) Io.Batch.AwaitConcurrentError!void {
-    const t = Scheduler.current() orelse return borrowed.vtable.batchAwaitConcurrent(borrowed.userdata, batch, timeout);
+    const t = Scheduler.current() orelse return borrowed.vtable.batchAwaitConcurrent(borrowed.userdata, batch, aegis.units.clampTimeout(timeout));
     if (idle(batch)) return;
     if (t.takeCancel()) return takeBack(batch, error.Canceled);
     if (try awaitSingle(batch, timeout)) return;

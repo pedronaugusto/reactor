@@ -48,7 +48,7 @@ pub const Record = struct {
     pub const NextError = error{ Timeout, SystemResources, Unexpected } || Io.Cancelable;
 
     pub fn next(record: *Record, io: Io, timeout: Io.Timeout) NextError!Message {
-        const deadline = timeout.toDeadline(io);
+        const deadline = aegis.units.clampTimeout(timeout).toDeadline(io);
         var held = record.mailbox.acquireUncancelable(system());
         defer held.deinit(system());
         while (true) {

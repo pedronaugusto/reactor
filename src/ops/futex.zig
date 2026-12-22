@@ -187,7 +187,7 @@ fn waitThread(b: *Bucket, ptr: *const u32, expected: u32, timeout: Io.Timeout, c
     held.deinit();
     const sys = Scheduler.system();
     const outcome: Waited(cancelable) = if (cancelable)
-        w.word.waitTimeout(sys, .waiting, timeout.toDeadline(sys))
+        w.word.waitTimeout(sys, .waiting, aegis.units.clampTimeout(timeout).toDeadline(sys))
     else
         w.word.waitUncancelable(sys, .waiting);
     held = b.acquire();

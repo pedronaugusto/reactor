@@ -6,11 +6,14 @@ const reactor = @import("reactor");
 
 pub fn main() void {
     _ = &reactor.Runtime.init;
+    _ = &reactor.Runtime.deinit;
     _ = &reactor.Runtime.io;
     _ = &reactor.Loop.init;
     _ = &reactor.Loop.run;
     _ = &reactor.wait;
     _ = &reactor.Wake.init;
     _ = &reactor.net.connect;
+    _ = &reactor.net.reset;
+    _ = &reactor.net.pipe.readPipe;
     _ = std;
 }

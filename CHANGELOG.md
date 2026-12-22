@@ -9,8 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Breaking
 
 - `Runtime.start`, `Runtime.stop` and `Runtime.StartError` are gone: `Runtime.init` starts the runtime, so its `io()` works when `init` returns, `Runtime.deinit` stops and joins its threads, and `Runtime.InitError` names every failure. A failed `init` undoes itself and leaves nothing to `deinit`. Delete the `start` after `init`, and the `stop` before `deinit`.
-- `concurrentWith` is `concurrent(io, function, args, options)`, its options last: write `reactor.concurrent(io, f, args, options)` where `reactor.concurrentWith(io, options, f, args)` was.
-- `net.pipe.readPipeWithin` is `net.pipe.readPipe`, and takes an `Io.Timeout`, as every other wait does, where it took a span; its errors are `net.pipe.ReadPipeError`. Write `readPipe(io, pipe, buffer, .{ .duration = .{ .raw = span, .clock = .awake } })` where `readPipeWithin(io, pipe, buffer, span)` was, or a deadline.
+- `concurrentWith` is `concurrent(io, function, args, options)`, its options last: write `reactor.concurrentWith(io, options, f, args)` as `reactor.concurrent(io, f, args, options)`.
+- `net.pipe.readPipeWithin` is `net.pipe.readPipe`, and takes an `Io.Timeout`, as every other wait does; its errors are `net.pipe.ReadPipeError`. Write `readPipeWithin(io, pipe, buffer, span)` as `readPipe(io, pipe, buffer, .{ .duration = .{ .raw = span, .clock = .awake } })`, or give a deadline.
 - `net.Receiver.Pool.lengths` and a receive group's `ring` are gone: nothing read them.
 
 ### Added
@@ -19,6 +19,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A wait takes an `Io.Timeout` of any span: one longer than the clock counts waits as `.none` does, and a negative one has passed, at every wait of reactor's and of a runtime's `Io`.
 - On Linux a `Runtime.init` refused for memory frees its processors when the table of its open files is what could not be allocated.
 
 ## [0.10.4] - 2026-12-22

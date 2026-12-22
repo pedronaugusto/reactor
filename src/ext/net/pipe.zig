@@ -61,7 +61,7 @@ pub fn connectPipe(io: Io, path: []const u8, options: ConnectOptions) ConnectErr
 fn connectWindows(sys: system.System, io: Io, path: []const u8, options: ConnectOptions) ConnectError!OwnedFile {
     var buffer: [max_path:0]u16 = undefined;
     const name = try pipeName(path, &buffer);
-    const deadline = options.timeout.toTimestamp(io);
+    const deadline = aegis.units.clampTimeout(options.timeout).toTimestamp(io);
     while (true) {
         try io.checkCancel();
         const handle = sys.call(.pipe_create_file, .{ name, pipe_windows.generic_read | pipe_windows.generic_write, 0, null, pipe_windows.open_existing, pipe_windows.file_flag_overlapped, null });

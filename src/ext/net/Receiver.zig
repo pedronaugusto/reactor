@@ -144,7 +144,7 @@ pub fn next(r: *Receiver, io: Io, timeout: Io.Timeout) NextError![]const u8 {
     try io.checkCancel();
     r.giveBack();
     if (builtin.target.os.tag == .linux) if (r.pool.groups) |*groups| return r.provided(io, groups, timeout);
-    const deadline = timeout.toDeadline(io);
+    const deadline = aegis.units.clampTimeout(timeout).toDeadline(io);
     // Under a hooked `Io` (`reactor.testing`) its sockets are not the
     // system's: the `Io` reads, and waits, itself.
     const sys = door.of(io) orelse return r.through(io, deadline);

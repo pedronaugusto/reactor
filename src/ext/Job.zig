@@ -11,6 +11,7 @@ const Job = @This();
 
 const builtin = @import("builtin");
 const std = @import("std");
+const aegis = @import("aegis");
 const seam = @import("seam");
 const Io = std.Io;
 const clock = @import("../clock.zig");
@@ -104,7 +105,7 @@ pub fn next(j: *Job, io: Io, timeout: Io.Timeout) NextError!Message {
     // A canceled task gets Canceled whether or not a message is waiting, as std's operations
     // do (Threaded's `Syscall.start`): a loop on a job's messages is still canceled.
     try io.checkCancel();
-    const deadline = timeout.toDeadline(io);
+    const deadline = aegis.units.clampTimeout(timeout).toDeadline(io);
     if (j.record) |record| {
         while (true) {
             const message = try record.next(io, deadline);

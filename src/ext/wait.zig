@@ -205,7 +205,8 @@ pub fn wait(io: Io, what: Waitable, timeout: Io.Timeout) WaitError!void {
 /// `timeout` passes. At most `max` members. Under a hooked `Io`
 /// (`reactor.testing`) a wake is waited on through that `Io`'s futex, and
 /// any other member is `Unsupported`: none is a handle of that `Io`'s.
-pub fn waitAny(io: Io, set: []const Waitable, timeout: Io.Timeout) WaitError!usize {
+pub fn waitAny(io: Io, set: []const Waitable, asked: Io.Timeout) WaitError!usize {
+    const timeout = aegis.units.clampTimeout(asked);
     assert(set.len > 0, "set.len > 0");
     assert(set.len <= max, "set.len <= max");
     // A canceled task gets Canceled whether or not a member is ready, as std's operations

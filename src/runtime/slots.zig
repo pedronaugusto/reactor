@@ -4,6 +4,7 @@
 //! calls back into its `Io` (vtable/route.zig).
 const builtin = @import("builtin");
 const std = @import("std");
+const aegis = @import("aegis");
 const crash = @import("../sys/crash.zig");
 const Io = std.Io;
 const Alignment = std.mem.Alignment;
@@ -382,8 +383,9 @@ fn clockResolution(userdata: ?*anyopaque, c: Io.Clock) Io.Clock.ResolutionError!
     };
 }
 
-fn sleep(userdata: ?*anyopaque, timeout: Io.Timeout) Io.Cancelable!void {
+fn sleep(userdata: ?*anyopaque, asked: Io.Timeout) Io.Cancelable!void {
     const r = Core.of(userdata);
+    const timeout = aegis.units.clampTimeout(asked);
     const p = Scheduler.processor() orelse return r.lanes.borrowedIo().vtable.sleep(r.lanes.borrowedIo().userdata, timeout);
     const deadline = perform.deadline(p, timeout) orelse return futexWaitForever(r);
     switch (deadline.clock) {

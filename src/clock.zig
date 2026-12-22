@@ -20,22 +20,21 @@ pub const Span = aegis.units.Duration(.nanosecond, u64);
 /// starts at zero and ends 584 years on: a negative stamp is the start and
 /// one beyond the end is the end, which no wait reaches.
 pub fn awakeOf(t: Io.Timestamp) Awake {
-    return Awake.fromTimestamp(t, .exact) catch if (t.compare(.lt, .zero)) .fromRaw(0) else .fromRaw(std.math.maxInt(u64));
+    return Awake.fromTimestampClamped(t, .exact);
 }
 
 /// A span from std's duration, on the same terms: negative is zero and
 /// beyond the end is the end.
 pub fn spanOf(d: Io.Duration) Span {
-    return Span.fromIoDuration(d, .exact) catch if (Signed.fromIoDuration(d, .exact).compare(.fromRaw(0)) == .lt) .fromRaw(0) else .fromRaw(std.math.maxInt(u64));
+    return Span.fromIoDurationClamped(d, .exact);
 }
 
-/// A length of time either way, as std's durations are: what `spanOf` reads
-/// the sign of.
+/// A length of time either way, as std's durations are.
 pub const Signed = aegis.units.Duration(.nanosecond, i96);
 
 /// Whether `left`, a span still to wait, is spent: zero or less.
 pub fn spent(left: Io.Duration) bool {
-    return Signed.fromIoDuration(left, .exact).compare(.fromRaw(0)) != .gt;
+    return !Signed.fromIoDuration(left, .exact).isPositive();
 }
 
 /// `then`, read on some clock whose time is `now`, as a point of the awake
@@ -65,7 +64,7 @@ pub fn tickDown(at: Awake) Tick {
 /// The nanoseconds a tick begins at, or the end of the timeline when the
 /// tick lies beyond it.
 pub fn awakeAt(tick: Tick) Awake {
-    return tick.convert(.nanosecond, u64, .exact) catch .fromRaw(std.math.maxInt(u64));
+    return .fromSinceEpoch(tick.sinceEpoch().convertClamped(.nanosecond, u64, .exact));
 }
 
 /// A span as the two fields of a C `timespec`: whole seconds, then the

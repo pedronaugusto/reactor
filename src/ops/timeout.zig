@@ -1,6 +1,7 @@
 //! Bounded operations over any Io: a native batch where supported, else
 //! an operation raced against a timer. Both tasks end before storage leaves.
 const std = @import("std");
+const aegis = @import("aegis");
 const Io = std.Io;
 
 pub const Error = Io.Cancelable || Io.ConcurrentError || error{Timeout};
@@ -9,7 +10,7 @@ pub const Error = Io.Cancelable || Io.ConcurrentError || error{Timeout};
 /// timer is delivered first. A Timeout leaves no operation holding storage.
 pub fn operate(io: Io, operation: Io.Operation, timeout: Io.Timeout) Error!Io.Operation.Result {
     if (timeout == .none) return io.operate(operation);
-    const deadline = timeout.toDeadline(io);
+    const deadline = aegis.units.clampTimeout(timeout).toDeadline(io);
     return io.operateTimeout(operation, deadline) catch |err| switch (err) {
         error.ConcurrencyUnavailable => race(io, operation, deadline),
         else => |e| e,

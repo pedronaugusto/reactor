@@ -304,11 +304,12 @@ pub fn sleep(at: Io.Clock.Timestamp) error{ Canceled, SystemResources }!void {
     };
 }
 
-/// `timeout` as a deadline on `p`'s clocks; null for `.none`.
+/// `timeout` as a deadline on `p`'s clocks; null for `.none`. A span of any
+/// length or sign is a caller's: one past the clock's range is its end.
 pub fn deadline(p: *Processor, timeout: Io.Timeout) ?Io.Clock.Timestamp {
     return switch (timeout) {
         .none => null,
-        .duration => |d| .{ .clock = d.clock, .raw = p.loop.clock.now(d.clock).addDuration(d.raw) },
+        .duration => |d| .{ .clock = d.clock, .raw = p.loop.clock.now(d.clock).addDuration(aegis.units.clampSpan(d.raw)) },
         .deadline => |d| d,
     };
 }

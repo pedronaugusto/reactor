@@ -147,7 +147,7 @@ pub fn next(s: *Signals, io: Io, timeout: Io.Timeout) NextError!Signal {
     // do (Threaded's `Syscall.start`): a loop on signals that keep coming is still canceled.
     try io.checkCancel();
     const l = s.listener;
-    const deadline = timeout.toDeadline(io);
+    const deadline = aegis.units.clampTimeout(timeout).toDeadline(io);
     while (true) {
         if (l.take()) |sig| return sig;
         wait.wait(io, .{ .wake = &l.wake }, deadline) catch |err| return switch (err) {

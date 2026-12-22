@@ -5,6 +5,7 @@
 //! caller unbounded, and the result says so. (`Io.Threaded` cannot be
 //! given the timeout itself: Zig 0.17's panics on one.)
 const std = @import("std");
+const aegis = @import("aegis");
 const builtin = @import("builtin");
 const options_file = @import("options.zig");
 const seam = @import("seam");
@@ -57,7 +58,9 @@ fn onTask(core: *Core) bool {
     return native.taskRuntime(core);
 }
 
-pub fn connect(io: Io, address: *const net.IpAddress, options: Options) Error!Connected {
+pub fn connect(io: Io, address: *const net.IpAddress, asked: Options) Error!Connected {
+    var options = asked;
+    options.timeout = aegis.units.clampTimeout(asked.timeout);
     const own_socket = options.local_address != null or !options.interface.isNone() or options.reuse_address or options.socket.beforeConnect();
     var connected = if (own_socket) try made(io, address, options) else try throughIo(io, address, options);
     // The options are set on the stream before its owner is handed back:

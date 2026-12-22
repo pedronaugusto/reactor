@@ -11,7 +11,7 @@ pub const KernelTime = aegis.units.Instant(.any, .nanosecond, u64);
 /// `t` on its clock: before the clock's zero is its zero, and past what
 /// sixty-four bits hold is the end, which no timer reaches.
 pub fn of(t: Io.Timestamp) KernelTime {
-    return KernelTime.fromTimestamp(t, .exact) catch if (t.compare(.lt, .zero)) .fromRaw(0) else .fromRaw(std.math.maxInt(u64));
+    return KernelTime.fromTimestampClamped(t, .exact);
 }
 
 /// The time on `clock` now.

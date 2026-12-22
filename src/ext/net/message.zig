@@ -27,6 +27,7 @@
 //! takes no `MSG_DONTWAIT` there.
 const builtin = @import("builtin");
 const std = @import("std");
+const aegis = @import("aegis");
 const Io = std.Io;
 
 const system = @import("system.zig");
@@ -63,12 +64,12 @@ pub const send = if (is_windows) @compileError("socket messages are POSIX's") el
 pub const max_pieces = system.max_pieces;
 
 fn receivePosix(io: Io, socket: Io.net.Socket.Handle, data: []const []u8, control: []u8, options: Receive) Error!Received {
-    const sys = system.of(io) orelse return receiveThrough(io, socket, data, control, options.timeout);
+    const sys = system.of(io) orelse return receiveThrough(io, socket, data, control, aegis.units.clampTimeout(options.timeout));
     // A canceled task gets Canceled whether or not a message is waiting, as std's operations
     // do (Threaded's `Syscall.start`): a loop on a peer that keeps sending is still canceled,
     // and on a runtime pays for each turn from its budget.
     try io.checkCancel();
-    const deadline = options.timeout.toDeadline(io);
+    const deadline = aegis.units.clampTimeout(options.timeout).toDeadline(io);
     // The socket ended the last wait for new keys: a stop found again then
     // hides the socket's end or a failure.
     var socket_first = false;
@@ -89,10 +90,10 @@ fn receivePosix(io: Io, socket: Io.net.Socket.Handle, data: []const []u8, contro
 }
 
 fn sendPosix(io: Io, socket: Io.net.Socket.Handle, data: []const []const u8, control: []const u8, timeout: Io.Timeout) Error!usize {
-    const sys = system.of(io) orelse return sendThrough(io, socket, data, control, timeout);
+    const sys = system.of(io) orelse return sendThrough(io, socket, data, control, aegis.units.clampTimeout(timeout));
     // As a receive: a loop on a socket that always has room is still canceled.
     try io.checkCancel();
-    const deadline = timeout.toDeadline(io);
+    const deadline = aegis.units.clampTimeout(timeout).toDeadline(io);
     while (true) {
         if (try sys.call(.message_send, .{ socket, data, control })) |sent| return sent;
         try sys.call(.wait, .{ io, system.Waitable{ .writable = socket }, deadline });
