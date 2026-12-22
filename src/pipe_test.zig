@@ -18,6 +18,10 @@ fn skipOffWindows() !void {
     if (builtin.target.os.tag != .windows) return error.SkipZigTest;
 }
 
+fn within(span: Io.Duration) Io.Timeout {
+    return .{ .duration = .{ .raw = span, .clock = .awake } };
+}
+
 /// A pipe name of this run's own, so runs side by side do not meet.
 fn uniqueName(io: Io, buffer: []u8) []const u8 {
     var random: [8]u8 = undefined;
@@ -30,6 +34,8 @@ test "off Windows a named pipe is NamedPipeUnsupported, and a read of one unboun
     const io = testing.io;
     try testing.expectError(error.NamedPipeUnsupported, net.connectPipe(io, "\\\\.\\pipe\\x", .{}));
     try testing.expectError(error.NamedPipeUnsupported, net.listenPipe(io, "\\\\.\\pipe\\x", .{ .security = .token_default }));
+    var buffer: [8]u8 = undefined;
+    try testing.expectEqual(pipe.Readiness.unbounded, try pipe.readPipe(io, .stdin(), &buffer, .none));
 }
 
 const Served = struct {
@@ -172,7 +178,7 @@ test "off a runtime a pipe's readiness wait is unbounded, and a deadline ends it
     defer connected.deinit(io);
     const client = connected.borrow().*;
     var buffer: [8]u8 = undefined;
-    try testing.expectEqual(pipe.Readiness.unbounded, try pipe.readPipeWithin(io, client, &buffer, .fromMilliseconds(10)));
+    try testing.expectEqual(pipe.Readiness.unbounded, try pipe.readPipe(io, client, &buffer, within(.fromMilliseconds(10))));
     // A deadline ends a read off a runtime too, by the Io's own cancel.
     var watch: net.Deadlines.Watch = .initPipe(client);
     var data: [1][]u8 = .{&buffer};
@@ -212,10 +218,15 @@ test "on the IOCP runtime a pipe speaks, and a read waits a bounded time without
     defer accepted.deinit(io);
     const conn = accepted.borrow().*;
     var buffer: [8]u8 = undefined;
-    try testing.expectEqual(pipe.Readiness.timed_out, try pipe.readPipeWithin(io, client, &buffer, .fromMilliseconds(20)));
+    try testing.expectEqual(pipe.Readiness.timed_out, try pipe.readPipe(io, client, &buffer, within(.fromMilliseconds(20))));
     try conn.writeStreamingAll(io, "ok");
-    const got = try pipe.readPipeWithin(io, client, &buffer, .fromSeconds(5));
+    const got = try pipe.readPipe(io, client, &buffer, within(.fromSeconds(5)));
     try testing.expectEqualStrings("ok", buffer[0..got.ready]);
+    // A deadline that has passed waits for nothing, and none waits for bytes.
+    try testing.expectEqual(pipe.Readiness.timed_out, try pipe.readPipe(io, client, &buffer, .{ .deadline = .now(io, .awake) }));
+    try conn.writeStreamingAll(io, "on");
+    const rest = try pipe.readPipe(io, client, &buffer, .none);
+    try testing.expectEqualStrings("on", buffer[0..rest.ready]);
 }
 
 test "on the IOCP runtime a server's disconnect ends its client's stream: a read is the end, a write a broken pipe" {

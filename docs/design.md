@@ -264,7 +264,7 @@ a door into the server, and refuses clients of other machines.
 A pipe's deadlines are kept where each operation carries its own, on a
 runtime. Elsewhere `Deadlines.operate` races the operation against its
 deadline and ends it by the `Io`'s own cancel, which std's wait on an
-overlapped call expects; nothing cancels it from outside. `pipe.readPipeWithin` is the
+overlapped call expects; nothing cancels it from outside. `pipe.readPipe` is the
 bounded wait for bytes a connection's idle check needs, on a runtime;
 elsewhere it says `unbounded`.
 

@@ -269,7 +269,7 @@ fn control(io: Io, file: Io.File, code: windows.CTL_CODE) Io.Cancelable!windows.
     return result.device_io_control.u.Status;
 }
 
-/// What `readPipeWithin` found.
+/// What `readPipe` found.
 pub const Readiness = union(enum) {
     /// Bytes came, this many into the buffer; 0 is the pipe's end.
     ready: usize,
@@ -279,20 +279,22 @@ pub const Readiness = union(enum) {
     unbounded,
 };
 
-/// A read of `pipe` into `buffer` that waits up to `timeout` for bytes,
+pub const ReadPipeError = Io.Cancelable || Io.Operation.FileReadStreaming.Error;
+
+/// A read of `pipe` into `buffer` that waits until `timeout` for bytes,
 /// and ends nothing when none come: on a runtime the read carries its own
 /// deadline into the port, and what it took before that is the caller's.
 /// Any other `Io` waits on an overlapped call only until it ends, so it
 /// says `unbounded`.
-pub fn readPipeWithin(io: Io, pipe: Io.File, buffer: []u8, timeout: Io.Duration) (Io.Cancelable || Io.Operation.FileReadStreaming.Error)!Readiness {
+pub fn readPipe(io: Io, pipe: Io.File, buffer: []u8, timeout: Io.Timeout) ReadPipeError!Readiness {
     if (!supported) return .unbounded;
     return readWindows(io, pipe, buffer, timeout);
 }
 
-fn readWindows(io: Io, pipe: Io.File, buffer: []u8, timeout: Io.Duration) (Io.Cancelable || Io.Operation.FileReadStreaming.Error)!Readiness {
+fn readWindows(io: Io, pipe: Io.File, buffer: []u8, timeout: Io.Timeout) ReadPipeError!Readiness {
     if (native.runtimeOf(io) == null) return .unbounded;
     const data: [1][]u8 = .{buffer};
-    const result = io.operateTimeout(.{ .file_read_streaming = .{ .file = pipe, .data = &data } }, .{ .duration = .{ .raw = timeout, .clock = .awake } }) catch |err| return switch (err) {
+    const result = io.operateTimeout(.{ .file_read_streaming = .{ .file = pipe, .data = &data } }, timeout) catch |err| return switch (err) {
         error.Canceled => error.Canceled,
         error.Timeout => .timed_out,
         error.ConcurrencyUnavailable => .unbounded,

@@ -339,7 +339,7 @@ fn everyEntry(base: Io) !void {
     try testing.expectError(error.NamedPipeUnsupported, never.accept(io));
     const as_file: Io.File = .{ .handle = c.socket.handle, .flags = .{ .nonblocking = false } };
     net.pipe.disconnect(io, as_file);
-    try testing.expect(try net.pipe.readPipeWithin(io, as_file, &buffer, .fromMilliseconds(1)) == .unbounded);
+    try testing.expect(try net.pipe.readPipe(io, as_file, &buffer, .{ .duration = .{ .raw = .fromMilliseconds(1), .clock = .awake } }) == .unbounded);
 
     // abort, last: the peer reads the end.
     net.abort(io, b.socket.handle);

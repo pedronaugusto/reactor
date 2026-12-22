@@ -10,6 +10,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `Runtime.start`, `Runtime.stop` and `Runtime.StartError` are gone: `Runtime.init` starts the runtime, so its `io()` works when `init` returns, `Runtime.deinit` stops and joins its threads, and `Runtime.InitError` names every failure. A failed `init` undoes itself and leaves nothing to `deinit`. Delete the `start` after `init`, and the `stop` before `deinit`.
 - `concurrentWith` is `concurrent(io, function, args, options)`, its options last: write `reactor.concurrent(io, f, args, options)` where `reactor.concurrentWith(io, options, f, args)` was.
+- `net.pipe.readPipeWithin` is `net.pipe.readPipe`, and takes an `Io.Timeout`, as every other wait does, where it took a span; its errors are `net.pipe.ReadPipeError`. Write `readPipe(io, pipe, buffer, .{ .duration = .{ .raw = span, .clock = .awake } })` where `readPipeWithin(io, pipe, buffer, span)` was, or a deadline.
 
 ### Fixed
 
