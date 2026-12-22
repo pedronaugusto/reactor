@@ -270,7 +270,7 @@ elsewhere it says `unbounded`.
 
 ## Workers
 
-A runtime started without `workers` runs the logical CPUs less one, and on Darwin a quarter of them. The kernel's loopback path there costs more per message with more threads in it (a thread for each socket plateaus at ~165k 64-byte round trips a second however many there are; system time per message on 15 workers was twice that on 4), so tasks that talk to each other through sockets run faster on a few workers, while arithmetic-only tasks scale to every CPU. The quarter is measured on one machine (Apple M3 Max, 16 CPUs): 2 to 4 workers were best for sockets, 15 for arithmetic.
+A runtime made without `workers` runs the logical CPUs less one, and on Darwin a quarter of them. The kernel's loopback path there costs more per message with more threads in it (a thread for each socket plateaus at ~165k 64-byte round trips a second however many there are; system time per message on 15 workers was twice that on 4), so tasks that talk to each other through sockets run faster on a few workers, while arithmetic-only tasks scale to every CPU. The quarter is measured on one machine (Apple M3 Max, 16 CPUs): 2 to 4 workers were best for sockets, 15 for arithmetic.
 
 ## Startup and executor capacity
 
@@ -285,10 +285,11 @@ Every failure, an allocation or a thread the system refuses, takes back what
 came before it: the threads made are joined and the memory freed, so there is
 no runtime that exists and does not run, and none half made for the caller to
 deinit. A program on the default options measured on an Apple M3 Max: `init`
-0.74 ms, its threads included, `deinit` 0.1 ms, 11 MiB resident; guarding every
-stack at init and warming the lane workers took 8.8 and 5 ms and 16 MiB. The rest of that resident memory is the
-tables sized by `max_tasks` (the loops' operation tables, task records), about
-half a KiB a task.
+0.74 ms, its threads included, `deinit` 0.1 ms, 11 MiB resident; with every
+stack guarded at init and the lane workers warmed there, `init` took 8.8 ms,
+`deinit` 5 ms, and 16 MiB were resident. The rest of that resident memory is
+the tables sized by `max_tasks` (the loops' operation tables, task records),
+about half a KiB a task.
 
 An owned lane grows before a call starts on it to two threads for each call
 it runs (the call's own, and one a cancel of it runs on) and three more (two
