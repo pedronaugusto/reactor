@@ -55,7 +55,7 @@ pub fn netWriteFile(userdata: ?*anyopaque, socket: net.Socket.Handle, header: []
         if (size <= file_reader.pos) return error.EndOfStream;
         count = @min(count, size - file_reader.pos);
     }
-    const r = Core.running(userdata);
+    const r = Core.of(userdata);
     const in_blocking_mode = try sendfile.blocking(socket);
     const handle = file_reader.file.handle;
     while (true) {

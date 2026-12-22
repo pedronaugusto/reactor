@@ -15,8 +15,6 @@ fn init(r: *Runtime) !void {
         error.BackendUnavailable => return error.SkipZigTest,
         else => return err,
     };
-    errdefer r.deinit();
-    try r.start();
 }
 
 test "R1 native child wait uses no inline wait lane" {
@@ -85,21 +83,20 @@ fn idleStopGuard(done: *std.atomic.Value(bool)) void {
 }
 test "R1 stopping idle ring workers needs no subsequent source poll" {
     if (builtin.target.os.tag != .linux) return error.SkipZigTest;
-    var r: Runtime = undefined;
-    r.init(testing.allocator, .{ .workers = 2, .backend = .io_uring, .max_tasks = 16 }) catch |err| switch (err) {
-        error.BackendUnavailable => return error.SkipZigTest,
-        else => return err,
-    };
-    defer r.deinit();
     var done = std.atomic.Value(bool).init(false);
     const guard = try std.Thread.spawn(.{}, idleStopGuard, .{&done});
     defer {
         done.store(true, .release);
         guard.join();
     }
-    try r.start();
+    var r: Runtime = undefined;
+    r.init(testing.allocator, .{ .workers = 2, .backend = .io_uring, .max_tasks = 16 }) catch |err| switch (err) {
+        error.BackendUnavailable => return error.SkipZigTest,
+        else => return err,
+    };
+    // Ends the workers while they sleep, before the guard's time is up.
+    defer r.deinit();
     try testing.io.sleep(.fromMilliseconds(10), .awake);
-    r.stop();
 }
 
 test "R1 Linux dialing binds an interface without Threaded name lookup" {
@@ -119,28 +116,13 @@ fn groupDeep(io: Io) void {
     var address: usize = 0;
     _ = deepPark(io, &address) catch @panic("group member sleep failed");
 }
-fn wakeStoppingWorkers(r: *Runtime) void {
-    // The deliberately broken before revision queues its shutdown message
-    // without submitting it. Keep that independent bug out of group release.
-    while (!r.core.scheduler.stopping.raised(.acquire)) std.atomic.spinLoopHint();
-    for (r.core.processors[1..]) |*p| p.loop.wake();
-}
 test "R1 group await observes all member stacks released" {
     var runtime: Runtime = undefined;
     runtime.init(testing.allocator, .{ .workers = 2, .max_tasks = 32, .stack_size = .fromRaw(512 << 10) }) catch |err| switch (err) {
         error.BackendUnavailable => return error.SkipZigTest,
         else => return err,
     };
-    var stop_waker: ?std.Thread = null;
-    defer {
-        if (stop_waker) |waker| {
-            runtime.stop();
-            waker.join();
-        }
-        runtime.deinit();
-    }
-    try runtime.start();
-    stop_waker = try std.Thread.spawn(.{}, wakeStoppingWorkers, .{&runtime});
+    defer runtime.deinit();
     const io = runtime.io();
     for (0..200) |_| {
         var group: Io.Group = .init;
@@ -161,7 +143,6 @@ test "R1 group await waits for a member still returning its stack" {
         else => return err,
     };
     defer runtime.deinit();
-    try runtime.start();
     const io = runtime.io();
     // A member counts itself in before it leaves its group and out after its
     // stack is back; stand in for one that is between the two.
@@ -198,7 +179,6 @@ test "R1 a group that reads empty has every member's stack back" {
         else => return err,
     };
     defer runtime.deinit();
-    try runtime.start();
     const io = runtime.io();
     const Nap = struct {
         fn run(i: Io) Io.Cancelable!void {
@@ -255,11 +235,6 @@ const CrossRuntime = struct {
             return;
         };
         defer r.deinit();
-        r.start() catch |err| {
-            c.failure = err;
-            c.published.set(testing.io);
-            return;
-        };
         c.processor = Scheduler.processor().?;
         c.io = r.io();
         c.expected = owner();
@@ -356,7 +331,6 @@ const Foreign = struct {
         var r: Runtime = undefined;
         try r.init(testing.allocator, .{ .workers = 1, .max_tasks = 32, .offload = .none });
         defer r.deinit();
-        try r.start();
         f.io = r.io();
         f.published.set(testing.io);
         f.release.waitUncancelable(testing.io);
@@ -428,7 +402,6 @@ test "a task that waits through another runtime's Io resumes on its own runtime,
             else => return err,
         };
         defer r.deinit();
-        try r.start();
         const io = r.io();
         const waits: ForeignWaits = .{ .io = foreign.io, .home = &r.core.scheduler };
         var group: Io.Group = .init;

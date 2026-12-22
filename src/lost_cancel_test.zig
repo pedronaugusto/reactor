@@ -47,7 +47,6 @@ test "a cancel landing after a futex wait publishes its hook and before its wait
         else => |e| return e,
     };
     defer runtime.deinit();
-    try runtime.start();
     const io = runtime.io();
     futex.window_for_test.store(&cancelInWindow, .release);
     defer futex.window_for_test.store(null, .release);
@@ -83,7 +82,6 @@ test "a cancel landing after a lane call publishes its hook and before its job i
         else => |e| return e,
     };
     defer runtime.deinit();
-    try runtime.start();
     const io = runtime.io();
     // A call first, so the lane has made its threads: before 0.10.2 a cancel
     // reaching a lane that had made none waited for an idle one forever.

@@ -33,7 +33,6 @@ runtime.init(gpa, .{}) catch |err| switch (err) {
     else => |e| return e,
 };
 defer runtime.deinit();
-try runtime.start();
 const io = runtime.io();
 
 // Plain std.Io code: a thousand tasks, each a stack of its own, none a
@@ -48,13 +47,12 @@ std.debug.assert(total.load(.monotonic) == 1000 * 999 / 2);
 
 ## Design
 
-`Runtime.init` starts no threads. Call fallible `Runtime.start` before using
-its `std.Io`; safe builds check this precondition. Startup creates the
-scheduler workers and prepares the owned offload lanes: for each lane its cap
-of running calls, one cancellation for each and three more, parked until a
-call needs them (132 threads with the defaults on sixteen cores). A failed
-startup is returned and the runtime must be deinitialized. With `workers = 0`
-and `offload = .none` the runtime has no thread of its own.
+`Runtime.init` builds the runtime in place and starts its scheduler workers:
+its `std.Io` works when `init` returns. A failure is returned with everything
+undone, so only a runtime that was made is given to `deinit`, which stops and
+joins its threads. An owned offload lane starts a thread when a call first
+needs one. With `workers = 0` and `offload = .none` the runtime has no thread
+of its own.
 
 `Loop` owns one completion engine and its timers. `Runtime` owns the scheduler,
 stacks and offload lanes. Extensions take a plain `std.Io`, leaving protocol

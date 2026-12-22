@@ -22,8 +22,6 @@ fn native(r: *Runtime, backend: Loop.Backend) !void {
         error.BackendUnavailable => return error.SkipZigTest,
         else => return err,
     };
-    errdefer r.deinit();
-    try r.start();
 }
 fn ms(value: i64) Io.Timeout {
     return .{ .duration = .{ .raw = .fromMilliseconds(value), .clock = .awake } };
@@ -488,7 +486,6 @@ test "native: a spawner that never returns to its loop still wakes a sleeping wo
         else => return err,
     };
     defer r.deinit();
-    try r.start();
     const io = r.io();
     // The worker spins briefly, then sleeps in its kernel.
     try io.sleep(.fromMilliseconds(30), .awake);
@@ -728,7 +725,6 @@ test "native: diagnostic overall depth includes returned frames and survives tas
         else => return err,
     };
     defer r.deinit();
-    try r.start();
     var future = try r.io().concurrent(measured, .{r.io()});
     try future.await(r.io());
     const snapshot = r.stats();
@@ -840,7 +836,6 @@ test "native: canceled fixed-buffer pipe read drains before unregister and a ful
         else => return err,
     };
     defer r.deinit();
-    try r.start();
     var pool = reactor.net.Receiver.Pool.init(testing.allocator, r.io(), .{ .buffers = 2, .buffer_len = .fromRaw(4096), .registered = true }) catch |err| switch (err) {
         error.Unsupported => return error.SkipZigTest,
         else => return err,
@@ -902,7 +897,6 @@ test "native: fixed-buffer registrations survive worker adoption and owner teard
     };
     defer pool.deinit(testing.allocator, io);
     try testing.expectEqual(@as(usize, 3), pool.fixed.?.items.len);
-    try runtime.start();
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const file = try tmp.dir.createFile(io, "adopt", .{ .read = true });
@@ -1042,7 +1036,6 @@ test "native: a runtime ended inside a worker's trim window stops that timer on 
             else => |e| return e,
         };
         defer r.deinit();
-        try r.start();
         var tasks: [4]Io.Future(@typeInfo(@TypeOf(shallowAfterDeep)).@"fn".return_type.?) = undefined;
         for (&tasks) |*task| task.* = try r.io().concurrent(shallowAfterDeep, .{ r.io(), Io.Duration.fromMilliseconds(5) });
         for (&tasks) |*task| try testing.expectEqual(@as(u8, 0x52), try task.await(r.io()));

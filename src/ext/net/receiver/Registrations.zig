@@ -55,14 +55,13 @@ const Command = struct {
             .register => |memory| command.result = ring.buffers.register(&ring.ring, memory),
             .unregister => |index| ring.buffers.unregister(&ring.ring, index),
         }
-        // Direct setup before start has no waiter and must not enter std.Io.
+        // Run in place, it has no waiter to wake.
         if (command.awaiting) aegis.assert.invariant(command.ready.set(command.io, {}), "a command runs once");
     }
 
     fn execute(command: *Command, owner: *Scheduler.Processor) void {
         if (comptime builtin.target.os.tag != .linux) unreachable; // unreachable: registration is Linux only
-        const core = native.runtimeOf(command.io).?;
-        if (Scheduler.processor() == owner or (!core.started.raised(.acquire) and !owner.loop.backend.io_uring.enabled)) run(&command.errand, owner) else {
+        if (Scheduler.processor() == owner) run(&command.errand, owner) else {
             command.awaiting = true;
             owner.send(&command.errand);
             _ = command.ready.waitUncancelable(command.io);

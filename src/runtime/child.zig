@@ -16,7 +16,7 @@ const perform = @import("../ops/perform.zig");
 const process = @import("../sys/process.zig");
 
 pub fn childWait(userdata: ?*anyopaque, child: *Child) Child.WaitError!Child.Term {
-    const r = Core.running(userdata);
+    const r = Core.of(userdata);
     if (r.backendKind() == null or Scheduler.processor() == null) return onLane(r, child);
     if (builtin.target.os.tag == .windows) {
         _ = readiness.first(&.{.{ .object = child.id.? }}, null) catch |err| switch (err) {

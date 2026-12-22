@@ -85,7 +85,6 @@ test "a connect and a listen set every option before they connect and listen, on
             else => return err,
         };
         defer r.deinit();
-        try r.start();
         var task = try r.io().concurrent(everyOption, .{r.io()});
         try task.await(r.io());
     }

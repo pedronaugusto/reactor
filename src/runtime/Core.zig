@@ -5,7 +5,6 @@ const Core = @This();
 
 const builtin = @import("builtin");
 const std = @import("std");
-const Raised = @import("../sync/Raised.zig");
 const aegis = @import("aegis");
 const assert = aegis.assert.invariant;
 const Io = std.Io;
@@ -30,8 +29,11 @@ const batch = @import("../ops/batch.zig");
 const options_ = @import("options.zig");
 
 pub const Options = options_.Options;
-pub const InitError = Loop.InitError || error{TooManyTasks};
-pub const StartError = error{ SystemResources, Unexpected };
+/// Why a runtime could not be made: no evented backend here
+/// (`BackendUnavailable`), a ring, a stack or a thread the system refused, or
+/// an owned lane with no thread allowed (`SystemResources`), or more tasks
+/// than the address space holds (`TooManyTasks`).
+pub const InitError = error{ BackendUnavailable, SystemResources, Unexpected, OutOfMemory, TooManyTasks };
 
 gpa: Allocator,
 options: Options,
@@ -46,8 +48,6 @@ futex: futexes.Table = .{},
 lanes: Lanes,
 lookup: Lookup,
 jobs: if (builtin.target.os.tag == .windows) Notifications else void,
-/// The home processor's scheduler runs here while the root waits.
-started: Raised = .{},
 stderr: Stderr = .{},
 csprngs: []Io.Threaded.Csprng,
 /// io_uring: the files this runtime opened and has not closed, which alone
@@ -94,9 +94,18 @@ pub const Backends = struct {
     backendFor: *const fn (b: *Backends, processor: u16) *backend.Custom,
 };
 
-/// Builds everything: stacks reserved, tables, loops, lanes; starts no
-/// thread. The calling thread becomes the home thread. `c` must not move.
+/// Builds everything and starts the threads the options name. The calling
+/// thread becomes the home thread. `c` must not move. A failure undoes what
+/// came before it: nothing is left to deinit.
 pub fn init(c: *Core, gpa: Allocator, options: Options, how: Construction, vtable: *const Io.VTable) InitError!void {
+    try c.build(gpa, options, how, vtable);
+    errdefer c.deinit();
+    try c.launch();
+}
+
+/// Everything but the threads: stacks reserved, tables, loops, lanes, and
+/// the calling thread seated as the home processor's.
+fn build(c: *Core, gpa: Allocator, options: Options, how: Construction, vtable: *const Io.VTable) InitError!void {
     if (comptime !Scheduler.supported) return error.BackendUnavailable;
     const workers: u16 = options.workers orelse options_.defaultWorkers(builtin.target.os.tag, std.Thread.getCpuCount() catch 1);
     // The home processor and one for each worker: the count is the caller's, to its top.
@@ -112,10 +121,11 @@ pub fn init(c: *Core, gpa: Allocator, options: Options, how: Construction, vtabl
         .lookup = undefined,
         .jobs = undefined,
         .csprngs = undefined,
-        .kept = if (builtin.target.os.tag == .linux) try .init(gpa) else {},
+        .kept = undefined,
     };
-    errdefer if (builtin.target.os.tag == .linux) c.kept.deinit(gpa);
     errdefer gpa.free(c.processors);
+    if (builtin.target.os.tag == .linux) c.kept = try .init(gpa);
+    errdefer if (builtin.target.os.tag == .linux) c.kept.deinit(gpa);
     c.csprngs = try gpa.alloc(Io.Threaded.Csprng, count);
     errdefer gpa.free(c.csprngs);
     @memset(c.csprngs, .uninitialized);
@@ -166,6 +176,7 @@ pub fn init(c: *Core, gpa: Allocator, options: Options, how: Construction, vtabl
 
     try c.lanes.init(gpa, options.offload, .{ .environ = options.environ, .argv0 = options.argv0, .max_jobs = (jobsFor(options.max_tasks, options.max_lookups) catch return error.TooManyTasks).raw() });
     errdefer c.lanes.deinit(gpa);
+    try c.lanes.prepare();
 
     try c.initMonitor(workers);
     errdefer c.deinitMonitor();
@@ -250,21 +261,24 @@ fn homeScheduler(home: *Processor) noreturn {
     }
 }
 
-pub fn start(c: *Core) StartError!void {
-    assert(!c.started.raised(.acquire), "!c.started.raised(.acquire)");
-    try c.lanes.prepare();
-    // Publish startup before adoption: native setup must go to each owner.
-    _ = c.started.raise(.acq_rel);
-    errdefer c.stop();
-    // TSan’s thread-local storage needs more than the small normal OS stack.
-    for (c.processors[1..]) |*p| {
-        p.thread = std.Thread.spawn(.{ .stack_size = if (builtin.sanitize_thread) (std.Thread.SpawnConfig{}).stack_size else 512 << 10 }, Processor.work, .{p}) catch return error.SystemResources;
-    }
-    if (c.scheduler.monitor) |m| {
-        m.thread = std.Thread.spawn(.{ .stack_size = if (builtin.sanitize_thread) (std.Thread.SpawnConfig{}).stack_size else 256 << 10 }, Scheduler.watch, .{&c.scheduler}) catch return error.SystemResources;
-    }
+/// Starts each worker on its processor, and the monitor. The threads made
+/// before one the system refuses are `deinit`'s to join.
+fn launch(c: *Core) error{SystemResources}!void {
+    for (c.processors[1..]) |*p| p.thread = try spawn(512 << 10, Processor.work, .{p});
+    if (c.scheduler.monitor) |m| m.thread = try spawn(256 << 10, Scheduler.watch, .{&c.scheduler});
     // Back to the host: the root runs its own code.
     if (c.processors[0].lends) Scheduler.toUser(&c.root);
+}
+
+/// Tests only: asked before each thread `launch` makes; false refuses it, as
+/// a system with no thread left does.
+pub var thread_for_test: aegis.Atomic(?*const fn () bool) = .init(null);
+
+fn spawn(stack_size: usize, comptime body: anytype, args: anytype) error{SystemResources}!std.Thread {
+    if (builtin.is_test) if (thread_for_test.load(.acquire)) |granted| if (!granted()) return error.SystemResources;
+    // TSan’s thread-local storage needs more than the small normal OS stack.
+    const size = if (builtin.sanitize_thread) (std.Thread.SpawnConfig{}).stack_size else stack_size;
+    return std.Thread.spawn(.{ .stack_size = size }, body, args) catch error.SystemResources;
 }
 
 pub fn run(c: *Core, mode: Loop.RunMode) void {
@@ -287,8 +301,8 @@ pub fn run(c: *Core, mode: Loop.RunMode) void {
     if (p.hasWork()) p.loop.wake();
 }
 
-pub fn stop(c: *Core) void {
-    if (!c.started.raised(.acquire)) return;
+/// Ends and joins every thread `launch` made.
+fn stop(c: *Core) void {
     // The home processor back first, should it have gone to a spare while
     // the host ran its own code; it stays held from here.
     _ = Scheduler.fromUser();
@@ -300,12 +314,11 @@ pub fn stop(c: *Core) void {
     // Spares, and workers waiting as spares, see the stop.
     if (c.scheduler.monitor != null) c.scheduler.spares.stop();
     for (c.processors[1..]) |*p| if (p.thread) |t| t.join();
-    c.started.clear(.release);
 }
 
+/// From the home thread, once every task has ended.
 pub fn deinit(c: *Core) void {
     c.stop();
-    assert(c.scheduler.stacks.inUse() == 0, "c.scheduler.stacks.inUse() == 0");
     Scheduler.leave();
     c.deinitMonitor();
     c.lookup.deinit(c.gpa, &c.lanes);
@@ -336,13 +349,6 @@ pub fn io(c: *Core) Io {
 pub fn of(userdata: ?*anyopaque) *Core {
     // std.Io implementation contract: the vtable's functions get back the userdata `io` gave, a `Core`, as `?*anyopaque`. Not covered: Runtime.recognize and native.runtimeOf, which read it after `slots.isRuntime`, wait on aegis's ptr+vtable exception
     return @ptrCast(@alignCast(userdata.?));
-}
-
-/// Fixed std.Io signatures require a successfully started runtime.
-pub fn running(userdata: ?*anyopaque) *Core {
-    const core = of(userdata);
-    assert(core.started.raised(.acquire), "core.started.raised(.acquire)");
-    return core;
 }
 
 /// The kernel mechanism under this runtime; null for a test's own backend.

@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- `Runtime.start`, `Runtime.stop` and `Runtime.StartError` are gone: `Runtime.init` starts the runtime, so its `io()` works when `init` returns, `Runtime.deinit` stops and joins its threads, and `Runtime.InitError` names every failure. A failed `init` undoes itself and leaves nothing to `deinit`. Delete the `start` after `init`, and the `stop` before `deinit`.
+
+### Fixed
+
+- On Linux a `Runtime.init` refused for memory frees its processors when the table of its open files is what could not be allocated.
+
 ## [0.10.4] - 2026-12-22
 
 ### Fixed

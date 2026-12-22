@@ -112,7 +112,6 @@ test "messages carry data and control data, on Threaded and on a runtime" {
     var r: reactor.Runtime = undefined;
     try r.init(testing.allocator, small);
     defer r.deinit();
-    try r.start();
     var task = try r.io().concurrent(both, .{r.io()});
     try task.await(r.io());
 }
@@ -141,7 +140,6 @@ test "two messages with control data queued together are two reads, on each back
             else => |e| return e,
         };
         defer r.deinit();
-        try r.start();
         const io = r.io();
         const ends = try pair();
         defer closeAll(&ends);
@@ -229,7 +227,6 @@ test "a runtime's task whose receives and sends never wait lets another task run
     // One processor, and a budget well under the calls made.
     try r.init(testing.allocator, .{ .workers = 0, .budget_ops = 8, .max_tasks = 256, .stack_size = .fromRaw(256 << 10), .offload = .none });
     defer r.deinit();
-    try r.start();
     const io = r.io();
     const ends = try pair();
     defer closeAll(&ends);

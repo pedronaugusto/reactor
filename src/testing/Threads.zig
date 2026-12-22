@@ -46,8 +46,6 @@ fn initWith(t: *Threads, gpa: Allocator, options: Runtime.Options, parks: bool) 
         .backends = &t.backends,
         .clock = .system,
     } }, &slots.vtable);
-    errdefer t.runtime.deinit();
-    try t.runtime.start();
 }
 
 fn backendFor(b: *Core.Backends, processor: u16) *backend.Custom {

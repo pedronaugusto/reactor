@@ -733,7 +733,6 @@ test "a runtime on a libc target answers an absolute name the hosts file has fro
         else => return err,
     };
     defer t.deinit();
-    try t.start();
     const Lookup = struct {
         // On a task of the runtime's, as its lookups run.
         fn run(io: Io, out: *[8]Io.net.IpAddress) !usize {
@@ -816,7 +815,6 @@ test "r6: a native child drains empty and nonempty stdout and stderr before wait
     var runtime: Runtime = undefined;
     try runtime.init(testing.allocator, .{ .workers = 0, .max_tasks = 16 });
     defer runtime.deinit();
-    try runtime.start();
     var task = try runtime.io().concurrent(capturedChild, .{runtime.io()});
     try task.await(runtime.io());
 }
@@ -827,7 +825,6 @@ test "r6: repeated native measured runtime lifetimes reclaim every task" {
         var r: Runtime = undefined;
         try r.init(std.heap.page_allocator, .{ .workers = 0, .max_tasks = 32, .measure_stacks = true });
         defer r.deinit();
-        try r.start();
         const io = r.io();
         var result = try io.concurrent(addOne, .{41});
         try testing.expectEqual(@as(u32, 42), result.await(io));
@@ -851,7 +848,6 @@ test "a task's file calls by path fit its stack: stat, open and rename" {
         else => return err,
     };
     defer r.deinit();
-    try r.start();
     const io = r.io();
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();

@@ -7,6 +7,7 @@ test {
     _ = @import("scheduler/wake_model_test.zig");
     _ = @import("scheduler/spares_test.zig");
     _ = @import("runtime_test.zig");
+    _ = @import("init_test.zig");
     _ = @import("lanes_test.zig");
     _ = @import("boundary_test.zig");
     _ = @import("r1_regression_test.zig");

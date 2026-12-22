@@ -1,10 +1,9 @@
 //! N loops plus stackful tasks on a work-stealing scheduler: a complete
-//! `std.Io`. `init` builds everything and starts nothing; the thread that
-//! calls it is the home thread, where root code runs on its own stack and
-//! never migrates. `start` spawns the workers the options name and prepares
-//! the owned offload lanes; with `workers = 0` and `offload = .none` the
-//! runtime has no thread of its own and the host calls `run(mode)`, once per
-//! frame or when `backendHandle` is readable.
+//! `std.Io`. `init` builds everything and starts the workers the options
+//! name; the thread that calls it is the home thread, where root code runs on
+//! its own stack and never migrates. With `workers = 0` and
+//! `offload = .none` the runtime has no thread of its own and the host calls
+//! `run(mode)`, once per frame or when `backendHandle` is readable.
 const Runtime = @This();
 
 const std = @import("std");
@@ -26,24 +25,16 @@ pub const Files = options.Files;
 pub const Offload = options.Offload;
 pub const Options = options.Options;
 pub const InitError = Core.InitError;
-pub const StartError = Core.StartError;
 
 /// The runtime's; not to be touched.
 core: Core,
 
-/// Builds everything (stacks reserved, tables, rings, lane pools); starts
-/// no thread. The calling thread becomes the home thread. `r` must not
-/// move after this.
+/// Builds the runtime in place (stacks reserved, tables, rings, lane pools)
+/// and starts it: `io()` works when this returns. The calling thread becomes
+/// the home thread. A failure undoes itself; nothing is left to deinit. `r`
+/// must not move until `deinit`.
 pub fn init(r: *Runtime, gpa: Allocator, o: Options) InitError!void {
     return r.core.init(gpa, o, .native, &slots.vtable);
-}
-
-/// Creates scheduler workers and prepares lane execution/control capacity.
-/// Failure is returned before fixed std.Io operations are permitted. Calling
-/// those operations before successful startup is a precondition violation,
-/// checked in safe builds. A failed startup must be deinitialized.
-pub fn start(r: *Runtime) StartError!void {
-    return r.core.start();
 }
 
 /// From the home thread: runs ready tasks and completions there as `mode`
@@ -70,11 +61,8 @@ pub fn nextTimeout(r: *const Runtime) ?Io.Duration {
     return home.loop.nextTimeout();
 }
 
-/// From the home thread, after every task has ended: joins every thread.
-pub fn stop(r: *Runtime) void {
-    r.core.stop();
-}
-
+/// From the home thread, after every task has ended: stops and joins every
+/// thread, and frees what `init` made.
 pub fn deinit(r: *Runtime) void {
     r.core.deinit();
     r.* = undefined;

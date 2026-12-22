@@ -700,7 +700,6 @@ test "a Unix socket connect on the runtime reaches its listener and carries byte
         else => |e| return e,
     };
     defer r.deinit();
-    try r.start();
     const io = r.io();
     var stream = try net.connectUnix(io, &address);
     defer stream.deinit(io);

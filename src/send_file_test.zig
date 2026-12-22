@@ -136,7 +136,6 @@ test "a file goes to a socket by the kernel, in non-blocking and in blocking mod
             else => return err,
         };
         defer r.deinit();
-        try r.start();
         var task = try r.io().concurrent(modes, .{ r.io(), file });
         try task.await(r.io());
     }
@@ -147,7 +146,6 @@ test "a reader at the end of its file ends the stream, and one the kernel cannot
     var r: reactor.Runtime = undefined;
     try r.init(testing.allocator, small);
     defer r.deinit();
-    try r.start();
     const io = r.io();
     var task = try io.concurrent(struct {
         fn run(inner: Io) !void {

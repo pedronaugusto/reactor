@@ -22,7 +22,6 @@ test "a cancel that races the end of its task finds the task's record intact" {
         else => |e| return e,
     };
     defer runtime.deinit();
-    try runtime.start();
     const io = runtime.io();
     var prng: std.Random.DefaultPrng = .init(0x5eed);
     const random = prng.random();

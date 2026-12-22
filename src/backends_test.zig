@@ -43,8 +43,6 @@ fn runtime(r: *Runtime, backend: Loop.Backend, workers: u16) !void {
         error.BackendUnavailable => return error.SkipZigTest,
         else => |e| return e,
     };
-    errdefer r.deinit();
-    try r.start();
 }
 
 fn conformance(backend: Loop.Backend, workers: u16) !void {
@@ -242,7 +240,6 @@ test "a task that reads a cached file on a worker lets another task of its proce
         // turn behind the reader.
         try r.init(testing.allocator, .{ .backend = backend, .workers = 1, .scheduling = .per_core, .max_tasks = 64, .stack_size = .fromRaw(256 << 10) });
         defer r.deinit();
-        try r.start();
         const io = r.io();
         var tmp = testing.tmpDir(.{});
         defer tmp.cleanup();

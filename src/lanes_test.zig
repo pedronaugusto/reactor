@@ -106,17 +106,15 @@ test "disk lane latency jobs pass queued normal jobs without starving them" {
     try testing.expectEqual(@as(u64, 0), lanes.stats(.general).@"inline");
 }
 
-test "admission: startup refuses disabled owned lanes before fixed operations" {
+test "admission: a runtime with a disabled owned lane is refused at init, and nothing is left of it" {
     const Driver = @import("testing/Driver.zig");
     var driver: Driver = undefined;
-    try driver.initUnstarted(testing.allocator, 19, .{
+    try testing.expectError(error.SystemResources, driver.init(testing.allocator, 19, .{
         .max_tasks = 4,
         .offload = .{ .owned = .{ .sync = 0, .lookup = 0, .wait = 0, .general = 0 } },
-    });
-    defer driver.deinit();
-    for (&driver.runtime.core.lanes.threaded) |*threaded| try testing.expectEqual(@as(usize, 0), @as(usize, @intFromBool(threaded.worker_threads.load(.acquire) != null)));
-    try testing.expectError(error.SystemResources, driver.runtime.start());
-    try testing.expect(!driver.runtime.core.started.raised(.acquire));
+    }));
+    // The thread holds no processor of it: another runtime is made here.
+    try testing.expect(@import("Scheduler.zig").processor() == null);
 }
 
 const Retained = struct {

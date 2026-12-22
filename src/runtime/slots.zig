@@ -235,7 +235,7 @@ fn lent(comptime name: []const u8) *const SlotFn(name) {
 // Tasks.
 
 fn crashHandler(userdata: ?*anyopaque) void {
-    const r = Core.running(userdata);
+    const r = Core.of(userdata);
     // The crashing task may call the Io again while the panic is printed:
     // nothing it waits on may be cancelled under it. Not through the
     // processor, which the crashing thread may have lent.
@@ -256,7 +256,7 @@ fn crashHandler(userdata: ?*anyopaque) void {
 }
 
 fn async(userdata: ?*anyopaque, result: []u8, result_alignment: Alignment, context: []const u8, context_alignment: Alignment, start: *const fn (*const anyopaque, *anyopaque) void) ?*Io.AnyFuture {
-    const r = Core.running(userdata);
+    const r = Core.of(userdata);
     const t = tasks.concurrent(&r.scheduler, result.len, result_alignment, context, context_alignment, start, @returnAddress()) catch {
         if (Scheduler.current()) |t| Scheduler.callOut(t, start, .{ context.ptr, result.ptr }) else start(context.ptr, result.ptr);
         return null;
@@ -266,7 +266,7 @@ fn async(userdata: ?*anyopaque, result: []u8, result_alignment: Alignment, conte
 }
 
 fn concurrent(userdata: ?*anyopaque, result_len: usize, result_alignment: Alignment, context: []const u8, context_alignment: Alignment, start: *const fn (*const anyopaque, *anyopaque) void) Io.ConcurrentError!*Io.AnyFuture {
-    const r = Core.running(userdata);
+    const r = Core.of(userdata);
     // std.Io implementation contract: the future is opaque; this runtime's futures are its tasks
     return @ptrCast(try tasks.concurrent(&r.scheduler, result_len, result_alignment, context, context_alignment, start, @returnAddress()));
 }
@@ -278,63 +278,63 @@ fn taskOf(future: *Io.AnyFuture) *Task {
 
 fn await(userdata: ?*anyopaque, future: *Io.AnyFuture, result: []u8, result_alignment: Alignment) void {
     _ = result_alignment;
-    tasks.await(&Core.running(userdata).scheduler, taskOf(future), result);
+    tasks.await(&Core.of(userdata).scheduler, taskOf(future), result);
 }
 
 fn cancel(userdata: ?*anyopaque, future: *Io.AnyFuture, result: []u8, result_alignment: Alignment) void {
     _ = result_alignment;
-    tasks.cancel(&Core.running(userdata).scheduler, taskOf(future), result);
+    tasks.cancel(&Core.of(userdata).scheduler, taskOf(future), result);
 }
 
 fn groupAsync(userdata: ?*anyopaque, group: *Io.Group, context: []const u8, context_alignment: Alignment, start: *const fn (*const anyopaque) void) void {
-    const r = Core.running(userdata);
+    const r = Core.of(userdata);
     tasks.groupConcurrent(&r.scheduler, group, context, context_alignment, start, @returnAddress()) catch if (Scheduler.current()) |t| Scheduler.callOut(t, start, .{context.ptr}) else start(context.ptr);
 }
 
 fn groupConcurrent(userdata: ?*anyopaque, group: *Io.Group, context: []const u8, context_alignment: Alignment, start: *const fn (*const anyopaque) void) Io.ConcurrentError!void {
-    const r = Core.running(userdata);
+    const r = Core.of(userdata);
     return tasks.groupConcurrent(&r.scheduler, group, context, context_alignment, start, @returnAddress());
 }
 
 fn groupAwait(userdata: ?*anyopaque, group: *Io.Group, token: *anyopaque) Io.Cancelable!void {
     _ = token;
-    return tasks.groupAwait(&Core.running(userdata).scheduler, group);
+    return tasks.groupAwait(&Core.of(userdata).scheduler, group);
 }
 
 fn groupCancel(userdata: ?*anyopaque, group: *Io.Group, token: *anyopaque) void {
     _ = token;
-    tasks.groupCancel(&Core.running(userdata).scheduler, group);
+    tasks.groupCancel(&Core.of(userdata).scheduler, group);
 }
 
 fn recancel(userdata: ?*anyopaque) void {
-    _ = Core.running(userdata);
+    _ = userdata;
     tasks.recancel();
 }
 
 fn swapCancelProtection(userdata: ?*anyopaque, new: Io.CancelProtection) Io.CancelProtection {
-    _ = Core.running(userdata);
+    _ = userdata;
     return tasks.swapCancelProtection(new);
 }
 
 fn checkCancel(userdata: ?*anyopaque) Io.Cancelable!void {
-    _ = Core.running(userdata);
+    _ = userdata;
     return tasks.checkCancel();
 }
 
 // Futexes.
 
 fn futexWait(userdata: ?*anyopaque, ptr: *const u32, expected: u32, timeout: Io.Timeout) Io.Cancelable!void {
-    const r = Core.running(userdata);
+    const r = Core.of(userdata);
     return futex.wait(&r.futex, ptr, expected, timeout, true);
 }
 
 fn futexWaitUncancelable(userdata: ?*anyopaque, ptr: *const u32, expected: u32) void {
-    const r = Core.running(userdata);
+    const r = Core.of(userdata);
     futex.wait(&r.futex, ptr, expected, .none, false);
 }
 
 fn futexWake(userdata: ?*anyopaque, ptr: *const u32, max_waiters: u32) void {
-    futex.wake(&Core.running(userdata).futex, ptr, max_waiters);
+    futex.wake(&Core.of(userdata).futex, ptr, max_waiters);
 }
 
 // Batches.
@@ -347,13 +347,13 @@ fn outsideOnPorts(r: *Core) bool {
 }
 
 fn batchAwaitAsync(userdata: ?*anyopaque, b: *Io.Batch) Io.Cancelable!void {
-    const r = Core.running(userdata);
+    const r = Core.of(userdata);
     if (outsideOnPorts(r)) return batch.awaitEach(r.io(), b);
     return batch.awaitAsync(r.lanes.borrowedIo(), b);
 }
 
 fn batchAwaitConcurrent(userdata: ?*anyopaque, b: *Io.Batch, timeout: Io.Timeout) Io.Batch.AwaitConcurrentError!void {
-    const r = Core.running(userdata);
+    const r = Core.of(userdata);
     if (outsideOnPorts(r)) {
         // Each operation runs to its end: no deadline can be kept.
         if (timeout != .none) return error.ConcurrencyUnavailable;
@@ -363,19 +363,19 @@ fn batchAwaitConcurrent(userdata: ?*anyopaque, b: *Io.Batch, timeout: Io.Timeout
 }
 
 fn batchCancel(userdata: ?*anyopaque, b: *Io.Batch) void {
-    const r = Core.running(userdata);
+    const r = Core.of(userdata);
     batch.cancel(r.lanes.borrowedIo(), b);
 }
 
 // Time.
 
 fn now(userdata: ?*anyopaque, c: Io.Clock) Io.Timestamp {
-    const r = Core.running(userdata);
+    const r = Core.of(userdata);
     return r.processors[0].loop.clock.now(c);
 }
 
 fn clockResolution(userdata: ?*anyopaque, c: Io.Clock) Io.Clock.ResolutionError!Io.Duration {
-    const r = Core.running(userdata);
+    const r = Core.of(userdata);
     return switch (r.processors[0].loop.clock) {
         .system => clock.resolution(c),
         .virtual => .fromNanoseconds(1),
@@ -383,7 +383,7 @@ fn clockResolution(userdata: ?*anyopaque, c: Io.Clock) Io.Clock.ResolutionError!
 }
 
 fn sleep(userdata: ?*anyopaque, timeout: Io.Timeout) Io.Cancelable!void {
-    const r = Core.running(userdata);
+    const r = Core.of(userdata);
     const p = Scheduler.processor() orelse return r.lanes.borrowedIo().vtable.sleep(r.lanes.borrowedIo().userdata, timeout);
     const deadline = perform.deadline(p, timeout) orelse return futexWaitForever(r);
     switch (deadline.clock) {
@@ -409,7 +409,7 @@ fn futexWaitForever(r: *Core) Io.Cancelable!void {
 // another runtime runs on none of these processors: it takes std's.
 
 fn random(userdata: ?*anyopaque, buffer: []u8) void {
-    const r = Core.running(userdata);
+    const r = Core.of(userdata);
     const borrowed = r.lanes.borrowedIo();
     const p = Scheduler.processor() orelse return borrowed.vtable.random(borrowed.userdata, buffer);
     if (p.scheduler != &r.scheduler) return borrowed.vtable.random(borrowed.userdata, buffer);
@@ -431,7 +431,7 @@ fn holderId() Core.Holder {
 }
 
 fn lockStderr(userdata: ?*anyopaque, mode: ?Io.Terminal.Mode) Io.Cancelable!Io.LockedStderr {
-    const r = Core.running(userdata);
+    const r = Core.of(userdata);
     const me = holderId();
     if (r.stderr.holder.load(.acquire) != me) {
         try r.stderr.mutex.lock(r.io());
@@ -442,7 +442,7 @@ fn lockStderr(userdata: ?*anyopaque, mode: ?Io.Terminal.Mode) Io.Cancelable!Io.L
 }
 
 fn tryLockStderr(userdata: ?*anyopaque, mode: ?Io.Terminal.Mode) Io.Cancelable!?Io.LockedStderr {
-    const r = Core.running(userdata);
+    const r = Core.of(userdata);
     const me = holderId();
     if (r.stderr.holder.load(.acquire) != me) {
         if (!r.stderr.mutex.tryLock()) return null;
@@ -466,7 +466,7 @@ fn lockedStderr(r: *Core, mode: ?Io.Terminal.Mode) Io.Cancelable!Io.LockedStderr
 }
 
 fn unlockStderr(userdata: ?*anyopaque) void {
-    const r = Core.running(userdata);
+    const r = Core.of(userdata);
     const s = &r.stderr;
     const failed: ?Io.File.Writer.Error = if (s.writer.err) |err| err else if (s.writer.interface.flush()) |_| null else |err| switch (err) {
         // The file writer keeps the cause in `err`.

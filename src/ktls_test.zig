@@ -253,7 +253,6 @@ test "a receive stopped for new keys waits for its wake, on Threaded and on a ru
     var r: reactor.Runtime = undefined;
     try r.init(testing.allocator, small);
     defer r.deinit();
-    try r.start();
     var task = try r.io().concurrent(all, .{r.io()});
     try task.await(r.io());
 }
@@ -327,7 +326,6 @@ test "a file sent by the kernel to a socket whose writes the kernel seals goes o
     var r: reactor.Runtime = undefined;
     try r.init(testing.allocator, small);
     defer r.deinit();
-    try r.start();
     var task = try r.io().concurrent(sendsSealed, .{r.io()});
     try task.await(r.io());
 }

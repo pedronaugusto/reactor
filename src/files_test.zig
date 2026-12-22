@@ -14,7 +14,6 @@ test "a positional read of a write-only file reports its missing read capability
         error.BackendUnavailable => return error.SkipZigTest,
         else => return err,
     };
-    try runtime.start();
     defer runtime.deinit();
     const io = runtime.io();
     var tmp = testing.tmpDir(.{});
@@ -158,7 +157,6 @@ test "a close removes the file from every ring that held it, whichever processor
         else => return err,
     };
     defer runtime.deinit();
-    try runtime.start();
     const io = runtime.io();
     const core = Migration.native.runtimeOf(io).?;
     if (!core.processors[1].loop.backend.io_uring.files.enabled) return error.SkipZigTest;
@@ -191,7 +189,6 @@ test "a descriptor number another file reuses, opened and closed outside the Io,
         error.BackendUnavailable => return error.SkipZigTest,
         else => return err,
     };
-    try runtime.start();
     defer runtime.deinit();
     const io = runtime.io();
     var tmp = testing.tmpDir(.{});
@@ -222,7 +219,6 @@ test "a file the runtime opens is held as a fixed file, and its close lets go of
         error.BackendUnavailable => return error.SkipZigTest,
         else => return err,
     };
-    try runtime.start();
     defer runtime.deinit();
     const ring = runtime.core.scheduler.processors[0].loop.backend.io_uring;
     if (!ring.features.fixed_files) return error.SkipZigTest;

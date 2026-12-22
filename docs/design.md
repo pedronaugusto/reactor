@@ -274,17 +274,18 @@ A runtime started without `workers` runs the logical CPUs less one, and on Darwi
 
 ## Startup and executor capacity
 
-`init` reserves storage and starts no threads. What it guarantees is the
-reservations and the caps: every task stack's address space and the
-`max_tasks` bound, the lanes' closure and scratch pools, the loops' tables.
-What is lazy is everything a program may never use: a task stack is made
-usable when first taken, and a lane starts no thread until a call needs one.
-`start` creates the scheduler workers (and the monitor) and publishes the
-runtime as started; a startup failure is returned to the application and that
-runtime must be deinitialized. Fixed `std.Io` operations require successful
-startup, checked in safe builds. A program on the default options measured on
-an Apple M3 Max: `init` 0.7 ms, `start` 0.04 ms, `stop` and `deinit` 0.1 ms,
-11 MiB resident, where the stacks guarded at init and the warmed lane workers
+`init` reserves storage, then starts the scheduler workers and the monitor.
+What it guarantees is the reservations and the caps: every task stack's
+address space and the `max_tasks` bound, the lanes' closure and scratch pools,
+the loops' tables. What is lazy is everything a program may never use: a task
+stack is made usable when first taken, and a lane starts no thread until a
+call needs one. An owned lane with no thread allowed, and an injected executor
+too small to run a call and its cancel, are refused before any thread starts.
+Every failure, an allocation or a thread the system refuses, takes back what
+came before it: the threads made are joined and the memory freed, so there is
+no runtime that exists and does not run, and none half made for the caller to
+deinit. A program on the default options measured on an Apple M3 Max: `init`
+0.74 ms, `deinit` 0.1 ms, 11 MiB resident, where the stacks guarded at init and the warmed lane workers
 took 7, 1.8 and 5 ms and 16 MiB. The rest of that resident memory is the
 tables sized by `max_tasks` (the loops' operation tables, task records), about
 half a KiB a task.
@@ -298,8 +299,7 @@ bookkeeping. Growth starts reserve jobs on the lane's executor until it has
 made enough threads (std's makes one only when none is idle; a reserve job
 that finds its thread new counts it); they hold their threads apart from the
 executor's ready pool, and one is let go into it only when every thread there
-is busy, so sequential calls reuse one warm thread, as they did when every
-worker was started at `start`.
+is busy, so sequential calls reuse one warm thread.
 When a lane cannot grow (the system refuses a thread), the call queues behind
 the calls the lane runs, which hold their threads; a lane running none refuses
 it: a raw call returns `ConcurrencyUnavailable`, and a fixed signature, which

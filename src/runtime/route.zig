@@ -26,7 +26,7 @@ fn Return(comptime name: []const u8) type {
 pub fn onLane(comptime lane: Lanes.Lane, comptime name: []const u8) *const SlotFn(name) {
     const Impl = struct {
         fn go(userdata: ?*anyopaque, rest: anytype) Return(name) {
-            const r = Core.running(userdata);
+            const r = Core.of(userdata);
             const io = r.lanes.executor(lane);
             return lane_call.call(&r.lanes, lane, @field(io.vtable, name), .{io.userdata} ++ rest);
         }
@@ -49,7 +49,7 @@ const files_on_task = builtin.target.os.tag != .windows;
 pub fn files(comptime name: []const u8) *const SlotFn(name) {
     const Impl = struct {
         fn go(userdata: ?*anyopaque, rest: anytype) Return(name) {
-            const r = Core.running(userdata);
+            const r = Core.of(userdata);
             if (native_files.call(name, r, rest)) |result| return result;
             if (files_on_task and r.options.files == .auto) {
                 const b = r.lanes.borrowedIo();
@@ -69,7 +69,7 @@ pub fn opening(comptime name: []const u8, comptime slot: *const SlotFn(name)) *c
     const Impl = struct {
         fn go(userdata: ?*anyopaque, rest: anytype) Return(name) {
             const opened = try @call(.auto, slot, .{userdata} ++ rest);
-            if (comptime builtin.target.os.tag == .linux) Core.running(userdata).kept.record(fileOf(opened).handle);
+            if (comptime builtin.target.os.tag == .linux) Core.of(userdata).kept.record(fileOf(opened).handle);
             return opened;
         }
         fn fileOf(opened: anytype) Io.File {
@@ -84,7 +84,7 @@ pub fn opening(comptime name: []const u8, comptime slot: *const SlotFn(name)) *c
 pub fn borrowed(comptime name: []const u8) *const SlotFn(name) {
     const Impl = struct {
         fn go(userdata: ?*anyopaque, rest: anytype) Return(name) {
-            const r = Core.running(userdata);
+            const r = Core.of(userdata);
             const io = r.lanes.borrowedIo();
             return lane_call.borrow(@field(io.vtable, name), .{io.userdata} ++ rest);
         }

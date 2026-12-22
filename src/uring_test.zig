@@ -19,8 +19,6 @@ fn runtime(r: *Runtime, workers: u16) !void {
         error.BackendUnavailable => return error.SkipZigTest,
         else => |e| return e,
     };
-    errdefer r.deinit();
-    try r.start();
 }
 
 test "shakedown's conformance suite passes on io_uring with workers" {

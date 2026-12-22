@@ -84,7 +84,6 @@ test "a worker stuck in a blocking file call hands its processor to a spare, and
         else => |e| return e,
     };
     defer r.deinit();
-    try r.start();
     const io = r.io();
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -111,8 +110,6 @@ fn fifoRuntime(r: *Runtime, workers: u16) !void {
         error.BackendUnavailable => return error.SkipZigTest,
         else => |e| return e,
     };
-    errdefer r.deinit();
-    try r.start();
 }
 
 test "the root stuck in a blocking file call lends the home processor to a spare, and has it back; a task's call on the home thread goes to a lane" {
@@ -157,7 +154,7 @@ test "the root stuck in a blocking file call lends the home processor to a spare
     // lends at its start, inside a blocking call, and after each runtime call
     // returns to its code (`Scheduler.callOut`, `enterBlocking`, the slots'
     // `toUser`): one start and two for each call at most. Before the loop the
-    // root lends once at `start` and calls `realPath`; each round has three
+    // root lends once at `init` and calls `realPath`; each round has three
     // tasks started (two writers, the task) and fourteen calls: the root's
     // own reader four (`concurrent`, open, close, `await`) and its writer's
     // two, the root's `concurrent` and `await` of the task, the task's four
@@ -216,8 +213,6 @@ fn computingRuntime(r: *Runtime, scheduling: Scheduler.Scheduling) !void {
         error.BackendUnavailable => return error.SkipZigTest,
         else => |e| return e,
     };
-    errdefer r.deinit();
-    try r.start();
 }
 
 test "a task computing past handoff_after loses its processor to a spare, and the task queued behind it runs" {
@@ -302,7 +297,6 @@ test "a task that holds its processor past report_after without switching out is
         else => |e| return e,
     };
     defer r.deinit();
-    try r.start();
     const io = r.io();
     var task = try io.concurrent(spinUntilStall, .{&r});
     try task.await(io);
@@ -343,7 +337,6 @@ test "a synchronous Windows pipe read hands its IOCP processor to a spare" {
     var r: Runtime = undefined;
     try r.init(testing.allocator, .{ .workers = 1, .max_tasks = 64, .stack_size = .fromRaw(256 << 10) });
     defer r.deinit();
-    try r.start();
     const io = r.io();
     const name = std.unicode.utf8ToUtf16LeStringLiteral("\\\\.\\pipe\\reactor-handoff");
     const server = Pipe.CreateNamedPipeW(name, 1, 0, 1, 64, 64, 0, null);

@@ -759,7 +759,6 @@ test "a process wait reports a child once waitpid can reap it, on Threaded and o
     var r: reactor.Runtime = undefined;
     try r.init(testing.allocator, small);
     defer r.deinit();
-    try r.start();
     var task = try r.io().concurrent(reapableAfterWait, .{r.io()});
     try task.await(r.io());
 }
@@ -780,7 +779,6 @@ test "Wake.wait ends at a signal, which it clears, or at its timeout, on Threade
     var r: reactor.Runtime = undefined;
     try r.init(testing.allocator, small);
     defer r.deinit();
-    try r.start();
     var task = try r.io().concurrent(wakeWaits, .{r.io()});
     try task.await(r.io());
 }

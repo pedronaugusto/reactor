@@ -113,7 +113,6 @@ fn onEveryBackend(comptime cases: []const Case) !void {
             else => return err,
         };
         defer r.deinit();
-        try r.start();
         inline for (cases) |case| {
             const ran = switch (case) {
                 .threaded => ask(&r, .threaded),

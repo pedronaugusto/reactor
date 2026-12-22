@@ -184,8 +184,6 @@ fn runtime(r: *Runtime) !void {
     try skipOffWindows();
     if (!supported) return error.SkipZigTest;
     try r.init(testing.allocator, .{ .workers = 2, .max_tasks = 64, .stack_size = .fromRaw(256 << 10), .environ = testing.environ });
-    errdefer r.deinit();
-    try r.start();
 }
 
 test "on the IOCP runtime a pipe speaks, and a read waits a bounded time without taking anything" {

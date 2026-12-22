@@ -34,7 +34,6 @@ pub fn main(init: std.process.Init.Minimal) !void {
         try runtime.init(std.heap.page_allocator, .{ .workers = 0, .measure_stacks = true, .environ = init.environ, .argv0 = .init(init.args) });
         var runtime_alive = true;
         defer if (runtime_alive) runtime.deinit();
-        try runtime.start();
         suite.select(runtime.io());
         try output.interface.print("{{\"event\":\"start\",\"test\":{f}}}\n", .{std.json.fmt(test_fn.name, .{})});
         try output.interface.flush();

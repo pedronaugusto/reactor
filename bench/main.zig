@@ -163,7 +163,6 @@ pub fn main(init: std.process.Init) !void {
         else => |e| return e,
     };
     defer runtime.deinit();
-    try runtime.start();
     if (c.only != null and std.mem.eql(u8, c.only.?, "info")) {
         if (comptime builtin.target.os.tag == .linux) {
             const backend = &runtime.core.processors[0].loop.backend;

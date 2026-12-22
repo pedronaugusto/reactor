@@ -24,8 +24,6 @@ fn runtime(r: *Runtime, workers: u16) !void {
         error.BackendUnavailable => return error.SkipZigTest,
         else => |e| return e,
     };
-    errdefer r.deinit();
-    try r.start();
 }
 
 fn ms(n: i64) Io.Timeout {
@@ -432,7 +430,6 @@ test "a runtime with no thread of its own runs the conformance suite in 1 ms fra
         else => |e| return e,
     };
     defer r.deinit();
-    try r.start();
     const io = r.io();
     var failure: shakedown.conformance.Failure = undefined;
     var done: std.atomic.Value(bool) = .init(false);
@@ -619,7 +616,7 @@ test "a receive says which of the group's buffers it took, and alone returns fro
     try testing.expectEqual(@as(u8, 'x'), bytes[0]);
 }
 
-test "provided buffer pools register before startup and during worker adoption" {
+test "provided buffer pools register while the workers adopt their rings" {
     if (builtin.target.os.tag != .linux or !supported) return error.SkipZigTest;
     for (0..16) |_| {
         var r: Runtime = undefined;
@@ -629,14 +626,13 @@ test "provided buffer pools register before startup and during worker adoption" 
         };
         defer r.deinit();
         const io = r.io();
-        var before = try reactor.net.Receiver.Pool.init(testing.allocator, io, .{ .buffers = 8, .buffer_len = .fromRaw(64) });
-        defer before.deinit(testing.allocator, io);
-        try r.start();
-        var during = try reactor.net.Receiver.Pool.init(testing.allocator, io, .{ .buffers = 8, .buffer_len = .fromRaw(64) });
-        defer during.deinit(testing.allocator, io);
-        if (during.groups == null) return error.SkipZigTest;
-        try testing.expect(before.groups != null);
-        try testing.expectEqual(@as(usize, 4), during.groups.?.items.len);
+        var first = try reactor.net.Receiver.Pool.init(testing.allocator, io, .{ .buffers = 8, .buffer_len = .fromRaw(64) });
+        defer first.deinit(testing.allocator, io);
+        var second = try reactor.net.Receiver.Pool.init(testing.allocator, io, .{ .buffers = 8, .buffer_len = .fromRaw(64) });
+        defer second.deinit(testing.allocator, io);
+        if (second.groups == null) return error.SkipZigTest;
+        try testing.expect(first.groups != null);
+        try testing.expectEqual(@as(usize, 4), second.groups.?.items.len);
     }
 }
 

@@ -82,8 +82,8 @@ pub fn deinit(g: *Groups, gpa: Allocator, io: Io) void {
     g.* = undefined;
 }
 
-// SINGLE_ISSUER registration calls belong to the ring's submitter too.
-// Before a disabled ring is enabled, it has no submitter and can be set up here.
+// SINGLE_ISSUER registration calls belong to the ring's submitter too: each
+// runs on the thread that holds the ring's processor.
 const Command = struct {
     errand: Scheduler.Errand = .{ .run = run },
     ready: aegis.Signal(void) = .init(),
@@ -99,14 +99,12 @@ const Command = struct {
             .register => |args| c.result = BufferRing.init(p.loop.backend.io_uring.ring.fd, args.entries, args.id),
             .unregister => |registration| registration.deinit(),
         }
-        // Direct setup before start has no waiter and must not enter std.Io: setting the signal
-        // wakes through the runtime's futex, which only a started runtime serves.
+        // Run in place, it has no waiter to wake.
         if (c.awaiting) aegis.assert.invariant(c.ready.set(c.io, {}), "a command runs once");
     }
 
     fn execute(c: *Command, p: *Scheduler.Processor) void {
-        const core = native.runtimeOf(c.io).?;
-        if (Scheduler.processor() == p or (!core.started.raised(.acquire) and !p.loop.backend.io_uring.enabled)) {
+        if (Scheduler.processor() == p) {
             run(&c.errand, p);
         } else {
             c.awaiting = true;

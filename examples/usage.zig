@@ -11,7 +11,6 @@ pub fn main(init: std.process.Init) !void {
         else => |e| return e,
     };
     defer runtime.deinit();
-    try runtime.start();
     const io = runtime.io();
 
     // Plain std.Io code: a thousand tasks, each a stack of its own, none a

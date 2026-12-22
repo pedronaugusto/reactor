@@ -44,7 +44,7 @@ pub fn defaultWorkers(os: std.Target.Os.Tag, cpus: usize) u16 {
 
 pub const Options = struct {
     backend: Backend = .auto,
-    /// Worker threads `start` spawns beside the home thread. null: the
+    /// Worker threads `init` starts beside the home thread. null: the
     /// logical CPUs less one, and on Darwin a quarter of them (at least
     /// one), for the reason `defaultWorkers` gives. 0: none; tasks run on the
     /// home thread whenever it waits in the `Io` or calls `run`.

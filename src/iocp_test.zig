@@ -27,7 +27,6 @@ fn runtime(r: *Runtime, workers: u16) !void {
     try r.init(testing.allocator, .{ .workers = workers, .max_tasks = 512, .stack_size = .fromRaw(256 << 10), .environ = testing.environ });
     errdefer r.deinit();
     try testing.expectEqual(@as(?backend.Kind, .iocp), r.backendKind());
-    try r.start();
 }
 
 fn conformance(io: Io) !void {
@@ -57,7 +56,6 @@ test "shakedown's conformance suite passes on IOCP with shared-nothing processor
     var r: Runtime = undefined;
     try r.init(testing.allocator, .{ .workers = 3, .scheduling = .per_core, .offload = .none, .max_tasks = 512, .stack_size = .fromRaw(256 << 10) });
     defer r.deinit();
-    try r.start();
     try conformance(r.io());
 }
 
@@ -1012,7 +1010,6 @@ fn readsInheritedPipe(workers: ?u16) !void {
     var r: Runtime = undefined;
     try r.init(testing.allocator, .{ .workers = workers, .environ = testing.environ });
     defer r.deinit();
-    try r.start();
     const io = r.io();
     var threaded: Io.Threaded = .init(testing.allocator, .{});
     defer threaded.deinit();
