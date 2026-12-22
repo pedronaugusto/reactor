@@ -107,8 +107,10 @@ on a line the pusher owns, paid once for a batch: the completions of one
 kernel poll, and what the inboxes held, look for an idle processor once,
 after the last. A spawn whose task takes a free LIFO slot, a processor whose
 one queued task is the next it runs, and a runtime of one processor pay
-nothing. Tokio orders the two with a read-modify-write of the state its
-workers share (`notify_should_wakeup` in its `idle.rs`).
+nothing. aarch64 already keeps a push's release store before the read of the
+count (`stlr`, then `ldar`), and pays one more load and store a batch. Tokio
+orders the two with a read-modify-write of the state its workers share
+(`notify_should_wakeup` in its `idle.rs`).
 
 `scheduler/wake_model_test.zig` visits every state the two sides reach under
 x86's memory model, for one or two batches of one or two tasks: with the
