@@ -146,6 +146,11 @@ pub const Processor = struct {
     current: ?*Task = null,
     lifo: ?*Task = null,
     lifo_runs: u8 = 0,
+    /// The owner is delivering a batch (`gather`): the tasks it makes ready
+    /// are told of once, after the last.
+    gathering: bool = false,
+    /// A task of that batch was queued where another processor may take it.
+    gathered: bool = false,
     local: RunQueue = .{},
     pinned: Fifo = .{},
     latency: RunQueue = .{},
@@ -309,14 +314,43 @@ pub const Processor = struct {
                 p.lifo = t;
                 if (displaced) |previous| {
                     p.pushQueue(previous);
-                    p.scheduler.notify(p);
+                    p.tell();
                 }
                 return;
             },
             .completed, .yielded => {},
         }
         p.pushQueue(t);
+        p.tell();
+    }
+
+    /// Another processor may take what was just queued: an idle one is woken
+    /// for it now, or once the batch under way is queued.
+    fn tell(p: *Processor) void {
+        if (p.gathering) p.gathered = true else p.scheduler.notify(p);
+    }
+
+    /// Until `tellGathered`, the tasks made ready on this processor are one
+    /// batch: idle processors are looked for once, after the last is queued.
+    /// Returns whether a batch was under way already, which this joins.
+    fn gather(p: *Processor) bool {
+        defer p.gathering = true;
+        return p.gathering;
+    }
+
+    fn tellGathered(p: *Processor, joined: bool) void {
+        if (joined) return;
+        p.gathering = false;
+        if (!p.gathered) return;
+        p.gathered = false;
         p.scheduler.notify(p);
+    }
+
+    /// The tasks other processors may take, in one order with the flags they
+    /// go idle by (`RunQueue.publish`).
+    fn publish(p: *Processor) void {
+        p.local.publish();
+        if (p.latency_state.ready) p.latency.publish();
     }
 
     /// A task that stays on this processor or runs with latency priority.
@@ -329,10 +363,13 @@ pub const Processor = struct {
         if (t.policy.priority == .latency) {
             p.latency_state.ready = true;
             if (pinned) p.latency_pinned.push(t) else p.pushLatency(t);
-            p.scheduler.notify(p);
+            p.tell();
             return;
         }
-        if (pinned) p.pinned.push(t) else p.pushQueue(t);
+        if (pinned) return p.pinned.push(t);
+        // Pinned until now by the trim just taken back.
+        p.pushQueue(t);
+        p.tell();
     }
 
     fn pushQueue(p: *Processor, t: *Task) void {
@@ -530,6 +567,8 @@ pub const Processor = struct {
 
     /// Moves remote wakes into the queues and serves cancel messages.
     fn drainInboxes(p: *Processor) bool {
+        const joined = p.gather();
+        defer p.tellGathered(joined);
         var any = false;
         var woken = p.remote.inbox.takeAll();
         while (woken) |t| {
@@ -627,7 +666,11 @@ pub const Processor = struct {
 
     /// Polls the kernel and runs what became ready; true when something did.
     fn pollKernel(p: *Processor, mode: Loop.RunMode) bool {
+        // What one pass completes is one batch: a run that delivered something
+        // does not wait again, in any mode the scheduler asks for.
+        const joined = p.gather();
         const n = p.loop.run(mode) catch |err| std.debug.panic("reactor: the kernel's queue failed: {t}", .{err});
+        p.tellGathered(joined);
         if (p.serving) |*s| s.delivered += n;
         return n > 0 or !p.pinned.isEmpty() or !p.local.isEmpty() or !p.latency_pinned.isEmpty() or !p.latency.isEmpty() or p.lifo != null;
     }
@@ -681,6 +724,9 @@ pub const Processor = struct {
     /// processor between them, reaches as many as it has work for.
     fn passOn(p: *Processor) void {
         const s = p.scheduler;
+        // What a steal moved into this processor's queues is seen by one
+        // going idle before this looks for it.
+        if (s.scheduling == .stealing) p.publish();
         if (s.shared.idle_count.load(.seq_cst).eql(.fromRaw(0))) return;
         // One still looking passes it on itself.
         if (!s.shared.searching.load(.seq_cst).eql(.fromRaw(0))) return;
@@ -1168,7 +1214,8 @@ fn injectChain(s: *Scheduler, first: *Task, last: *Task, count: u32) void {
         if (queue.latency_tail) |tail| tail.next = head else queue.latency_head = head;
         queue.latency_tail = tails[1];
     }
-    _ = s.shared.inject_len.fetchAddWrapping(.fromRaw(count), .release);
+    // In one order with the flags processors go idle by, as `publish` is.
+    _ = s.shared.inject_len.fetchAddWrapping(.fromRaw(count), .seq_cst);
     locked.deinit(system());
     s.wakeIdle();
 }
@@ -1515,13 +1562,10 @@ pub fn serveThread(s: *Scheduler, first: ?*Processor) void {
 }
 
 /// `p` has more work than it can run now: wake an idle processor to steal
-/// it, if there is one.
+/// it, if there is one. Called once the last task of a batch is queued. A
+/// runtime of one processor never steals, and pays for none of this.
 pub fn notify(s: *Scheduler, p: *Processor) void {
     if (s.scheduling != .stealing) return;
-    if (s.shared.idle_count.load(.seq_cst).eql(.fromRaw(0))) return;
-    // A processor already looking will find it, and passes the wake on while
-    // there is more (`Processor.passOn`).
-    if (!s.shared.searching.load(.seq_cst).eql(.fromRaw(0))) return;
     const runnable = p.local.len() + p.latency.len() + @intFromBool(p.lifo != null);
     if (runnable == 0) return;
     // Between tasks, this processor runs the one task it has next: a
@@ -1532,6 +1576,13 @@ pub fn notify(s: *Scheduler, p: *Processor) void {
     // turn about, until this (1 GiB over loopback: 7.6 GiB/s, now 9.0, lima
     // VM, three workers).
     if (runnable == 1 and p.current == null and p.pinned.isEmpty() and p.latency_pinned.isEmpty()) return;
+    // Before the counts are read: a processor going idle now either is seen
+    // counted here or sees the tasks in the look it takes before it waits.
+    p.publish();
+    if (s.shared.idle_count.load(.seq_cst).eql(.fromRaw(0))) return;
+    // A processor already looking will find it, and passes the wake on while
+    // there is more (`Processor.passOn`).
+    if (!s.shared.searching.load(.seq_cst).eql(.fromRaw(0))) return;
     s.wakeIdle();
 }
 

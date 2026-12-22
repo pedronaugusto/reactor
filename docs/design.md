@@ -95,15 +95,28 @@ runs next, it wakes another idle processor, which does the same. A processor
 about to wait looks at the other queues once more after it has said it is idle,
 for a task pushed while it still counted as looking.
 
-On x86 a push can still pass a processor going idle at that moment. A push
-publishes the queue's tail with a release store and then reads the idle count;
-the store may sit in the core's store buffer while the other processor counts
-itself idle and takes that last look. The task then waits for its own
-processor, or for the next wake. aarch64 keeps the two in order.
-`scheduler/wake_model_test.zig` searches every order of the two sides under
-x86's memory model: the release store can be missed, a sequentially consistent
-one cannot. That one is a locked instruction on every push, so it waits for a
-measurement.
+A push and the look for an idle processor after it are ordered. A push stores
+its queue's tail with release alone; on x86 that store may still sit in the
+core's store buffer while the pusher reads the idle count, and a processor
+that counts itself idle at that moment takes its last look, sees nothing, and
+waits beside a queued task until the pusher is free or another wake comes. So
+the tail is stored once more, sequentially consistent, after the last push
+and before the counts are read (`RunQueue.publish`): the pusher sees the
+other counted, or the other sees the task. It is a locked instruction on x86,
+on a line the pusher owns, paid once for a batch: the completions of one
+kernel poll, and what the inboxes held, look for an idle processor once,
+after the last. A spawn whose task takes a free LIFO slot, a processor whose
+one queued task is the next it runs, and a runtime of one processor pay
+nothing. Tokio orders the two with a read-modify-write of the state its
+workers share (`notify_should_wakeup` in its `idle.rs`).
+
+`scheduler/wake_model_test.zig` visits every state the two sides reach under
+x86's memory model, for one or two batches of one or two tasks: with the
+ordered store last none is missed; without it, or with it before the last
+task, one can be. The model is written after the scheduler and does not run
+it. It has one processor pushing and one going idle, which takes one task at
+a time, and leaves out the wake passed on, a steal of several tasks, a third
+processor, the global queue and the inboxes.
 
 Everything several threads write sits on lines of its own: the queues' heads,
 tails and slots, a processor's inboxes and flags, the scheduler's counters.

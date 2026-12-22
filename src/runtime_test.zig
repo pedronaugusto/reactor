@@ -11,7 +11,9 @@ const testing = std.testing;
 const Io = std.Io;
 const shakedown = @import("shakedown");
 
-const supported = @import("Scheduler.zig").supported;
+const Scheduler = @import("Scheduler.zig");
+const Task = @import("scheduler/Task.zig");
+const supported = Scheduler.supported;
 const Driver = @import("testing/Driver.zig");
 const Threads = @import("testing/Threads.zig");
 
@@ -450,6 +452,62 @@ const Meeting = struct {
         second.await(io);
     }
 };
+
+/// A task that parks deep and then shallow, so its stack is held for a trim,
+/// and once woken says so with no call into its `Io`.
+const Trimmed = struct {
+    io: Io,
+    entered: Io.Event = .unset,
+    deep: Io.Event = .unset,
+    parking: Io.Event = .unset,
+    go: Io.Event = .unset,
+    ran: std.atomic.Value(bool) = .init(false),
+    task: ?*Task = null,
+
+    noinline fn park(c: *Trimmed) void {
+        var bytes: [192 << 10]u8 = undefined;
+        const memory: *volatile [192 << 10]u8 = &bytes;
+        for (0..bytes.len / 4096) |page| memory[page * 4096] = 73;
+        c.entered.set(c.io);
+        c.deep.waitUncancelable(c.io);
+        std.mem.doNotOptimizeAway(memory[0]);
+    }
+
+    fn run(c: *Trimmed) void {
+        c.task = Scheduler.current();
+        c.park();
+        c.parking.set(c.io);
+        c.go.waitUncancelable(c.io);
+        c.ran.store(true, .release);
+    }
+};
+
+test "a task held for its stack's trim wakes a sleeping worker when it is made ready behind a task that computes" {
+    try skipWithoutFibers();
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    var t: Threads = undefined;
+    try t.init(testing.allocator, .{ .workers = 1, .max_tasks = 8, .stack_size = .fromRaw(512 << 10), .offload = .none });
+    defer t.deinit();
+    const io = t.io();
+    var c: Trimmed = .{ .io = io };
+    var running = try io.concurrent(Trimmed.run, .{&c});
+    defer {
+        c.go.set(io);
+        running.await(io);
+    }
+    // This task runs again only once that one has parked: both are this
+    // processor's, whose LIFO slot no other takes from.
+    c.entered.waitUncancelable(io);
+    c.deep.set(io);
+    c.parking.waitUncancelable(io);
+    try testing.expect(c.task.?.execution.trim_pending);
+    try testing.expectEqual(Scheduler.processor(), Scheduler.processorOf(c.task.?));
+    try untilWorkersSleep(&t);
+    c.go.set(io);
+    const until = Io.Clock.awake.now(testing.io).nanoseconds + 5 * std.time.ns_per_s;
+    while (!c.ran.load(.acquire) and Io.Clock.awake.now(testing.io).nanoseconds < until) std.atomic.spinLoopHint();
+    try testing.expect(c.ran.load(.acquire));
+}
 
 /// Until every worker waits in its kernel.
 fn untilWorkersSleep(t: *Threads) !void {

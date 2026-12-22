@@ -77,6 +77,16 @@ pub fn RunQueue(comptime T: type) type {
             return true;
         }
 
+        /// Owner only, after the pushes of a batch and before the look at which
+        /// processors are idle: the tail again, in one order with the flags
+        /// they go idle by. A push stores it with release alone, which on x86
+        /// may still sit in this core's store buffer as the owner looks, unseen
+        /// by a processor taking its own last look before it waits
+        /// (`wake_model_test.zig`).
+        pub fn publish(q: *Self) void {
+            q.tail.store(q.tail.load(.monotonic), .seq_cst);
+        }
+
         /// Owner only: the oldest task.
         pub fn pop(q: *Self) ?*T {
             var raw = q.head.load(.acquire);
