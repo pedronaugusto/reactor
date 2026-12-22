@@ -216,6 +216,50 @@ test "a task that reads a cached file lets another task run, and ends at its can
     }
 }
 
+/// Two readers started one after the other by a thread outside the runtime:
+/// under `per_core` the first goes to the home processor and the second to
+/// its one worker.
+const OutsideReads = struct {
+    answers: [2]anyerror!bool = @splat(false),
+    done: std.atomic.Value(bool) = .init(false),
+
+    fn run(o: *OutsideReads, io: Io, file: Io.File) void {
+        for (&o.answers) |*answer| answer.* = one(io, file);
+        o.done.store(true, .release);
+    }
+
+    fn one(io: Io, file: Io.File) anyerror!bool {
+        var reading = try io.concurrent(readUntilOther, .{ io, file });
+        return reading.await(io);
+    }
+};
+
+test "a task that reads a cached file on a worker lets another task of its processor run, on each readiness backend" {
+    if (!supported) return error.SkipZigTest;
+    for (readiness) |backend| {
+        var r: Runtime = undefined;
+        // Shared nothing: no other processor takes the task that waits its
+        // turn behind the reader.
+        try r.init(testing.allocator, .{ .backend = backend, .workers = 1, .scheduling = .per_core, .max_tasks = 64, .stack_size = .fromRaw(256 << 10) });
+        defer r.deinit();
+        try r.start();
+        const io = r.io();
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const file = try tmp.dir.createFile(io, "cached.bin", .{ .read = true });
+        defer file.close(io);
+        try file.writePositionalAll(io, "cached", 0);
+        var reads: OutsideReads = .{};
+        const thread = try std.Thread.spawn(.{}, OutsideReads.run, .{ &reads, io, file });
+        defer thread.join();
+        // The root waits in its `Io`, so the home processor runs its reader.
+        while (!reads.done.load(.acquire)) try io.sleep(.fromMilliseconds(1), .awake);
+        for (reads.answers) |answer| try testing.expect(try answer);
+        // Its reads never waited: what let the other task run was the budget.
+        try testing.expect(r.stats().forced_yields > 0);
+    }
+}
+
 fn readUntilClosed(io: Io, socket: net.Socket.Handle, out: *(Io.Operation.NetRead.Error!usize)) Io.Cancelable!void {
     var buffer: [16]u8 = undefined;
     var data: [1][]u8 = .{&buffer};
