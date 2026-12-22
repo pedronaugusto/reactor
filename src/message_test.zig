@@ -11,6 +11,7 @@ const Io = std.Io;
 const reactor = @import("reactor.zig");
 const message = reactor.net.message;
 const supported = @import("Scheduler.zig").supported;
+const cancel = @import("testing/cancel.zig");
 
 const is_windows = builtin.target.os.tag == .windows;
 
@@ -168,26 +169,15 @@ test "two messages with control data queued together are two reads, on each back
 /// is ready: what a loop on a peer that keeps sending, or keeps taking, does
 /// once canceled.
 const Late = struct {
-    var go: std.atomic.Value(bool) = .init(false);
-
     fn receiveReady(io: Io, socket: posix.fd_t) message.Error!message.Received {
-        while (!go.load(.acquire)) std.atomic.spinLoopHint();
+        cancel.requested(io);
         var data: [16]u8 = undefined;
         return message.receive(io, socket, &.{&data}, &.{}, .{});
     }
 
     fn sendReady(io: Io, socket: posix.fd_t) message.Error!usize {
-        while (!go.load(.acquire)) std.atomic.spinLoopHint();
+        cancel.requested(io);
         return message.send(io, socket, &.{"x"}, &.{}, .none);
-    }
-
-    fn release() void {
-        var threaded: Io.Threaded = .init_single_threaded;
-        threaded.io().sleep(.fromMilliseconds(10), .awake) catch |err| switch (err) {
-            // The cancel stays asked for, at the thread's next cancelation point; the task is let go either way.
-            error.Canceled => threaded.io().recancel(),
-        };
-        go.store(true, .release);
     }
 };
 
@@ -198,17 +188,11 @@ test "a canceled task's receive and send are Canceled even when the socket is re
     defer closeAll(&ends);
     try testing.expectEqual(@as(usize, 7), try message.send(io, ends[0], &.{"waiting"}, &.{}, ms(5_000)));
     {
-        Late.go.store(false, .release);
         var receiving = io.concurrent(Late.receiveReady, .{ io, ends[1] }) catch return error.SkipZigTest;
-        const releaser = try std.Thread.spawn(.{}, Late.release, .{});
-        defer releaser.join();
         try testing.expectError(error.Canceled, receiving.cancel(io));
     }
     {
-        Late.go.store(false, .release);
         var sending = io.concurrent(Late.sendReady, .{ io, ends[0] }) catch return error.SkipZigTest;
-        const releaser = try std.Thread.spawn(.{}, Late.release, .{});
-        defer releaser.join();
         try testing.expectError(error.Canceled, sending.cancel(io));
     }
     // Nothing was taken by the canceled receive, nor sent by the canceled send.

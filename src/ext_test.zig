@@ -4,6 +4,7 @@
 const builtin = @import("builtin");
 const std = @import("std");
 const current_thread = @import("testing/thread.zig");
+const cancel = @import("testing/cancel.zig");
 const shakedown = @import("shakedown");
 const testing = std.testing;
 const Io = std.Io;
@@ -90,22 +91,13 @@ test "a cancel ends a wait on Threaded" {
 /// A task that computes until its cancel is in, then waits: what a task
 /// looping on a wait whose set is always ready does, once canceled.
 const Late = struct {
-    var go: std.atomic.Value(bool) = .init(false);
     fn waitReady(io: Io, w: *reactor.Wake) reactor.WaitError!usize {
-        while (!go.load(.acquire)) std.atomic.spinLoopHint();
+        cancel.requested(io);
         return reactor.waitAny(io, &.{.{ .wake = w }}, .none);
     }
     fn nextReady(io: Io, s: *reactor.Signals) reactor.Signals.NextError!reactor.Signals.Signal {
-        while (!go.load(.acquire)) std.atomic.spinLoopHint();
+        cancel.requested(io);
         return s.next(io, .none);
-    }
-    fn release() void {
-        var threaded: Io.Threaded = .init_single_threaded;
-        threaded.io().sleep(.fromMilliseconds(10), .awake) catch |err| switch (err) {
-            // The cancel stays asked for, at the thread's next cancelation point; the task is let go either way.
-            error.Canceled => threaded.io().recancel(),
-        };
-        go.store(true, .release);
     }
 };
 
@@ -114,10 +106,7 @@ test "a canceled task's wait is Canceled even when its set is ready, as std's op
     var wake = try reactor.Wake.init(io);
     defer wake.deinit(io);
     wake.signal();
-    Late.go.store(false, .release);
     var waiting = io.concurrent(Late.waitReady, .{ io, &wake }) catch return error.SkipZigTest;
-    const releaser = try std.Thread.spawn(.{}, Late.release, .{});
-    defer releaser.join();
     try testing.expectError(error.Canceled, waiting.cancel(io));
 }
 
@@ -129,10 +118,7 @@ test "a canceled task's next signal is Canceled even when one is waiting" {
     try posix.raise(.USR1);
     // Delivered: the listener holds it before the task asks.
     try testing.expectEqual(@as(usize, 0), try reactor.waitAny(io, &.{.{ .wake = s.wake() }}, ms(5000)));
-    Late.go.store(false, .release);
     var asking = io.concurrent(Late.nextReady, .{ io, &s }) catch return error.SkipZigTest;
-    const releaser = try std.Thread.spawn(.{}, Late.release, .{});
-    defer releaser.join();
     try testing.expectError(error.Canceled, asking.cancel(io));
 }
 
@@ -548,7 +534,6 @@ test "syncLane runs a library's raw call on the sync lane from a runtime's task 
 test "syncLane: a task canceled before its call starts gets Canceled, and the call never runs" {
     try skipWithoutFibers();
     const Call = struct {
-        var go: std.atomic.Value(bool) = .init(false);
         const Mark = struct {
             ran: *bool,
             pub fn execute(m: *Mark) void {
@@ -557,13 +542,9 @@ test "syncLane: a task canceled before its call starts gets Canceled, and the ca
         };
         /// Computes until the cancel is in, then calls.
         fn task(io: std.Io, ran: *bool) std.Io.Cancelable!void {
-            while (!go.load(.acquire)) std.atomic.spinLoopHint();
+            cancel.requested(io);
             var mark: Mark = .{ .ran = ran };
             return reactor.syncLane(io, &mark);
-        }
-        fn release() void {
-            std.Io.Threaded.global_single_threaded.io().sleep(.fromMilliseconds(10), .awake) catch unreachable; // unreachable: nothing cancels this plain thread
-            go.store(true, .release);
         }
     };
     var t: Threads = undefined;
@@ -571,8 +552,6 @@ test "syncLane: a task canceled before its call starts gets Canceled, and the ca
     defer t.deinit();
     var ran = false;
     var future = try t.io().concurrent(Call.task, .{ t.io(), &ran });
-    const releaser = try std.Thread.spawn(.{}, Call.release, .{});
-    defer releaser.join();
     try testing.expectError(error.Canceled, future.cancel(t.io()));
     try testing.expect(!ran);
 }
