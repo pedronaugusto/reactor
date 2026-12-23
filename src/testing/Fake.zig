@@ -53,6 +53,8 @@ fail_submit_at: ?usize = null,
 submissions: usize = 0,
 /// Polls that delivered nothing and waited.
 waits: u64 = 0,
+/// Every poll, by the loop's thread alone.
+polls: u64 = 0,
 /// Idle: whether an operation waits for a cancel or its deadline to end it,
 /// where it is refused at once (`refuse`).
 parks: bool = false,
@@ -145,6 +147,7 @@ fn wake(c: *backend.Custom) void {
 
 fn poll(c: *backend.Custom, wait: backend.Wait, sink: *backend.Custom.Sink) void {
     const f = of(c);
+    f.polls += 1;
     switch (f.mode) {
         .seeded => |s| f.pollSeeded(wait, sink, s.virtual),
         .idle => f.pollIdle(wait, sink),

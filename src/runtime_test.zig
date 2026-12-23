@@ -771,6 +771,20 @@ test "dump streams a parked task without visiting its live stack" {
     try task.await(io);
 }
 
+test "a processor with no other to take work from asks its kernel once an idle pass" {
+    try skipWithoutFibers();
+    var d: Driver = undefined;
+    try d.init(testing.allocator, 11, small);
+    defer d.deinit();
+    const io = d.io();
+    const before = d.fake.polls;
+    const sleeps = 100;
+    for (0..sleeps) |_| try io.sleep(.fromMilliseconds(1), .awake);
+    // One wait each, and every 61st pass a poll of its own; a poll before
+    // each wait would make it twice as many.
+    try testing.expect(d.fake.polls - before <= sleeps + sleeps / 2);
+}
+
 test "global lane completions wake a host driving the home loop" {
     try skipWithoutFibers();
     var t: Threads = undefined;

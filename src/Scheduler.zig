@@ -523,10 +523,15 @@ pub const Processor = struct {
             if (p.drainInboxes()) continue;
             if (p.index != 0 and p.scheduler.stopping.raised(.acquire)) return;
             if (p.serving != null and p.serve()) continue;
-            if (p.pollKernel(.nowait)) continue;
-            if (p.scheduler.scheduling == .stealing and (p.steal() or p.spin())) {
-                p.passOn();
-                continue;
+            // Only a processor that may take another's work looks at its own
+            // kernel before it does: with nowhere else to look, the wait
+            // below takes what is there in the same call.
+            if (p.scheduler.scheduling == .stealing and p.scheduler.processors.len > 1) {
+                if (p.pollKernel(.nowait)) continue;
+                if (p.steal() or p.spin()) {
+                    p.passOn();
+                    continue;
+                }
             }
             if (p.block()) p.passOn();
         }
