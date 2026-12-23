@@ -6,6 +6,7 @@ test {
     _ = @import("scheduler/run_queue_test.zig");
     _ = @import("scheduler/wake_model_test.zig");
     _ = @import("scheduler/spares_test.zig");
+    _ = @import("scheduler/monitor_test.zig");
     _ = @import("runtime_test.zig");
     _ = @import("init_test.zig");
     _ = @import("lanes_test.zig");

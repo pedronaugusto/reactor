@@ -209,6 +209,9 @@ pub const Processor = struct {
         /// The home processor, held by another thread: the home thread
         /// wants it back for the root.
         home_wants: Raised = .{},
+        /// The monitor found the processor lent and with nothing to hand on:
+        /// whoever gives it something tells the monitor (`tellMonitor`).
+        unhanded: Raised = .{},
         /// Aligns and pads the whole to cache lines.
         line: [0]u8 align(std.atomic.cache_line) = .{},
 
@@ -411,6 +414,15 @@ pub const Processor = struct {
     /// or whose root is back in its host, is woken through its loop.
     fn wakeIfIdle(p: *Processor) void {
         if (p.remote.sleeping.raised(.seq_cst) or p.remote.away.raised(.seq_cst)) wakeProcessor(p);
+        p.tellMonitor();
+    }
+
+    /// After this processor was given something only its owner can do: a
+    /// monitor that found it lent with nothing to hand on, and looks at it
+    /// seldom since, looks again now.
+    fn tellMonitor(p: *Processor) void {
+        if (!p.remote.unhanded.raised(.seq_cst)) return;
+        if (p.remote.unhanded.take(.seq_cst)) p.scheduler.monitor.?.poke();
     }
 
     /// Whether this processor has a task to run or a message to serve: a
@@ -424,6 +436,13 @@ pub const Processor = struct {
     pub fn hasOwnWork(p: *const Processor) bool {
         return p.lifo != null or !p.local.isEmpty() or !p.pinned.isEmpty() or !p.latency.isEmpty() or !p.latency_pinned.isEmpty() or
             !p.remote.inbox.isEmpty() or !p.remote.cancels.isEmpty() or !p.remote.errands.isEmpty();
+    }
+
+    /// Whether it has something only its owner can do: tasks and messages of
+    /// its own, operations and timers in its loop, the home thread asking for
+    /// it. The owner's to ask, or the monitor's while it claims a lent one.
+    fn keeps(p: *const Processor) bool {
+        return p.hasOwnWork() or p.loop.waiting() or p.remote.home_wants.raised(.seq_cst);
     }
 
     /// The owner's: this processor's kernel queue now holds one more
@@ -1479,6 +1498,7 @@ pub fn leaveBlocking(b: *Blocking) void {
 pub fn reclaim(p: *Processor) void {
     _ = p.remote.home_wants.raise(.seq_cst);
     p.loop.wake();
+    p.tellMonitor();
     while (true) {
         const word = p.lease.load(.acquire);
         if (word.state() == .home_back) break;
@@ -1501,27 +1521,23 @@ fn relocated(s: *Scheduler, t: *Task) void {
 /// at `stage` too long, to a spare thread, when it has something only its
 /// owner can do: tasks queued there, operations and timers in its loop, the
 /// home thread asking for it. The global queue is any processor's, and an
-/// idle one is woken for it. False when it has nothing, there is no thread
-/// to hand it to, or the owner came back into the runtime or changed.
-pub fn handOff(s: *Scheduler, p: *Processor, word: Lease, owner: *Seat, stage: Stage) bool {
-    if (word.state() != .held) return false;
+/// idle one is woken for it.
+pub fn handOff(s: *Scheduler, p: *Processor, word: Lease, owner: *Seat, stage: Stage) Monitor.Answer {
+    if (word.state() != .held) return .lost;
+    // With nothing to hand on, no thread is asked for.
+    if (!claim(p, word, owner, stage)) return .lost;
+    // Raised before the look: whoever gives the processor something after it
+    // sees the flag, and tells the monitor.
+    _ = p.remote.unhanded.raise(.seq_cst);
+    const something = p.keeps();
+    p.lease.store(word, .release);
+    if (!something) return .nothing;
+    p.remote.unhanded.clear(.monotonic);
     // A thread first, outside the claim: starting one is slow, and the owner
     // waits on a claim.
-    if (!s.spares.reserve(serveThread, s)) return false;
-    // `word` is the generation `owner` and `stage` were read under: a
-    // processor another thread took over since has another.
-    if (p.lease.cmpxchgStrong(word, word.with(.claimed), .seq_cst, .monotonic) != null) return false;
-    // The owner came back meanwhile: it may be touching the processor.
-    if (owner.stage.load(.seq_cst) != stage) {
-        p.lease.store(word, .release);
-        return false;
-    }
-    // Claimed while lent: the owner waits at its next way in, so the
-    // processor's queues and loop are still.
-    if (!p.hasOwnWork() and !p.loop.waiting() and !p.remote.home_wants.raised(.seq_cst)) {
-        p.lease.store(word, .release);
-        return false;
-    }
+    if (!s.spares.reserve(serveThread, s)) return .lost;
+    // The owner may have been back between the two claims, and away again.
+    if (!claim(p, word, owner, stage)) return .lost;
     // Counted before the spare is given the processor: whatever the spare
     // then runs comes after the count, so a reader that has seen it run sees
     // the handoff counted (`Runtime.stats`), where a count the monitor made
@@ -1529,7 +1545,20 @@ pub fn handOff(s: *Scheduler, p: *Processor, word: Lease, owner: *Seat, stage: S
     if (s.monitor) |m| _ = m.handoffs.fetchAddWrapping(.fromRaw(1), .monotonic);
     p.lease.store(word.with(.handed), .release);
     s.spares.post(p);
-    return true;
+    return .handed;
+}
+
+/// From the monitor: claims `p`, held by `owner` under `word` and lent by it
+/// at `stage`, so its owner waits at its next way in and its queues and loop
+/// are still. False when the owner came back into the runtime or changed.
+fn claim(p: *Processor, word: Lease, owner: *Seat, stage: Stage) bool {
+    // `word` is the generation `owner` and `stage` were read under: a
+    // processor another thread took over since has another.
+    if (p.lease.cmpxchgStrong(word, word.with(.claimed), .seq_cst, .monotonic) != null) return false;
+    if (owner.stage.load(.seq_cst) == stage) return true;
+    // The owner came back meanwhile: it may be touching the processor.
+    p.lease.store(word, .release);
+    return false;
 }
 
 /// The monitor thread's body.

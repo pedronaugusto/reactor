@@ -8,8 +8,12 @@
 //!
 //! The samples cost the processors two stores per task switch (`passes`,
 //! `site`) and nothing else: the monitor reads its own clock. It samples
-//! every 20 µs while a processor stays lent or one task holds it across
-//! samples, backing off to 10 ms while tasks come and go, and parks when
+//! every 20 µs while a blocking call begins or a task calls into the runtime
+//! and out again across samples, and backs off to 10 ms while tasks come and
+//! go or nothing is left to do but wait: a lent processor is looked at again
+//! when `handoff_after` is up, a task holding one when `report_after` is. A
+//! processor lent past `handoff_after` with nothing to hand on is looked at
+//! seldom, until whoever gives it something wakes the monitor. It parks when
 //! every processor waits in its kernel. A blocking call that begins while
 //! it sleeps long wakes it; a task computing is found within the sample
 //! after its lending began, so 10 ms at most after the monitor last looked.
@@ -46,6 +50,17 @@ pub const Sample = struct {
     passes: Passes = .fromRaw(0),
     passes_since: clocks.Awake = .fromRaw(0),
     reported: bool = false,
+};
+
+/// What came of handing a lent processor on.
+pub const Answer = enum {
+    /// A spare thread has it.
+    handed,
+    /// It has nothing only its owner can do: whoever gives it something
+    /// tells the monitor.
+    nothing,
+    /// There was no thread to hand it to, or its owner came back or changed.
+    lost,
 };
 
 /// One recorded stall.
@@ -142,16 +157,16 @@ pub fn stop(m: *Monitor) void {
 pub fn run(m: *Monitor, s: anytype) void {
     var delay = shortest;
     while (!m.quit.raised(.acquire)) {
-        const t = now();
-        var watching = false;
-        for (s.processors, m.samples) |*p, *sample| {
-            if (m.look(s, p, sample, t)) watching = true;
-        }
-        delay = if (watching) shortest else doubled(delay);
+        // Before the samples: a processor given something as it is looked at
+        // moves the word, and the sleep below ends at once.
         const seen = m.word.load(.acquire);
-        if (!watching and s.allIdle()) {
+        _ = m.slow.raise(.seq_cst);
+        const t = now();
+        var soonest = longest;
+        for (s.processors, m.samples) |*p, *sample| soonest = least(soonest, m.look(s, p, sample, t));
+        delay = least(doubled(delay), soonest);
+        if (soonest.eql(longest) and s.allIdle()) {
             _ = m.parked.raise(.seq_cst);
-            _ = m.slow.raise(.monotonic);
             // A processor that leaves its kernel wait after this check
             // sees `parked` and wakes the monitor.
             if (s.allIdle() and !m.quit.raised(.acquire)) m.word.waitUncancelable(system(), seen);
@@ -159,18 +174,19 @@ pub fn run(m: *Monitor, s: anytype) void {
             delay = shortest;
             continue;
         }
-        if (delay.compare(shortest) == .gt) {
-            _ = m.slow.raise(.monotonic);
-        } else m.slow.clear(.monotonic);
+        if (delay.compare(shortest) != .gt) m.slow.clear(.monotonic);
         m.word.waitTimeout(system(), seen, .{ .duration = .{ .raw = delay.toIoDuration(), .clock = .awake } }) catch aegis.assert.never("the monitor is no task: nothing cancels it");
         if (m.word.load(.acquire) != seen) delay = shortest;
     }
 }
 
-/// One processor's sample; true when it needs watching closely: one
-/// lending, or one task holding it, since the last sample.
-fn look(m: *Monitor, s: anytype, p: anytype, sample: *Sample, t: clocks.Awake) bool {
-    var watching = false;
+/// One processor's sample, and how long until it needs the next: `longest`
+/// when nothing about it is worth a closer look.
+fn look(m: *Monitor, s: anytype, p: anytype, sample: *Sample, t: clocks.Awake) clocks.Span {
+    var next = longest;
+    // Lent since before the last sample, in one stretch: when to look again
+    // is known.
+    var settled = false;
     // The word before the owner: the owner is stored first (`holdFrom`),
     // so the owner read is the word's or a later one's, and a stale pair
     // fails the claim.
@@ -178,38 +194,61 @@ fn look(m: *Monitor, s: anytype, p: anytype, sample: *Sample, t: clocks.Awake) b
     if (p.owner.load(.acquire)) |owner| {
         const stage = owner.stage.load(.acquire);
         if (s.isLent(stage)) {
-            // A blocking call is watched from its start, a task's own code
-            // once it outlasts a sample: most are over long before.
-            if (s.isBlocked(stage)) watching = true;
             if (sample.stage != stage or sample.owner != @as(*const anyopaque, owner)) {
                 sample.stage = stage;
                 sample.owner = owner;
                 sample.stage_since = t;
+                // A blocking call is watched from its start, a task's own code
+                // once it outlasts a sample: most are over long before.
+                if (s.isBlocked(stage)) next = shortest;
             } else {
-                watching = true;
-                if (m.handoff and clocks.since(sample.stage_since, t).compare(m.handoff_after) != .lt) {
-                    // `handOff` counts a processor it hands on, before the spare has it.
-                    _ = s.handOff(p, word, owner, stage);
+                settled = true;
+                if (left(clocks.since(sample.stage_since, t), m.handoff_after)) |rest| {
+                    next = least(next, rest);
+                } else if (m.handoff) {
+                    // One it hands on it counts, before the spare has it.
+                    switch (s.handOff(p, word, owner, stage)) {
+                        .handed, .lost => next = shortest,
+                        .nothing => {},
+                    }
                 }
             }
         }
     }
     const passes = p.passes.load(.acquire);
     // Odd while a task runs.
-    if (passes.raw() & 1 == 1) {
-        if (sample.passes.eql(passes)) watching = true;
-        if (!sample.passes.eql(passes)) {
-            sample.passes = passes;
-            sample.passes_since = t;
-            sample.reported = false;
-        } else if (!sample.reported) {
-            if (m.report_after) |after| if (clocks.since(sample.passes_since, t).compare(after) != .lt) {
-                sample.reported = true;
-                m.record(.{ .site = p.site.load(.monotonic).raw(), .processor = p.index, .duration = clocks.since(sample.passes_since, t).toIoDuration() });
-            };
-        }
-    } else sample.passes = passes;
-    return watching;
+    if (passes.raw() & 1 == 0) {
+        sample.passes = passes;
+        return next;
+    }
+    if (!sample.passes.eql(passes)) {
+        sample.passes = passes;
+        sample.passes_since = t;
+        sample.reported = false;
+        return next;
+    }
+    // One task across samples, in the runtime or just out of it: it may lend
+    // the processor for long from any moment.
+    if (m.handoff and !settled) next = shortest;
+    if (sample.reported) return next;
+    const after = m.report_after orelse return next;
+    const held = clocks.since(sample.passes_since, t);
+    if (left(held, after)) |rest| return least(next, rest);
+    sample.reported = true;
+    m.record(.{ .site = p.site.load(.monotonic).raw(), .processor = p.index, .duration = held.toIoDuration() });
+    return next;
+}
+
+/// What is left of `whole` after `gone`, at least `shortest`; null when it
+/// is up.
+fn left(gone: clocks.Span, whole: clocks.Span) ?clocks.Span {
+    if (gone.compare(whole) != .lt) return null;
+    const rest = whole.saturatingSub(gone);
+    return if (rest.compare(shortest) == .lt) shortest else rest;
+}
+
+fn least(a: clocks.Span, b: clocks.Span) clocks.Span {
+    return if (b.compare(a) == .lt) b else a;
 }
 
 /// Twice `delay`, at most `longest`.

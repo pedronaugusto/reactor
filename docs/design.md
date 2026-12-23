@@ -62,6 +62,12 @@ it. A thread giving the home processor back waits out a look of the
 monitor's, as one coming back in does. A spare holding the home processor
 keeps a ready root aside until the home thread asks, so the processor is
 never left with no thread while the home thread runs a task of its own.
+A look that finds nothing to hand on raises the processor's `unhanded` flag
+before it looks, and the monitor then backs off to 10 ms: whoever queues
+something there, or asks for the home processor, reads the flag after its
+own write and wakes the monitor. Work the owner itself leaves behind as it
+lends the processor anew is found at the monitor's next sample, 10 ms at
+most.
 The monitor stops before any processor's thread may end: it reads their
 seats. A thread that lost its
 processor keeps running its task's own code, the processor's record of it
