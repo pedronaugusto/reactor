@@ -23,6 +23,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On io_uring a positional file read fills every buffer it is given, so small reads through a `File.Reader` fill its buffer; each was a call of its own.
 - On io_uring a file becomes one of a ring's fixed files at its eighth operation there, not its first, so a file opened, written and closed costs no registration: three system calls fewer each.
 - On epoll a wait under a deadline sets its timer only when the timer would fire too late, so a server whose idle deadlines stay or move later makes one system call a wait, not two.
+- On epoll and kqueue a read under a deadline (`Io.operateTimeout`, a batch) waits at once on a socket the last read emptied, as a read without one does; it made a call first that found nothing.
+- On epoll and kqueue `net.Receiver.next` reads before it waits when the last one filled its buffer, so bytes already queued cost one call a buffer and no wait.
 
 ### Fixed
 

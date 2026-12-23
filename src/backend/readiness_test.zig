@@ -3,6 +3,7 @@
 //! registered, and events that come as it is handed over.
 const std = @import("std");
 const testing = std.testing;
+const Io = std.Io;
 const posix = std.posix;
 
 const op = @import("op.zig");
@@ -31,7 +32,7 @@ const Scripted = struct {
     /// The buffer every wait takes its events into.
     taken: [max_events]readiness.Decoded = @splat(.ignore),
     /// The key each descriptor was last registered under.
-    keys: [32]u64 = @splat(0),
+    keys: [1024]u64 = @splat(0),
 
     pub fn init() readiness.InitError!Scripted {
         return .{};
@@ -176,6 +177,67 @@ test "a clock's timer that fires with the changelist full loses none of the even
     try testing.expectEqual(@as(usize, 2), completed.count);
     try timer.result.timer;
     try readable.result.wait;
+}
+
+test "a batch's read makes no call on a socket known to be empty" {
+    if (comptime !has_poller) return error.SkipZigTest;
+    var sockets: [2]posix.fd_t = undefined;
+    try testing.expectEqual(posix.E.SUCCESS, posix.errno(posix.system.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &sockets)));
+    defer for (sockets) |fd| {
+        _ = posix.system.close(fd);
+    };
+    const fd = sockets[0];
+    if (fd >= 1024) return error.SkipZigTest; // past the descriptors the script keeps
+    var core = try readiness.Readiness(Scripted).init(testing.allocator, 4);
+    defer core.deinit();
+    var completed: Completed = .{};
+    var storage: [1]Io.Operation.Storage = undefined;
+    var batch: Io.Batch = .init(&storage);
+    const token: pending.Token = .of(&batch, 0);
+    var buffer: [8]u8 = undefined;
+    var data: [1][]u8 = .{&buffer};
+    const read: Io.Operation = .{ .net_read = .{ .socket_handle = fd, .data = &data } };
+    storage[0] = .{ .pending = undefined };
+    pending.pack(token.pending(), read);
+    const Peer = struct {
+        fn send(socket: posix.fd_t, bytes: *const [2]u8) !void {
+            try testing.expectEqual(posix.E.SUCCESS, posix.errno(posix.system.write(socket, bytes, bytes.len)));
+        }
+    };
+    // Nothing is known of the socket: the call says it is empty.
+    try core.submitPending(token, read);
+    try testing.expect(!core.hasCompletions());
+    const counted: readiness.Decoded = .{ .record = .{ .key = core.poller.keys[@intCast(fd)], .read = true, .available = 2 } };
+    // An event counts two bytes, and the read it wakes takes both.
+    try Peer.send(sockets[1], "ab");
+    core.poller.push(counted);
+    try core.poll(.nowait, &completed);
+    try testing.expectEqual(@as(usize, 1), completed.count);
+    // The next waits for an event: a call would have found these bytes.
+    try Peer.send(sockets[1], "cd");
+    try core.submitPending(token, read);
+    try testing.expect(!core.hasCompletions());
+    core.poller.push(counted);
+    try core.poll(.nowait, &completed);
+    try testing.expectEqual(@as(usize, 2), completed.count);
+    try testing.expectEqualStrings("cd", buffer[0..2]);
+    // An event that finds nobody waiting: the next read is made at once, and
+    // what it took of the bytes counted is known to the one after.
+    try Peer.send(sockets[1], "ef");
+    core.poller.push(counted);
+    try core.poll(.nowait, &completed);
+    try core.submitPending(token, read);
+    try testing.expect(core.hasCompletions());
+    try core.poll(.nowait, &completed);
+    try testing.expectEqual(@as(usize, 3), completed.count);
+    try testing.expectEqualStrings("ef", buffer[0..2]);
+    try Peer.send(sockets[1], "gh");
+    try core.submitPending(token, read);
+    try testing.expect(!core.hasCompletions());
+    core.poller.push(counted);
+    try core.poll(.nowait, &completed);
+    try testing.expectEqual(@as(usize, 4), completed.count);
+    try testing.expectEqualStrings("gh", buffer[0..2]);
 }
 
 test "epoll sets a wait's timer again only for a nearer deadline, and after it has fired" {

@@ -256,16 +256,8 @@ pub fn Readiness(comptime Poller: type) type {
                     const fd, const direction = calls.subject(operation);
                     const how = calls.howOf(operation);
                     try self.nonblockingToSend(operation, fd);
-                    // Known not ready: wait for the event without a call.
-                    if (how == .call and self.notReady(fd, direction)) return self.park(w, fd, direction, how);
                     if (self.now(operation, fd, direction, how)) |result| {
                         o.result = .{ .io = result };
-                        switch (calls.progress(operation, result)) {
-                            .other => {},
-                            else => |p| if (self.records.find(fd)) |index| {
-                                _ = self.advance(self.records.at(index), direction, p);
-                            },
-                        }
                         return true;
                     }
                     return self.park(w, fd, direction, how);
@@ -421,8 +413,22 @@ pub fn Readiness(comptime Poller: type) type {
             r.nonblocking = true;
         }
 
-        /// `operation` made now if it can be without waiting.
+        /// `operation` made now if it can be without waiting; what its call
+        /// says of what is left is kept for the descriptor's next. One known
+        /// not to be ready waits for the event without a call.
         fn now(self: *Self, operation: Io.Operation, fd: posix.fd_t, direction: Direction, how: How) ?Io.Operation.Result {
+            if (how == .call and self.notReady(fd, direction)) return null;
+            const result = self.attempt(operation, fd, direction, how) orelse return null;
+            switch (calls.progress(operation, result)) {
+                .other => {},
+                else => |p| if (self.records.find(fd)) |index| {
+                    _ = self.advance(self.records.at(index), direction, p);
+                },
+            }
+            return result;
+        }
+
+        fn attempt(self: *Self, operation: Io.Operation, fd: posix.fd_t, direction: Direction, how: How) ?Io.Operation.Result {
             if (how == .call) return calls.make(operation, calls.atomic_write);
             if (calls.counts_room and direction == .write) switch (self.askRoom(fd)) {
                 .room => |n| return calls.make(operation, n),
