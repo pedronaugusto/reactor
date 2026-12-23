@@ -177,3 +177,32 @@ test "a clock's timer that fires with the changelist full loses none of the even
     try timer.result.timer;
     try readable.result.wait;
 }
+
+test "epoll sets a wait's timer again only for a nearer deadline, and after it has fired" {
+    if (comptime !op.has_epoll) return error.SkipZigTest;
+    const Epoll = @import("readiness/Epoll.zig");
+    const clocks = @import("../clock.zig");
+    const clock: clocks.Source = .system;
+    var e = try Epoll.init();
+    defer e.deinit();
+    e.wake();
+    try testing.expectEqual(@as(usize, 1), (try e.wait(.{ .up_to = .literal("60s") })).len);
+    const set = e.wait_at;
+    // Setting it moves `wait_at`, as no two are set at one time. One deadline
+    // waited for again, and then ones ever later.
+    for (0..1000) |i| {
+        e.woken();
+        e.wake();
+        const span: clocks.Span = if (i % 2 == 0) try clock.awake().durationTo(set) else .literal("60s");
+        try testing.expectEqual(@as(usize, 1), (try e.wait(.{ .up_to = span })).len);
+        try testing.expectEqual(set, e.wait_at);
+    }
+    e.woken();
+    // A nearer one ends its wait on time, each time it is waited for.
+    for (0..2) |_| {
+        const start = clock.awake();
+        while (clocks.since(start, clock.awake()).compare(.literal("1ms")) == .lt) _ = try e.wait(.{ .up_to = .literal("1ms") });
+        try testing.expect(e.wait_at.compare(set) == .lt);
+        try testing.expect(clocks.since(start, clock.awake()).compare(.literal("10s")) == .lt);
+    }
+}

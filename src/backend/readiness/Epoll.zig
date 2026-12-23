@@ -1,12 +1,13 @@
 //! epoll as a readiness poller. A descriptor is registered once, for every
 //! direction (reads, writes, priority conditions) and edge-triggered (`EPOLLET`), when it is first waited on;
 //! a regular file or directory refuses (`EPERM`), and is then called in
-//! place. A wait with a timeout waits on a timerfd armed for it, exact to
-//! the nanosecond and free of the thread's timer slack. Wakes from other
+//! place. A wait with a timeout waits on a timerfd that fires by then,
+//! a microsecond late at most and free of the thread's timer slack. Wakes from other
 //! threads write an eventfd; `real` and `boot` timers are one absolute
 //! timerfd each.
 const std = @import("std");
 const Raised = @import("../../sync/Raised.zig");
+const Io = std.Io;
 const posix = std.posix;
 const linux = std.os.linux;
 
@@ -34,6 +35,10 @@ const clock_keys = [2]u64{ std.math.maxInt(u64) - 1, std.math.maxInt(u64) - 2 };
 const wait_key: u64 = std.math.maxInt(u64) - 3;
 const clock_ids = [2]linux.timerfd_clockid_t{ .REALTIME, .BOOTTIME };
 const timer_abstime: u32 = 1;
+/// How much later than a wait asks its timer may fire: a loop's wait for one
+/// deadline comes as a span each time, and two of them read back as points a
+/// little apart. The wheel's own tick.
+const timer_slack: timeline.Span = .literal("1us");
 /// A realtime timer whose clock is set reports it, so the timers are
 /// looked at again.
 const timer_cancel_on_set: u32 = 2;
@@ -45,6 +50,9 @@ wake_pending: Raised = .{},
 clock_fds: [2]?linux.fd_t = .{ null, null },
 /// A timerfd a wait with a timeout waits on, made at the first.
 wait_fd: ?linux.fd_t = null,
+/// When the wait timer was last set to fire, on the awake clock. It has
+/// fired once that has passed, and not before.
+wait_at: timeline.Awake = .fromRaw(0),
 events: [max_events]linux.epoll_event = undefined,
 
 fn errno(rc: usize) linux.E {
@@ -143,9 +151,11 @@ pub fn wait(e: *Epoll, timeout: Wait) readiness.PollError![]const linux.epoll_ev
     };
 }
 
-/// The wait timer, armed `span` from now; false when there is none to arm
-/// (then the wait rounds its timeout up to milliseconds). It may fire
-/// after a later wait has begun, which then wakes once for nothing.
+/// The wait timer, set to fire by `span` from now; false when there is none
+/// to set (then the wait rounds its timeout up to milliseconds). One that
+/// fires before then already is left as it is: a server's deadlines mostly
+/// stay where they are or move later, and the wait it ends early for nothing
+/// is followed by one that sets it again.
 fn armWait(e: *Epoll, span: timeline.Span) bool {
     const fd = e.wait_fd orelse blk: {
         const rc = linux.timerfd_create(.MONOTONIC, .{ .CLOEXEC = true, .NONBLOCK = true });
@@ -160,13 +170,18 @@ fn armWait(e: *Epoll, span: timeline.Span) bool {
         e.wait_fd = fd;
         break :blk fd;
     };
+    const now = timeline.awakeOf(Io.Clock.awake.now(Io.Threaded.global_single_threaded.io()));
     // Zero would disarm it: a nanosecond instead.
-    const cut = timeline.parts(.fromRaw(@max(span.raw(), 1)));
+    const at = now.saturatingAdd(.fromRaw(@max(span.raw(), 1)));
+    if (e.wait_at.compare(now) == .gt and e.wait_at.compare(at.saturatingAdd(timer_slack)) != .gt) return true;
+    const cut = timeline.parts(at.sinceEpoch());
     const spec: linux.itimerspec = .{
         .it_interval = .{ .sec = 0, .nsec = 0 },
         .it_value = .{ .sec = @intCast(cut.sec), .nsec = cut.nsec }, // safe: seconds of a u64 of nanoseconds fit i64
     };
-    return errno(linux.timerfd_settime(fd, @bitCast(@as(u32, 0)), &spec, null)) == .SUCCESS;
+    if (errno(linux.timerfd_settime(fd, @bitCast(timer_abstime), &spec, null)) != .SUCCESS) return false;
+    e.wait_at = at;
+    return true;
 }
 
 pub fn decode(event: *const linux.epoll_event) readiness.Decoded {
