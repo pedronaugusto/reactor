@@ -142,7 +142,9 @@ sees both ends of its own files' lives. A descriptor opened or closed outside
 the `Io` is used by its number, so a slot never outlives its descriptor and
 serves a later file of that number (reactor 0.8.6; airlock's raw close of its
 temps made a later write land in an earlier file). A bare `Loop` holds those
-its caller records in `Options.kept`.
+its caller records in `Options.kept`. A file gets its slot at its eighth
+operation on a ring: a slot is three system calls, which a file written once
+and closed never earns back.
 A `Receiver`'s receive on io_uring is one request at a time, its buffer
 picked by the kernel once the bytes are there, and not multishot: that fills
 buffers whether or not a reader is there to take them, and the pool is every

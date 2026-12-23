@@ -928,6 +928,12 @@ test "native: SQPOLL close captures published fixed-file references before unreg
         kept.record(file.handle);
         try file.writePositionalAll(testing.io, "held", 0);
         var bytes: [4]u8 = undefined;
+        // The operations before the one that earns the file its slot.
+        for (1..@import("backend/uring/Files.zig").earned) |_| {
+            var earlier: linux.io_uring_sqe = undefined;
+            earlier.prep_read(file.handle, &bytes, 0);
+            loop.backend.io_uring.files.use(&loop.backend.io_uring.ring, &earlier);
+        }
         var op: Loop.Op = .{ .backend = .{ .kind = .{ .read_at = .{ .file = file.handle, .buffer = &bytes, .offset = 0 } } } };
         try loop.submit(&op);
         const ring = &loop.backend.io_uring.ring;

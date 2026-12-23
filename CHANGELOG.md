@@ -21,6 +21,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - On io_uring a file write sends every piece it is given in one operation, positioned or streamed: what a `File.Writer` had buffered with the slice after it, and a repeated byte 4 KiB at a time positioned and 512 bytes streamed. The buffered bytes went alone, and `splatByteAll` past the buffer wrote one byte an operation. A socket write of a repeated byte sends 512 bytes a call there, where it sent 64.
 - On io_uring a positional file read fills every buffer it is given, so small reads through a `File.Reader` fill its buffer; each was a call of its own.
+- On io_uring a file becomes one of a ring's fixed files at its eighth operation there, not its first, so a file opened, written and closed costs no registration: three system calls fewer each.
 
 ### Fixed
 

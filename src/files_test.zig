@@ -201,6 +201,15 @@ test "removing a fixed file preserves requests not submitted yet" {
     kept.record(file.handle);
     try file.writePositionalAll(testing.io, "x", 0);
     var byte: [1]u8 = undefined;
+    // The operations before the one that earns the file its slot go by its
+    // number.
+    for (1..Files.earned) |_| {
+        var earlier: linux.io_uring_sqe = undefined;
+        earlier.prep_read(file.handle, &byte, 0);
+        files.use(&owner.ring, &earlier);
+        try testing.expectEqual(file.handle, earlier.fd);
+        try testing.expect(!files.contains(file.handle));
+    }
     const sqe = try owner.ring.get_sqe();
     sqe.prep_read(file.handle, &byte, 0);
     sqe.user_data = 123;
@@ -254,15 +263,18 @@ const Migration = struct {
         if (Scheduler.processor() != target) Scheduler.park(&move.after);
     }
 
+    /// Reads `file` on each ring until each holds it in a slot; past its end
+    /// a read is an operation all the same.
     fn readOn(m: *Migration, file: std.Io.File, buffer: []u8) !void {
         moveTo(m.first);
         m.started.store(true, .release);
-        _ = try file.readStreaming(m.io, &.{buffer});
-        moveTo(m.second);
-        _ = file.readStreaming(m.io, &.{buffer}) catch |err| switch (err) {
-            error.EndOfStream => 0,
-            else => |e| return e,
-        };
+        for ([_]*Scheduler.Processor{ m.first, m.second }) |processor| {
+            moveTo(processor);
+            for (0..Files.earned) |_| _ = file.readStreaming(m.io, &.{buffer}) catch |err| switch (err) {
+                error.EndOfStream => 0,
+                else => |e| return e,
+            };
+        }
     }
 
     /// Holds the second processor until the closing task is queued back on
@@ -366,26 +378,34 @@ test "a descriptor number another file reuses, opened and closed outside the Io,
     try testing.expectEqualStrings("second", try tmp.dir.readFile(testing.io, "second", &buffer));
 }
 
-test "a file the runtime opens is held as a fixed file, and its close lets go of the number" {
-    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
-    const Runtime = @import("Runtime.zig");
-    var runtime: Runtime = undefined;
-    runtime.init(testing.allocator, .{ .backend = .io_uring, .workers = 0, .max_tasks = 32 }) catch |err| switch (err) {
-        error.BackendUnavailable => return error.SkipZigTest,
-        else => return err,
-    };
-    defer runtime.deinit();
-    const ring = runtime.core.scheduler.processors[0].loop.backend.io_uring;
+test "a file earns a fixed-file slot by its operations, and its close lets go of the number" {
+    if (comptime builtin.target.os.tag != .linux) return error.SkipZigTest;
+    var r: Ring = undefined;
+    try r.init();
+    defer r.runtime.deinit();
+    const core = &r.runtime.core;
+    const ring = core.scheduler.processors[0].loop.backend.io_uring;
     if (!ring.features.fixed_files) return error.SkipZigTest;
-    const io = runtime.io();
+    const io = r.runtime.io();
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const file = try tmp.dir.createFile(io, "kept", .{ .read = true });
-    try testing.expect(runtime.core.kept.contains(file.handle));
+    try testing.expect(core.kept.contains(file.handle));
+    // A file written once, or a few times, costs no registration.
+    for (1..Files.earned) |_| {
+        try file.writePositionalAll(io, "kept", 0);
+        try testing.expect(!ring.files.contains(file.handle));
+    }
     try file.writePositionalAll(io, "kept", 0);
     try testing.expect(ring.files.contains(file.handle));
     const handle = file.handle;
     file.close(io);
-    try testing.expect(!runtime.core.kept.contains(handle));
+    try testing.expect(!core.kept.contains(handle));
+    try testing.expect(!ring.files.contains(handle));
+    // The number's next file starts over.
+    const next = try tmp.dir.createFile(io, "next", .{});
+    defer next.close(io);
+    if (next.handle != handle) return error.SkipZigTest;
+    try next.writePositionalAll(io, "next", 0);
     try testing.expect(!ring.files.contains(handle));
 }

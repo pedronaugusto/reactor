@@ -273,10 +273,12 @@ test "closing a file removes an idle registration on another ring" {
         fn run(errand: *Scheduler.Errand, p: *Scheduler.Processor) void {
             const cached: *Self = @alignCast(@fieldParentPtr("errand", errand)); // safe: the test sends this record
             var byte: [1]u8 = undefined;
-            var sqe: std.os.linux.io_uring_sqe = undefined;
-            sqe.prep_read(cached.fd, &byte, 0);
             const ring = p.loop.backend.io_uring;
-            ring.files.use(&ring.ring, &sqe);
+            for (0..@import("backend/uring/Files.zig").earned) |_| {
+                var sqe: std.os.linux.io_uring_sqe = undefined;
+                sqe.prep_read(cached.fd, &byte, 0);
+                ring.files.use(&ring.ring, &sqe);
+            }
             cached.done.set(cached.io);
         }
     };
