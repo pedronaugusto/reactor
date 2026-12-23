@@ -158,6 +158,27 @@ test "next reports the earliest deadline exactly, a crowded upper slot by its st
     try testing.expectEqual(@as(?u64, 64 * 9), raw(v.next()));
 }
 
+test "next reads none of a crowded slot's timers" {
+    var crowd: [40]Wheel.Node = @splat(.{});
+    var w: Wheel = .init(tick(0));
+    for (&crowd, 0..) |*n, i| w.arm(n, tick(64 * 9 + 10 + i));
+    // The chain cut after its first timer: a look through it would find that
+    // one alone, and report its deadline.
+    const second = crowd[0].next;
+    crowd[0].next = null;
+    try testing.expectEqual(@as(?u64, 64 * 9), raw(w.next()));
+    crowd[0].next = second;
+    // With no more than are looked through, the deadline is exact again.
+    for (crowd[0..8]) |*n| w.disarm(n);
+    try testing.expectEqual(@as(?u64, 64 * 9 + 18), raw(w.next()));
+    // Moved down, each fires at its tick.
+    var r: Recorder = .{ .gpa = testing.allocator };
+    defer r.fired.deinit(r.gpa);
+    w.advance(tick(64 * 20), &r);
+    try testing.expectEqual(@as(usize, 32), r.fired.items.len);
+    try testing.expectEqual(@as(?u64, null), raw(w.next()));
+}
+
 test "a million timers armed and nearly all disarmed" {
     const gpa = testing.allocator;
     const n = 1 << 20;

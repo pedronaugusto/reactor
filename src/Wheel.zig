@@ -63,12 +63,15 @@ pub const Place = enum(u16) {
 pub const List = struct {
     head: ?*Node = null,
     tail: ?*Node = null,
+    /// The nodes linked.
+    len: u32 = 0,
 
     fn append(l: *List, n: *Node) void {
         n.next = null;
         n.prev = l.tail;
         if (l.tail) |t| t.next = n else l.head = n;
         l.tail = n;
+        l.len += 1;
     }
 
     fn remove(l: *List, n: *Node) void {
@@ -76,6 +79,7 @@ pub const List = struct {
         if (n.next) |x| x.prev = n.prev else l.tail = n.prev;
         n.next = null;
         n.prev = null;
+        l.len -= 1;
     }
 
     fn empty(l: List) bool {
@@ -134,22 +138,19 @@ pub fn next(w: *const Wheel) ?Tick {
         if (level == 0) return .fromRaw(w.slotStart(level, slot));
         // Above level 0 the earliest deadline in a small slot is found
         // exactly, so a wait ends once, on time; a crowded slot reports
-        // its start and is moved down there.
+        // its start, none of its timers read, and is moved down there.
+        const list = &w.lists[level][slot];
+        if (list.len > exact_scan) return .fromRaw(w.slotStart(level, slot));
         var earliest: u64 = std.math.maxInt(u64);
-        var seen: usize = 0;
-        var it = w.lists[level][slot].head;
-        while (it) |n| : (it = n.next) {
-            seen += 1;
-            if (seen > exact_scan) return .fromRaw(w.slotStart(level, slot));
-            earliest = @min(earliest, n.deadline.raw());
-        }
+        var it = list.head;
+        while (it) |n| : (it = n.next) earliest = @min(earliest, n.deadline.raw());
         return .fromRaw(earliest);
     }
     if (!w.overflow.empty()) return .fromRaw((w.epoch() + 1) << horizon_bits);
     return null;
 }
 
-/// How many timers `next` looks through in a slot above level 0.
+/// The most timers `next` looks through in a slot above level 0.
 const exact_scan = 32;
 
 /// Moves time to `now` and calls `sink.fire(node)` for every timer whose
