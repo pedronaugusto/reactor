@@ -1248,7 +1248,10 @@ pub fn injectedLen(s: *const Scheduler) u32 {
     return s.shared.inject_len.load(.acquire).raw();
 }
 
-/// One task from the global queue for `p`.
+/// One task from the global queue for `p`'s thread to run now. Under
+/// `stealing` its share of the tasks waiting comes with it, into its own
+/// queue under the same hold of the lock, where idle processors take from it
+/// as they take from the global one; a latency task comes alone.
 pub fn takeInjected(s: *Scheduler, p: *Processor) ?*Task {
     if (s.shared.inject_len.load(.acquire).eql(.fromRaw(0))) return null;
     var locked = s.shared.inject.acquireUncancelable(system());
@@ -1265,7 +1268,23 @@ pub fn takeInjected(s: *Scheduler, p: *Processor) ?*Task {
         if (queue.normal_head == null) queue.normal_tail = null;
     }
     t.next = null;
-    _ = s.shared.inject_len.fetchSubWrapping(.fromRaw(1), .release);
+    var taken: u32 = 1;
+    if (!latency and queue.latency_head == null and s.scheduling == .stealing) {
+        const share = s.shared.inject_len.load(.monotonic).raw() / @as(u32, @intCast(s.processors.len)) + 1;
+        const room = run_queue.capacity - p.local.len();
+        const most = @min(share, room + 1, run_queue.capacity / 2);
+        while (taken < most) : (taken += 1) {
+            const more = queue.normal_head orelse break;
+            queue.normal_head = more.next;
+            more.next = null;
+            if (!p.local.push(more)) aegis.assert.never("the owner alone fills its queue, and there was room");
+        }
+        if (queue.normal_head == null) queue.normal_tail = null;
+        // In its queue, in one order with the flags processors go idle by,
+        // before the count says they left the global one.
+        if (taken > 1) p.local.publish();
+    }
+    _ = s.shared.inject_len.fetchSubWrapping(.fromRaw(taken), .seq_cst);
     return t;
 }
 

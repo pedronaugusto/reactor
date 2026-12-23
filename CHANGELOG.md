@@ -25,6 +25,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On epoll a wait under a deadline sets its timer only when the timer would fire too late, so a server whose idle deadlines stay or move later makes one system call a wait, not two.
 - On epoll and kqueue a read under a deadline (`Io.operateTimeout`, a batch) waits at once on a socket the last read emptied, as a read without one does; it made a call first that found nothing.
 - On epoll and kqueue `net.Receiver.next` reads before it waits when the last one filled its buffer, so bytes already queued cost one call a buffer and no wait.
+- The monitor sleeps up to 10 ms while a task computes on a processor with nothing to hand on, and asks for no spare thread for it. It looked every 20 µs, and took the spares' lock each time.
+- A processor that takes no other's work (`per_core`, or a runtime without workers) asks its kernel once an idle pass, by the wait itself, not once before it as well.
+- Under `stealing` a processor takes its share of the global queue, up to 128 tasks, under one hold of the queue's lock, not one task a hold.
+- A loop with more than 32 timers in one slot of its wheel no longer reads 33 of them at each wait.
 
 ### Fixed
 

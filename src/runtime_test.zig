@@ -771,6 +771,42 @@ test "dump streams a parked task without visiting its live stack" {
     try task.await(io);
 }
 
+fn countOne(count: *std.atomic.Value(u32)) void {
+    _ = count.fetchAdd(1, .monotonic);
+}
+
+test "a processor takes its share of the global queue under one hold of its lock" {
+    try skipWithoutFibers();
+    var t: Threads = undefined;
+    try t.init(testing.allocator, .{ .workers = 0, .max_tasks = 1024, .stack_size = .fromRaw(64 << 10), .offload = .none });
+    defer t.deinit();
+    const s = &t.runtime.core.scheduler;
+    s.scheduling = .stealing;
+    const io = t.io();
+    var count: std.atomic.Value(u32) = .init(0);
+    var group: Io.Group = .init;
+    // More than the processor's own queue holds: the rest is in the global
+    // one, 128 tasks at a time.
+    for (0..600) |_| try group.concurrent(io, countOne, .{&count});
+    const p = &s.processors[0];
+    const queued = s.injectedLen();
+    const held = p.local.len();
+    // `takeInjected` holds the lock once.
+    const first = s.takeInjected(p).?;
+    const taken = queued - s.injectedLen();
+    try testing.expect(taken > 1);
+    try testing.expectEqual(held + taken - 1, p.local.len());
+    // Under `per_core` nobody could take them back: one at a time.
+    s.scheduling = .per_core;
+    const second = s.takeInjected(p).?;
+    try testing.expectEqual(queued - taken - 1, s.injectedLen());
+    s.scheduling = .stealing;
+    p.pushLocal(first, .completed);
+    p.pushLocal(second, .completed);
+    try group.await(io);
+    try testing.expectEqual(@as(u32, 600), count.load(.monotonic));
+}
+
 test "a processor with no other to take work from asks its kernel once an idle pass" {
     try skipWithoutFibers();
     var d: Driver = undefined;
