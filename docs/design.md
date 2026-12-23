@@ -65,9 +65,9 @@ never left with no thread while the home thread runs a task of its own.
 A look that finds nothing to hand on raises the processor's `unhanded` flag
 before it looks, and the monitor then backs off to 10 ms: whoever queues
 something there, or asks for the home processor, reads the flag after its
-own write and wakes the monitor. Work the owner itself leaves behind as it
-lends the processor anew is found at the monitor's next sample, 10 ms at
-most.
+own write and wakes the monitor. So does the owner, on its way back to its
+task's own code with work left in the processor: one load of the flag there,
+and one wake for each time the monitor backed off.
 The monitor stops before any processor's thread may end: it reads their
 seats. A thread that lost its
 processor keeps running its task's own code, the processor's record of it

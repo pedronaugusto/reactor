@@ -278,6 +278,82 @@ test "computing tasks on every processor at once, round after round: each proces
     try testing.expect(r.stats().handoffs >= 20);
 }
 
+/// Computes until the monitor has found the home processor, which the calling
+/// root lends, with nothing to hand on, and backed off from it.
+fn computeUntilBackedOff(r: *Runtime) !void {
+    const clock_io = Io.Threaded.global_single_threaded.io();
+    const start = Io.Clock.awake.now(clock_io);
+    while (!r.core.processors[0].remote.unhanded.raised(.acquire)) {
+        if (start.durationTo(Io.Clock.awake.now(clock_io)).nanoseconds > 10 * std.time.ns_per_s) return error.MonitorNeverBackedOff;
+        std.atomic.spinLoopHint();
+    }
+}
+
+/// Whether the monitor was told of the home processor since its word was
+/// `before`: woken, or, awake already for a look of its own, left with the
+/// flag taken.
+fn monitorTold(r: *Runtime, before: anytype) bool {
+    return !r.core.scheduler.monitor.?.word.load(.acquire).eql(before) or !r.core.processors[0].remote.unhanded.raised(.acquire);
+}
+
+test "work the owner leaves in its processor as it computes on wakes a monitor that had backed off" {
+    var r: Runtime = undefined;
+    try computingRuntime(&r, .stealing);
+    defer r.deinit();
+    const io = r.io();
+    for (0..3) |_| {
+        try computeUntilBackedOff(&r);
+        // In the home processor's LIFO slot, which no other processor takes
+        // from. The call's way out tells the monitor, which left to itself
+        // looks again up to 10 ms on.
+        var c: Computing = .{};
+        const before = r.core.scheduler.monitor.?.word.load(.acquire);
+        var marker = try io.concurrent(Computing.mark, .{&c});
+        const told = monitorTold(&r, before);
+        while (!c.done.load(.acquire)) std.atomic.spinLoopHint();
+        marker.await(io);
+        try testing.expect(told);
+    }
+    try testing.expect(r.stats().handoffs >= 3);
+}
+
+/// Work another thread hands the home processor while its root computes.
+const Handed = struct {
+    errand: Scheduler.Errand = .{ .run = serve },
+    runtime: *Runtime,
+    told: bool = false,
+    served: std.atomic.Value(bool) = .init(false),
+
+    fn serve(errand: *Scheduler.Errand, _: *Scheduler.Processor) void {
+        const h: *Handed = @alignCast(@fieldParentPtr("errand", errand)); // safe: the field belongs to this record
+        h.served.store(true, .release);
+    }
+
+    fn give(h: *Handed) void {
+        const before = h.runtime.core.scheduler.monitor.?.word.load(.acquire);
+        h.runtime.core.processors[0].send(&h.errand);
+        h.told = monitorTold(h.runtime, before);
+    }
+};
+
+test "work another thread hands a lent processor wakes a monitor that had backed off" {
+    var r: Runtime = undefined;
+    try computingRuntime(&r, .stealing);
+    defer r.deinit();
+    for (0..3) |_| {
+        try computeUntilBackedOff(&r);
+        var handed: Handed = .{ .runtime = &r };
+        const thread = try std.Thread.spawn(.{}, Handed.give, .{&handed});
+        thread.join();
+        // Only the processor's owner serves it: a spare, as the root computes.
+        while (!handed.served.load(.acquire)) std.atomic.spinLoopHint();
+        try testing.expect(handed.told);
+        // The root's again, for the next round.
+        try r.io().sleep(.fromMicroseconds(1), .awake);
+    }
+    try testing.expect(r.stats().handoffs >= 3);
+}
+
 fn spinUntilStall(r: *Runtime) !void {
     const clock_io = Io.Threaded.global_single_threaded.io();
     const start = Io.Clock.awake.now(clock_io);

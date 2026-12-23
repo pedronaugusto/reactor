@@ -1439,9 +1439,17 @@ inline fn fromSeat(own: *Seat) ?*Task {
 
 /// Back to `t`'s own code, `t` the task `fromUser` returned: its processor
 /// is lent until it calls into the runtime again. Through the task's seat,
-/// which is the thread's it runs on now, wherever the call took it.
+/// which is the thread's it runs on now, wherever the call took it. Where the
+/// monitor has backed off from the processor and the task leaves work in it,
+/// the monitor is woken once the processor is lent.
 pub fn toUser(t: *Task) void {
-    lendFrom(seatOf(t), .user);
+    const own = seatOf(t);
+    const p = own.held.?;
+    // Raised under a claim alone, which this thread waited out on its way in;
+    // what the processor keeps is read while it is still this thread's.
+    const tell = p.remote.unhanded.raised(.monotonic) and p.keeps();
+    lendFrom(own, .user);
+    if (tell) p.tellMonitor();
 }
 
 fn seatOf(t: *Task) *Seat {
