@@ -17,6 +17,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `net.reset(io, socket)` ends a TCP connection with a reset and closes it: the peer's read fails, and never reports a clean end.
 
+### Changed
+
+- On io_uring a file write sends every piece it is given in one operation, positioned or streamed: what a `File.Writer` had buffered with the slice after it, and a repeated byte 4 KiB at a time positioned and 512 bytes streamed. The buffered bytes went alone, and `splatByteAll` past the buffer wrote one byte an operation. A socket write of a repeated byte sends 512 bytes a call there, where it sent 64.
+- On io_uring a positional file read fills every buffer it is given, so small reads through a `File.Reader` fill its buffer; each was a call of its own.
+
 ### Fixed
 
 - A wait takes an `Io.Timeout` of any span: one longer than the clock counts waits as `.none` does, and a negative one has passed, at every wait of reactor's and of a runtime's `Io`.

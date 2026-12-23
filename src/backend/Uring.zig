@@ -41,6 +41,7 @@ const BufferRing = @import("../sys/BufferRing.zig");
 const sys_socket = @import("../sys/socket.zig");
 const results = @import("uring/results.zig");
 const slab = @import("slab.zig");
+const vectors = @import("uring/vectors.zig");
 
 pub const Features = packed struct(u7) {
     accept_ahead: bool = false,
@@ -581,22 +582,33 @@ fn submitIo(u: *Uring, o: *op.Op, operation: *const Io.Operation, ud: u64) void 
         } else {
             o.state.storage.scratch = .{ .io_uring = .{ .message = undefined } };
             const m = &o.state.storage.scratch.io_uring.message;
-            sqe.prep_readv(r.file.handle, m.iovecs[0..gather(&m.iovecs, r.data)], std.math.maxInt(u64));
+            sqe.prep_readv(r.file.handle, m.iovecs[0..vectors.gather(&m.iovecs, r.data)], std.math.maxInt(u64));
         },
-        .file_write_streaming => |w| sqe.prep_write(w.file.handle, firstChunk(w.header, w.data, w.splat), std.math.maxInt(u64)),
+        // And a write sends every piece it is given: a writer passes the
+        // bytes it had buffered, then the caller's slices, the last repeated.
+        .file_write_streaming => |w| {
+            o.state.storage.scratch = .{ .io_uring = .{ .message = undefined } };
+            const m = &o.state.storage.scratch.io_uring.message;
+            const count = vectors.scatter(&m.iovecs, &m.splat, w.header, w.data, w.splat);
+            if (count == 1) {
+                sqe.prep_write(w.file.handle, m.iovecs[0].base[0..@min(m.iovecs[0].len, max_rw)], std.math.maxInt(u64));
+            } else {
+                sqe.prep_writev(w.file.handle, @ptrCast(m.iovecs[0..count]), std.math.maxInt(u64));
+            }
+        },
         .net_read => |r| if (r.control.len == 0 and nonEmpty(r.data) <= 1) {
             sqe.prep_recv(r.socket_handle, firstBuffer(r.data), 0);
         } else {
             o.state.storage.scratch = .{ .io_uring = .{ .message = undefined } };
             const m = &o.state.storage.scratch.io_uring.message;
             const control: ?*anyopaque = if (r.control.len == 0) null else r.control.ptr;
-            m.header = .{ .name = null, .namelen = 0, .iov = &m.iovecs, .iovlen = gather(&m.iovecs, r.data), .control = control, .controllen = @intCast(r.control.len), .flags = 0 };
+            m.header = .{ .name = null, .namelen = 0, .iov = &m.iovecs, .iovlen = vectors.gather(&m.iovecs, r.data), .control = control, .controllen = @intCast(r.control.len), .flags = 0 };
             sqe.prep_recvmsg(r.socket_handle, &m.header, posix.MSG.CMSG_CLOEXEC);
         },
         .net_write => |w| {
             o.state.storage.scratch = .{ .io_uring = .{ .message = undefined } };
             const m = &o.state.storage.scratch.io_uring.message;
-            const count = scatter(&m.iovecs, &m.splat, w.header, w.data, w.splat);
+            const count = vectors.scatter(&m.iovecs, &m.splat, w.header, w.data, w.splat);
             if (count == 1 and w.control.len == 0) {
                 const bytes = @as([*]const u8, m.iovecs[0].base)[0..m.iovecs[0].len];
                 if (!o.state.uring.use_copy and u.features.zero_copy and bytes.len >= (u.zero_copy_min orelse std.math.maxInt(usize))) sqe.prep_send_zc(w.socket_handle, bytes, posix.MSG.NOSIGNAL, 0) else sqe.prep_send(w.socket_handle, bytes, posix.MSG.NOSIGNAL);
@@ -944,7 +956,8 @@ fn firstBuffer(data: []const []u8) []u8 {
     return &.{};
 }
 
-/// The first bytes a streaming write would send: a write may be short.
+/// The first bytes a batch's write sends, whose storage has no room for
+/// more pieces: a write may be short.
 fn firstChunk(header: []const u8, data: []const []const u8, splat: usize) []const u8 {
     if (header.len > 0) return header[0..@min(header.len, max_rw)];
     for (data[0 .. data.len - 1]) |d| if (d.len > 0) return d[0..@min(d.len, max_rw)];
@@ -957,49 +970,6 @@ fn firstChunk(header: []const u8, data: []const []const u8, splat: usize) []cons
 fn nonEmpty(data: []const []u8) usize {
     var n: usize = 0;
     for (data) |d| n += @intFromBool(d.len > 0);
-    return n;
-}
-
-/// The non-empty buffers of a read, at most the iovec array's length.
-fn gather(iovecs: []posix.iovec, data: []const []u8) usize {
-    var n: usize = 0;
-    for (data) |d| {
-        if (n == iovecs.len) break;
-        if (d.len == 0) continue;
-        iovecs[n] = .{ .base = d.ptr, .len = d.len };
-        n += 1;
-    }
-    return n;
-}
-
-/// A write's buffers as `Threaded` lays them out: the header, the data,
-/// and the splat (a one-byte pattern expanded through `splat_buffer`).
-fn scatter(iovecs: []posix.iovec, splat_buffer: *[Threaded.splat_buffer_size]u8, header: []const u8, data: []const []const u8, splat: usize) usize {
-    var n: usize = 0;
-    const add = struct {
-        fn f(v: []posix.iovec, count: *usize, bytes: []const u8) void {
-            if (bytes.len == 0 or count.* == v.len) return;
-            v[count.*] = .{ .base = @constCast(bytes.ptr), .len = bytes.len };
-            count.* += 1;
-        }
-    }.f;
-    add(iovecs, &n, header);
-    for (data[0 .. data.len - 1]) |d| add(iovecs, &n, d);
-    const pattern = data[data.len - 1];
-    switch (splat) {
-        0 => {},
-        1 => add(iovecs, &n, pattern),
-        else => if (pattern.len == 1) {
-            const len = @min(splat, splat_buffer.len);
-            @memset(splat_buffer[0..len], pattern[0]);
-            var remaining = splat;
-            while (remaining > 0 and n < iovecs.len) {
-                const chunk = @min(remaining, len);
-                add(iovecs, &n, splat_buffer[0..chunk]);
-                remaining -= chunk;
-            }
-        } else for (0..@min(splat, iovecs.len)) |_| add(iovecs, &n, pattern),
-    }
     return n;
 }
 

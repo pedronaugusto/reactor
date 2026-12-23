@@ -12,6 +12,7 @@ const E = linux.E;
 
 const op = @import("../op.zig");
 const pending = @import("../pending.zig");
+const vectors = @import("vectors.zig");
 
 const bug = Threaded.errnoBug;
 
@@ -268,6 +269,18 @@ fn send(e: E) net.Socket.SendError {
     };
 }
 
+/// What `res`, the completion of a `vectors.Positional` read, says.
+pub fn positionalRead(res: i32) (Io.File.ReadPositionalError || Io.Cancelable)!usize {
+    const e = linux.errno(res);
+    return if (e == .SUCCESS) @intCast(res) else readAt(e);
+}
+
+/// What `res`, the completion of a `vectors.Positional` write, says.
+pub fn positionalWrite(res: i32) (Io.File.WritePositionalError || Io.Cancelable)!usize {
+    const e = linux.errno(res);
+    return if (e == .SUCCESS) @intCast(res) else writeAt(e);
+}
+
 fn readAt(e: E) (Io.File.ReadPositionalError || Io.Cancelable) {
     return switch (e) {
         .NXIO, .SPIPE, .OVERFLOW => error.Unseekable,
@@ -328,7 +341,7 @@ pub fn attempt(operation: Io.Operation) ?Io.Operation.Result {
         .net_write => |w| {
             var iovecs: [Threaded.max_iovecs_len]posix.iovec = undefined;
             var splat: [Threaded.splat_buffer_size]u8 = undefined;
-            const count = scatterWrite(&iovecs, &splat, w.header, w.data, w.splat);
+            const count = vectors.scatter(&iovecs, &splat, w.header, w.data, w.splat);
             const msg: linux.msghdr_const = .{ .name = null, .namelen = 0, .iov = @ptrCast(&iovecs), .iovlen = count, .control = if (w.control.len == 0) null else @constCast(w.control.ptr), .controllen = @intCast(w.control.len), .flags = 0 };
             // One piece and no control messages: `send`, which copies no
             // message header in.
@@ -379,26 +392,6 @@ fn sendMany(fd: linux.fd_t, messages: []net.OutgoingMessage, flags: u32) (net.So
     if (e != .SUCCESS) return send(e);
     for (messages[0..rc], headers[0..rc]) |*m, h| m.data_len = h.len;
     return rc;
-}
-
-fn scatterWrite(iovecs: []posix.iovec, splat_buffer: *[Threaded.splat_buffer_size]u8, header: []const u8, data: []const []const u8, splat: usize) usize {
-    var n: usize = 0;
-    const add = struct {
-        fn f(v: []posix.iovec, count: *usize, bytes: []const u8) void {
-            if (bytes.len == 0 or count.* == v.len) return;
-            v[count.*] = .{ .base = @constCast(bytes.ptr), .len = bytes.len };
-            count.* += 1;
-        }
-    }.f;
-    add(iovecs, &n, header);
-    for (data[0 .. data.len - 1]) |d| add(iovecs, &n, d);
-    const pattern = data[data.len - 1];
-    if (splat == 1) add(iovecs, &n, pattern) else if (splat > 1 and pattern.len == 1) {
-        const len = @min(splat, splat_buffer.len);
-        @memset(splat_buffer[0..len], pattern[0]);
-        add(iovecs, &n, splat_buffer[0..len]);
-    } else if (splat > 1) add(iovecs, &n, pattern);
-    return n;
 }
 
 /// The result of a batch operation the ring had no room to wait on again.

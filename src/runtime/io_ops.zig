@@ -31,6 +31,8 @@ const lane_call = @import("../ops/lane_call.zig");
 const socket = @import("../sys/socket.zig");
 const sys_file = @import("../sys/file.zig");
 const sys_windows = @import("../sys/windows.zig");
+const vectors = @import("../backend/uring/vectors.zig");
+const results = @import("../backend/uring/results.zig");
 
 /// Whether `r`'s loops are the kernel's, which run file and socket calls
 /// as operations of their own (else a test's fake, which runs only the
@@ -174,18 +176,26 @@ pub fn fileReadPositional(userdata: ?*anyopaque, file: Io.File, data: []const []
         };
         return perFiles(r, "fileReadPositional", .{ file, data, offset });
     }
-    // A positional read may be short: the first buffer with room.
-    const buffer = for (data) |d| {
+    const first = for (data) |d| {
         if (d.len > 0) break d;
     } else return 0;
     // Answered without the ring it is a cancelation point all the same, and
     // the task's budget pays for it.
     if (Scheduler.current()) |t| if (t.takeCancel()) return error.Canceled;
-    if (cachedRead(file.handle, buffer, offset)) |n| {
-        Scheduler.spend();
-        return n;
+    if (comptime builtin.target.os.tag == .linux) {
+        // Every buffer given is filled, as `Threaded` fills them: a file
+        // reader passes the caller's slice and then its own buffer, and
+        // reading only the first costs a call per slice.
+        var iovecs: [Io.Threaded.max_iovecs_len]posix.iovec = undefined;
+        const pieces = iovecs[0..vectors.gather(&iovecs, data)];
+        if (cachedRead(file.handle, pieces, offset)) |n| {
+            Scheduler.spend();
+            return n;
+        }
+        if (pieces.len > 1) return results.positionalRead(try onRing(.read, file.handle, pieces, offset));
     }
-    var o: Loop.Op = .{ .backend = .{ .kind = .{ .read_at = .{ .file = file.handle, .buffer = buffer, .offset = offset } } } };
+    // A positional read may be short: the first buffer with room.
+    var o: Loop.Op = .{ .backend = .{ .kind = .{ .read_at = .{ .file = file.handle, .buffer = first, .offset = offset } } } };
     run(r, &o, .{}) catch |err| return switch (err) {
         error.Canceled => error.Canceled,
         error.SystemResources => error.SystemResources,
@@ -198,18 +208,45 @@ pub fn fileReadPositional(userdata: ?*anyopaque, file: Io.File, data: []const []
 /// waits on a disk (`RWF_NOWAIT`), instead of a trip through the ring.
 /// Null when the data is not cached or the call fails otherwise, which the
 /// ring then reports as std would.
-fn cachedRead(fd: Io.File.Handle, buffer: []u8, offset: u64) ?usize {
-    if (builtin.target.os.tag != .linux) return null;
+fn cachedRead(fd: Io.File.Handle, pieces: []const posix.iovec, offset: u64) ?usize {
     const linux = std.os.linux;
-    const iov: [1]posix.iovec = .{.{ .base = buffer.ptr, .len = buffer.len }};
-    const rc = linux.preadv2(fd, &iov, iov.len, @bitCast(offset), linux.RWF.NOWAIT);
+    const rc = linux.preadv2(fd, pieces.ptr, pieces.len, @bitCast(offset), linux.RWF.NOWAIT);
     if (linux.errno(rc) != .SUCCESS) return null;
     return rc;
 }
 
+/// A positional call of several pieces as one operation on the running
+/// task's ring: what its completion says.
+fn onRing(way: vectors.Positional.Way, fd: Io.File.Handle, pieces: []const posix.iovec, offset: u64) error{ Canceled, SystemResources }!i32 {
+    var request: vectors.Positional = .init(way, fd, pieces, offset);
+    var o: Loop.Op = .{ .backend = .{ .kind = .{ .raw = .{ .uring = &request.raw } } } };
+    perform.run(&o, .{}) catch |err| return switch (err) {
+        error.Canceled => error.Canceled,
+        error.SystemResources => error.SystemResources,
+        error.Timeout => unreachable, // unreachable: no deadline given
+    };
+    return (try o.backend.result.raw).uring;
+}
+
+/// A repeated byte is written this much at a time, eight times a call.
+const splat_len = 512;
+
 pub fn fileWritePositional(userdata: ?*anyopaque, file: Io.File, header: []const u8, data: []const []const u8, splat: usize, offset: u64) Io.File.WritePositionalError!usize {
     const r = Core.of(userdata);
     if (!positionalOnLoop(r, file)) return perFiles(r, "fileWritePositional", .{ file, header, data, splat, offset });
+    if (comptime builtin.target.os.tag == .linux) {
+        // Every piece given is written, as `Threaded` writes them: a file
+        // writer passes the bytes it had buffered, then the caller's slices,
+        // the last of them repeated.
+        var iovecs: [Io.Threaded.max_iovecs_len]posix.iovec = undefined;
+        var repeated: [splat_len]u8 = undefined;
+        const pieces = iovecs[0..vectors.scatter(&iovecs, &repeated, header, data, splat)];
+        return switch (pieces.len) {
+            0 => 0,
+            1 => writeAt(r, file, pieces[0].base[0..pieces[0].len], offset),
+            else => results.positionalWrite(try onRing(.write, file.handle, pieces, offset)),
+        };
+    }
     // A positional write may be short: the first bytes there are.
     const bytes = first: {
         if (header.len > 0) break :first header;
@@ -217,6 +254,11 @@ pub fn fileWritePositional(userdata: ?*anyopaque, file: Io.File, header: []const
         if (splat > 0 and data[data.len - 1].len > 0) break :first data[data.len - 1];
         return 0;
     };
+    return writeAt(r, file, bytes, offset);
+}
+
+/// One piece, as the loop's own operation.
+fn writeAt(r: *Core, file: Io.File, bytes: []const u8, offset: u64) Io.File.WritePositionalError!usize {
     var o: Loop.Op = .{ .backend = .{ .kind = .{ .write_at = .{ .file = file.handle, .bytes = bytes, .offset = offset } } } };
     run(r, &o, .{}) catch |err| return switch (err) {
         error.Canceled => error.Canceled,

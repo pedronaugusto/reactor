@@ -22,6 +22,161 @@ test "a positional read of a write-only file reports its missing read capability
     defer file.close(io);
     var byte: [1]u8 = undefined;
     try testing.expectError(error.NotOpenForReading, file.readPositional(io, &.{&byte}, 0));
+    // Two buffers go as another entry than one, with the same errors.
+    var other: [1]u8 = undefined;
+    try testing.expectError(error.NotOpenForReading, file.readPositional(io, &.{ &byte, &other }, 0));
+}
+
+/// A runtime on io_uring with no thread but the test's, which counts what
+/// its one ring is given.
+const Ring = struct {
+    runtime: @import("Runtime.zig"),
+
+    fn init(r: *Ring) !void {
+        r.runtime.init(testing.allocator, .{ .backend = .io_uring, .workers = 0, .max_tasks = 32 }) catch |err| switch (err) {
+            error.BackendUnavailable => return error.SkipZigTest,
+            else => return err,
+        };
+    }
+
+    /// How many entries the ring was ever given, wrapping.
+    fn entries(r: *Ring) u32 {
+        return r.runtime.core.scheduler.processors[0].loop.backend.io_uring.ring.sq.sqe_tail;
+    }
+};
+
+test "a repeated byte is written a buffer at a time, positioned or streamed" {
+    if (comptime builtin.target.os.tag != .linux) return error.SkipZigTest;
+    var ring: Ring = undefined;
+    try ring.init();
+    defer ring.runtime.deinit();
+    const io = ring.runtime.io();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const size = 1 << 20;
+    const read = try testing.allocator.alloc(u8, size);
+    defer testing.allocator.free(read);
+    for ([_][]const u8{ "positioned", "streamed" }) |name| {
+        const file = try tmp.dir.createFile(io, name, .{});
+        defer file.close(io);
+        var buffer: [4096]u8 = undefined;
+        var writer = if (std.mem.eql(u8, name, "streamed")) file.writerStreaming(io, &buffer) else file.writer(io, &buffer);
+        const before = ring.entries();
+        try writer.interface.splatByteAll('p', size);
+        try writer.interface.flush();
+        // Eight pieces an entry: of 512 bytes positioned, of 64 streamed.
+        // A byte an entry made more than a million.
+        try testing.expect(ring.entries() -% before <= size / 512 + 8);
+        try testing.expectEqual(size, (try tmp.dir.readFile(testing.io, name, read)).len);
+        try testing.expect(std.mem.allEqual(u8, read, 'p'));
+    }
+}
+
+test "what a file writer had buffered and the slice after it are one write" {
+    if (comptime builtin.target.os.tag != .linux) return error.SkipZigTest;
+    var ring: Ring = undefined;
+    try ring.init();
+    defer ring.runtime.deinit();
+    const io = ring.runtime.io();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const header: [100]u8 = @splat('h');
+    const body: [16 << 10]u8 = @splat('b');
+    const records = 50;
+    const read = try testing.allocator.alloc(u8, records * (header.len + body.len) + 1);
+    defer testing.allocator.free(read);
+    for ([_][]const u8{ "positioned", "streamed" }) |name| {
+        const file = try tmp.dir.createFile(io, name, .{});
+        defer file.close(io);
+        var buffer: [4096]u8 = undefined;
+        var writer = if (std.mem.eql(u8, name, "streamed")) file.writerStreaming(io, &buffer) else file.writer(io, &buffer);
+        const before = ring.entries();
+        for (0..records) |_| {
+            try writer.interface.writeAll(&header);
+            try writer.interface.writeAll(&body);
+        }
+        try writer.interface.flush();
+        // Two a record when the header went alone.
+        try testing.expect(ring.entries() -% before <= records + 8);
+        const written = try tmp.dir.readFile(testing.io, name, read);
+        try testing.expectEqual(records * (header.len + body.len), written.len);
+        for (0..records) |i| {
+            const record = written[i * (header.len + body.len) ..][0 .. header.len + body.len];
+            try testing.expect(std.mem.allEqual(u8, record[0..header.len], 'h'));
+            try testing.expect(std.mem.allEqual(u8, record[header.len..], 'b'));
+        }
+    }
+}
+
+/// The runtime's `Io`, its positional reads counted.
+const CountedReads = struct {
+    var calls: usize = 0;
+    var inner: *const std.Io.VTable = undefined;
+
+    fn read(userdata: ?*anyopaque, file: std.Io.File, data: []const []u8, offset: u64) std.Io.File.ReadPositionalError!usize {
+        calls += 1;
+        return inner.fileReadPositional(userdata, file, data, offset);
+    }
+};
+
+test "small reads through a file reader's buffer fill the buffer" {
+    if (comptime builtin.target.os.tag != .linux) return error.SkipZigTest;
+    var ring: Ring = undefined;
+    try ring.init();
+    defer ring.runtime.deinit();
+    const real = ring.runtime.io();
+    var vtable = real.vtable.*;
+    vtable.fileReadPositional = CountedReads.read;
+    CountedReads.inner = real.vtable;
+    const io: std.Io = .{ .userdata = real.userdata, .vtable = &vtable };
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const size = 1 << 20;
+    const bytes = try testing.allocator.alloc(u8, size);
+    defer testing.allocator.free(bytes);
+    for (bytes, 0..) |*b, i| b.* = @truncate(i / 64);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "records", .data = bytes });
+    const file = try tmp.dir.openFile(io, "records", .{});
+    defer file.close(io);
+    var buffer: [4096]u8 = undefined;
+    var reader = file.reader(io, &buffer);
+    CountedReads.calls = 0;
+    var record: [64]u8 = undefined;
+    for (0..size / record.len) |i| {
+        try reader.interface.readSliceAll(&record);
+        try testing.expect(std.mem.allEqual(u8, &record, @truncate(i)));
+    }
+    // A record and a buffer a call; one call a record made 16,384.
+    try testing.expect(CountedReads.calls <= size / (record.len + buffer.len) + 8);
+}
+
+test "a read of several buffers the ring makes is one entry" {
+    if (comptime builtin.target.os.tag != .linux) return error.SkipZigTest;
+    const vectors = @import("backend/uring/vectors.zig");
+    const perform = @import("ops/perform.zig");
+    const Loop = @import("Loop.zig");
+    const native = @import("ext/native.zig");
+    var ring: Ring = undefined;
+    try ring.init();
+    defer ring.runtime.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "pieces", .data = "..onetwo" });
+    const file = try tmp.dir.openFile(testing.io, "pieces", .{});
+    defer file.close(testing.io);
+    var one: [3]u8 = undefined;
+    var two: [8]u8 = undefined;
+    const pieces = [_]std.posix.iovec{ .{ .base = &one, .len = one.len }, .{ .base = &two, .len = two.len } };
+    var request: vectors.Positional = .init(.read, file.handle, &pieces, 2);
+    var op: Loop.Op = .{ .backend = .{ .kind = .{ .raw = .{ .uring = &request.raw } } } };
+    const entered = native.enter();
+    defer native.leave(entered);
+    const before = ring.entries();
+    try perform.run(&op, .{});
+    try testing.expect(ring.entries() -% before <= 2); // the wake's poll may be armed with it
+    try testing.expectEqual(@as(i32, 6), (try op.backend.result.raw).uring);
+    try testing.expectEqualStrings("one", &one);
+    try testing.expectEqualStrings("two", two[0..3]);
 }
 
 test "removing a fixed file preserves requests not submitted yet" {
