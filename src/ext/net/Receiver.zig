@@ -28,6 +28,8 @@ pool: *Pool,
 socket: Io.net.Socket.Handle,
 /// The buffer the last `next` lent; not to be touched.
 lent: ?u32 = null,
+/// The last `next` filled its buffer: the socket most likely has more.
+filled: bool = false,
 /// The share of the pool `lent` goes back to, where a runtime's rings
 /// provide the buffers.
 native_state: if (builtin.target.os.tag == .linux) ?Native else void = if (builtin.target.os.tag == .linux) null else {},
@@ -148,18 +150,24 @@ pub fn next(r: *Receiver, io: Io, timeout: Io.Timeout) NextError![]const u8 {
     // Under a hooked `Io` (`reactor.testing`) its sockets are not the
     // system's: the `Io` reads, and waits, itself.
     const sys = door.of(io) orelse return r.through(io, deadline);
-    while (true) {
-        sys.call(.wait, .{ io, door.Waitable{ .readable = r.socket }, deadline }) catch |err| return switch (err) {
+    // After a full buffer the socket is read before it is waited on, as more
+    // is most likely queued; after any other, waited on first, so an idle
+    // socket holds no buffer and a reply not sent yet costs no call. A read
+    // on Windows waits with its buffer, so there it is waited on first always.
+    var likely = r.filled and builtin.target.os.tag != .windows;
+    r.filled = false;
+    while (true) : (likely = false) {
+        if (!likely) sys.call(.wait, .{ io, door.Waitable{ .readable = r.socket }, deadline }) catch |err| return switch (err) {
             error.Timeout => error.Timeout,
             error.Canceled => error.Canceled,
             error.Unsupported, error.Unexpected => error.Unexpected,
         };
-        const index = r.pool.take() orelse return error.SystemResources;
+        const index = r.pool.take() orelse if (likely) continue else return error.SystemResources;
         const n = (read(sys, io, r.socket, r.pool.buffer(index), deadline) catch |err| {
             r.pool.give(index);
             return err;
         }) orelse {
-            // Readable, but someone else read it first: wait again.
+            // Empty after all, or someone else read it first: wait.
             r.pool.give(index);
             continue;
         };
@@ -168,6 +176,7 @@ pub fn next(r: *Receiver, io: Io, timeout: Io.Timeout) NextError![]const u8 {
             return error.EndOfStream;
         }
         r.lent = index;
+        r.filled = n == r.pool.buffer_len;
         return r.pool.buffer(index)[0..n];
     }
 }

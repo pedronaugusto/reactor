@@ -1424,3 +1424,37 @@ test "a priority wait on the loop alone is a readiness operation where the kerne
         }
     }
 }
+
+test "a receiver that filled its buffer reads the next without waiting" {
+    for (readiness) |backend| {
+        var r: Runtime = undefined;
+        try runtime(&r, backend, 0);
+        defer r.deinit();
+        const io = r.io();
+        const pair = try tcpPair(io);
+        defer for (pair) |stream| stream.close(io);
+        var pool: reactor.net.Receiver.Pool = try .init(testing.allocator, io, .{ .buffer_len = .fromRaw(256), .buffers = 1 });
+        defer pool.deinit(testing.allocator, io);
+        var receiver: reactor.net.Receiver = .init(io, &pool, pair[0].socket.handle);
+        defer receiver.deinit(io);
+        const buffers = 16;
+        var out: [64]u8 = undefined;
+        var writer = pair[1].writer(io, &out);
+        const sent: [buffers * 256]u8 = @splat('r');
+        try writer.interface.writeAll(&sent);
+        try writer.interface.flush();
+        // Loopback delivers in pieces; the first read waits for one.
+        try io.sleep(.fromMilliseconds(5), .awake);
+        // The processor looks for a task once or twice for each wait.
+        const before = r.core.processors[0].tick;
+        var received: usize = 0;
+        while (received < sent.len) received += (try receiver.next(io, within(10_000))).len;
+        try testing.expect(r.core.processors[0].tick -% before < buffers);
+        // With nothing queued it waits, and holds no buffer meanwhile.
+        try testing.expectError(error.Timeout, receiver.next(io, within(1)));
+        try testing.expect(receiver.lent == null);
+        const free = pool.free.pop(pool.links);
+        try testing.expect(free != null);
+        pool.free.push(pool.links, free.?);
+    }
+}
