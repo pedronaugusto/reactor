@@ -94,7 +94,10 @@ pub fn start(io: Io, which: []const Signal) StartError!Signals {
     // Room in every signal's table before anything changes.
     var it = set.iterator();
     while (it.next()) |s| if (freeSlot(s) == null) return error.TooManyListeners;
-    l.* = .{ .used = true, .notify = try .open(), .wanted = set };
+    // The place is taken once nothing can fail: a listener that never started
+    // has nobody to stop it.
+    const notify: Notify = try .open();
+    l.* = .{ .used = true, .notify = notify, .wanted = set };
     l.wake = .{ .signaled = .{ .system = l.notify } };
     it = set.iterator();
     while (it.next()) |s| {

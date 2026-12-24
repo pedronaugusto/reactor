@@ -292,6 +292,23 @@ test "a signal reaches every listener that asked for it, and only those" {
     try testing.expectError(error.Timeout, second.next(io, ms(10)));
 }
 
+test "starting a listener with no descriptor to be had takes no listener's place" {
+    if (is_windows) return error.SkipZigTest;
+    const io = testing.io;
+    const limits = try posix.getrlimit(.NOFILE);
+    {
+        var none = limits;
+        none.cur = 0;
+        try posix.setrlimit(.NOFILE, none);
+        defer posix.setrlimit(.NOFILE, limits) catch @panic("the descriptor limit cannot be put back");
+        for (0..reactor.Signals.max_listeners) |_| try testing.expectError(error.SystemResources, reactor.Signals.start(io, &.{.user1}));
+    }
+    var s = try reactor.Signals.start(io, &.{.user1});
+    defer s.stop(io);
+    try posix.raise(.USR1);
+    try testing.expectEqual(reactor.Signals.Signal.user1, try s.next(io, ms(5000)));
+}
+
 test "a listener's wake is a member of a wait beside other waitables, and next takes what it reported" {
     if (is_windows) return error.SkipZigTest;
     const io = testing.io;
