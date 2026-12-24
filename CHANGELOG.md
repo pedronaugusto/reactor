@@ -66,6 +66,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On macOS, `reactor.net.message.send` takes control data with no data beside it, and `receive` a call with no room for data, as documented; both were `MessageTooBig`. A stream write of control data alone on kqueue, and a stream read with room for nothing else, were `Unexpected` in the same way.
 - A `reactor.net.connect` from a fixed `local_address` already connected to the same peer is `AddressUnavailable` on macOS and the BSDs, as on Linux; it was `Unexpected`. A connect the system has no memory for is `SystemResources`.
 - On Windows, off a runtime, a `reactor.net.connect` with a `local_address`, a receive buffer or an interface names its failure as on a runtime and on POSIX: a host that does not answer is `Timeout`, one with no route `HostUnreachable` or `NetworkUnreachable`; all were `Unexpected`.
+- `Loop.run(.nowait)` returns, and other completions are delivered, where a timer's callback submits it again for a time already passed: that timer fires at the loop's next turn. The run fired it again and again, for good.
 
 ## [0.10.4] - 2026-12-22
 

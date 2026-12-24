@@ -100,6 +100,38 @@ test "native: a timer canceled from the callback of another due at its tick comp
     try testing.expect(!loop.waiting());
 }
 
+test "native: a timer its callback submits again for a passed time leaves run(.nowait) to return" {
+    const Again = struct {
+        const Self = @This();
+        fired: usize = 0,
+        completion: Loop.Completion = .{ .run = again },
+
+        fn again(c: *Loop.Completion, loop: *Loop, op: *Loop.Op) void {
+            const a: *Self = @alignCast(@fieldParentPtr("completion", c)); // safe: the field belongs to this record
+            _ = op.backend.result.timer catch return;
+            a.fired += 1;
+            // Ends the test where the run goes on for good.
+            if (a.fired < 1000) loop.submit(op) catch @panic("a loop has room for every timer of its wheel");
+        }
+    };
+    var loop: Loop = undefined;
+    loop.init(testing.allocator, .{ .max_ops = 4 }) catch |err| switch (err) {
+        error.BackendUnavailable => return error.SkipZigTest,
+        else => return err,
+    };
+    defer loop.deinit();
+    var a: Again = .{};
+    var op: Loop.Op = .{ .backend = .{ .kind = .{ .timer = .{ .raw = .zero, .clock = .awake } } }, .completion = &a.completion };
+    try loop.submit(&op);
+    _ = try loop.run(.nowait);
+    // Before the kernel is asked, and after.
+    try testing.expectEqual(@as(usize, 2), a.fired);
+    // The next turn is due at once.
+    try testing.expectEqual(@as(?Io.Duration, .zero), loop.nextTimeout());
+    loop.cancel(&op);
+    try testing.expect(!loop.waiting());
+}
+
 fn ownershipProperty(_: void, c: *shakedown.Case) !void {
     // Exhaust every ordering, including a notification before the primary
     // and a linked timer before either. A frame is free only after all 3.

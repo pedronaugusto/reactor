@@ -40,11 +40,13 @@ pub const Node = struct {
     }
 };
 
-/// Where a node is linked: a level and slot, the overflow list, or nowhere.
+/// Where a node is linked: a level and slot, one of the lists beside them, or
+/// nowhere.
 pub const Place = enum(u16) {
     unlinked = std.math.maxInt(u16),
     overflow = std.math.maxInt(u16) - 1,
     due = std.math.maxInt(u16) - 2,
+    firing = std.math.maxInt(u16) - 3,
     _,
 
     fn at(l: usize, s: usize) Place {
@@ -95,6 +97,8 @@ overflow: List = .{},
 /// Timers due at or before `elapsed` when armed: they fire at the next
 /// `advance`, in arming order, before anything later.
 due: List = .{},
+/// What the `advance` under way fires next; empty between two.
+firing: List = .{},
 count: u32 = 0,
 
 pub fn init(now: Tick) Wheel {
@@ -116,6 +120,7 @@ pub fn disarm(w: *Wheel, n: *Node) void {
         .unlinked => return,
         .overflow => w.overflow.remove(n),
         .due => w.due.remove(n),
+        .firing => w.firing.remove(n),
         else => {
             const level = n.place.level();
             const slot = n.place.slot();
@@ -132,7 +137,7 @@ pub fn disarm(w: *Wheel, n: *Node) void {
 /// armed. A slot above level 0 reports its start: `advance` there moves
 /// its timers down, and the next call reports the exact tick.
 pub fn next(w: *const Wheel) ?Tick {
-    if (!w.due.empty()) return .fromRaw(w.elapsed);
+    if (!w.due.empty() or !w.firing.empty()) return .fromRaw(w.elapsed);
     for (0..levels) |level| {
         const slot = w.firstSlot(level) orelse continue;
         if (level == 0) return .fromRaw(w.slotStart(level, slot));
@@ -156,10 +161,16 @@ const exact_scan = 32;
 /// Moves time to `now` and calls `sink.fire(node)` for every timer whose
 /// deadline is at or before it, earliest first, unlinked before the call;
 /// a fired node may be armed again from the callback, and any other node
-/// disarmed there, one due at the same tick included: it does not fire.
+/// disarmed there, one due at the same tick included: it does not fire. One
+/// armed there for a time already passed fires at the next `advance`, so a
+/// callback that arms its own node so each time does not hold this one.
 pub fn advance(w: *Wheel, to: Tick, sink: anytype) void {
     const now = to.raw();
-    w.fireList(&w.due, sink);
+    while (w.due.head) |n| {
+        w.due.remove(n);
+        w.toFire(n);
+    }
+    w.fireAll(sink);
     if (to.compare(.fromRaw(w.elapsed)) == .lt) return;
     while (true) {
         const level, const slot, const start = w.nextSlot() orelse break;
@@ -174,31 +185,45 @@ pub fn advance(w: *Wheel, to: Tick, sink: anytype) void {
         // callback finds each of them in the list its `place` names.
         while (list.head) |n| {
             list.remove(n);
-            w.place(n);
+            w.moveDown(n);
         }
-        // Those of the current tick, and timers armed from a callback for a
-        // time already passed.
-        w.fireList(&w.due, sink);
+        w.fireAll(sink);
     }
     const crossed = now >> horizon_bits != w.epoch();
     w.elapsed = now;
     if (crossed) {
         w.reinsertOverflow();
-        w.fireList(&w.due, sink);
+        w.fireAll(sink);
     }
 }
 
-fn fireList(w: *Wheel, list: *List, sink: anytype) void {
-    while (list.head) |n| {
-        list.remove(n);
+/// Fires what `firing` holds, which no callback adds to.
+fn fireAll(w: *Wheel, sink: anytype) void {
+    while (w.firing.head) |n| {
+        w.firing.remove(n);
         n.place = .unlinked;
         w.count -= 1;
         sink.fire(n);
     }
 }
 
+fn toFire(w: *Wheel, n: *Node) void {
+    w.firing.append(n);
+    n.place = .firing;
+}
+
+/// Places a node of the slot or the overflow list `advance` has reached: due
+/// now, it fires in that `advance`.
+fn moveDown(w: *Wheel, n: *Node) void {
+    if (w.passed(n)) w.toFire(n) else w.place(n);
+}
+
+fn passed(w: *const Wheel, n: *const Node) bool {
+    return n.deadline.compare(.fromRaw(w.elapsed)) != .gt;
+}
+
 fn place(w: *Wheel, n: *Node) void {
-    if (n.deadline.compare(.fromRaw(w.elapsed)) != .gt) {
+    if (w.passed(n)) {
         w.due.append(n);
         n.place = .due;
         return;
@@ -245,12 +270,12 @@ fn epoch(w: *const Wheel) u64 {
 
 /// Places the overflow list again once time has entered a new horizon
 /// block: a timer that now fits a level moves there, one already due fires
-/// at the caller's `fireList`.
+/// at the caller's `fireAll`.
 fn reinsertOverflow(w: *Wheel) void {
     var list = w.overflow;
     w.overflow = .{};
     while (list.head) |n| {
         list.remove(n);
-        w.place(n);
+        w.moveDown(n);
     }
 }

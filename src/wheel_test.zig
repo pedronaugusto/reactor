@@ -98,8 +98,9 @@ test "a timer disarmed as another of its tick fires never fires, and the rest of
             if (d.n == 1) d.wheel.disarm(d.other);
         }
     };
-    // Due straight from level 0, from a level above it, and past the horizon.
-    for ([_]u64{ 5, 64, 64 * 9 + 5, (@as(u64, 1) << Wheel.horizon_bits) + 5 }) |at| {
+    // Due when armed, straight from level 0, from a level above it, and past
+    // the horizon.
+    for ([_]u64{ 0, 5, 64, 64 * 9 + 5, (@as(u64, 1) << Wheel.horizon_bits) + 5 }) |at| {
         var w: Wheel = .init(tick(0));
         var nodes: [3]Wheel.Node = @splat(.{});
         for (&nodes) |*n| w.arm(n, tick(at));
@@ -123,6 +124,35 @@ test "a timer armed for a passed tick fires at the next advance" {
     defer r.fired.deinit(testing.allocator);
     w.advance(tick(1000), &r);
     try testing.expectEqualSlices(u64, &.{3}, r.fired.items);
+}
+
+test "a timer its callback arms for a passed tick fires once an advance" {
+    const Again = struct {
+        const Self = @This();
+        wheel: *Wheel,
+        fired: usize = 0,
+
+        pub fn fire(a: *Self, node: *Wheel.Node) void {
+            a.fired += 1;
+            // Ends the test where the advance goes on for good.
+            if (a.fired < 100) a.wheel.arm(node, tick(0));
+        }
+    };
+    // Due when armed, from level 0, from a level above it, past the horizon.
+    for ([_]u64{ 0, 5, 64 * 9 + 5, (@as(u64, 1) << Wheel.horizon_bits) + 5 }) |at| {
+        var w: Wheel = .init(tick(0));
+        var n: Wheel.Node = .{};
+        w.arm(&n, tick(at));
+        var a: Again = .{ .wheel = &w };
+        w.advance(tick(at), &a);
+        try testing.expectEqual(@as(usize, 1), a.fired);
+        try testing.expectEqual(@as(?u64, at), raw(w.next()));
+        w.advance(tick(at), &a);
+        try testing.expectEqual(@as(usize, 2), a.fired);
+        w.disarm(&n);
+        try testing.expectEqual(@as(u32, 0), w.count);
+        try testing.expectEqual(@as(?u64, null), raw(w.next()));
+    }
 }
 
 test "a deadline past the wheel's horizon waits on the overflow list and still fires on time" {
