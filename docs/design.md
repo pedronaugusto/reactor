@@ -3,7 +3,7 @@
 reactor implements Zig's blocking-shaped `std.Io` on completion engines with
 stackful tasks. A host may use the single-threaded `Loop`, the `Runtime` that
 implements `std.Io`, or the any-Io extensions. Production code depends on std,
-[aegis](https://github.com/pedronaugusto/aegis), the family's safety types, and
+[aegis](https://github.com/pedronaugusto/aegis), for its safety types, and
 [shuttle](https://github.com/pedronaugusto/shuttle), whose contexts, stacks and
 handoff a task runs on.
 
@@ -12,8 +12,9 @@ handoff a task runs on.
 The production graph is enforced by [ci/layers.zig](../ci/layers.zig), lowest
 first: the seam a test's `Io` answers raw calls through; system calls; time
 and lanes; backends; loop; scheduler; operations; runtime; extensions; root
-facade. Test sources belong to no production layer. Each backend imports the common interface, never another
-backend. The fake backend and virtual clock are test support.
+facade. Test sources belong to no production layer. Each backend imports the
+common interface, never another backend. The fake backend and virtual clock
+are test support.
 
 | State | Owner | Lifetime and thread rule |
 | --- | --- | --- |
@@ -283,8 +284,8 @@ zero-length read or write per member, which `Io.Threaded` waits for in one `poll
 cancel: 3 context switches over 2 s blocked, against 341 in slices; lookout on reactor, 2026-10-10), and
 otherwise in 5 ms slices, asking for a cancel between them: a member that is not a descriptor (a priority
 event, a process with no watch descriptor, a Windows object), an `Io` without concurrent batches, and Windows.
-The family's own cancellation slices are gone into these waits (conduit 9bbdf4c, lookout 61a6730); what a
-package still looks at between sleeps is what no kernel object announces (a process group's emptiness).
+What a library over these waits still looks at between sleeps is what no kernel object announces (a process
+group's emptiness).
 
 ## Named pipes
 
@@ -376,7 +377,7 @@ on their own scheduler.
 
 ## Suite measurements
 
-Family-suite measurements belong to each package's move onto reactor. The
+The measurements of a package's suite belong to its move onto reactor. The
 [isolated harness](../bench/suite/prepare.zig) keeps the seams already
 investigated: cloak has no published TLS suite; airlock's raw close bypassed
 fixed-file invalidation on Linux (fixed in 0.8.6: such a file is never held)
@@ -483,8 +484,8 @@ is kept by this list and the tests rather than a checked rank.
 - **The resolver is bounded**: a lookup never puts more than the caller's queue holds (std's ignores its own
   bound), through `getaddrinfo` on the `lookup` lane with libc, `GetAddrInfoExW` on Windows, and reactor's stub
   resolver elsewhere.
-- **airlock stays a leaf**: its durability options take a `Blocking` executor, and reactor's `blocking`
-  supplies one. A library depends on `std.Io`, never on an `Io` implementation.
+- **airlock stays a leaf**: its durability options take a `Blocking` executor, and reactor's `syncLaneFor`
+  makes one. A library depends on `std.Io`, never on an `Io` implementation.
 - **reactor's own logic replays deterministically** on a seeded fake backend and a virtual clock, inside its
   tests only; simulating user code is shakedown's `Sim`, and sharing it would close a cycle.
 

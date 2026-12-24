@@ -177,9 +177,9 @@ off every runtime's task counted by `reactor.fallbacks()`.
   operation of the task's own loop, so the wait is a cancelation point and
   holds no thread; elsewhere the calling thread waits through that `Io`'s
   concurrent batch (on `Io.Threaded`, one `poll` a cancel interrupts), or in
-  5 ms slices between cancel checks for members that are not descriptors and
-  an `Io` without concurrent batches. A descriptor that is not open is ready: the call that follows
-  reports it. `priority` is `Unsupported` on Darwin and Windows; a process,
+  5 ms slices between cancel checks for members that are not descriptors, on
+  an `Io` without concurrent batches and on Windows. A descriptor that is not
+  open is ready: the call that follows reports it. `priority` is `Unsupported` on Darwin and Windows; a process,
   a `Wake` and a Windows object are waited on everywhere, and a loop with no
   room waits on the `wait` lane instead. Under a hooked `Io`
   (`reactor.testing`) a `Wake` is waited on through that `Io`'s futex and every
@@ -191,7 +191,8 @@ off every runtime's task counted by `reactor.fallbacks()`.
 - **`Process`**: a child that a wait reports once `waitpid` can reap it,
   without reaping it; `ended` asks without waiting. With no descriptor to
   spare it asks `waitid` between slices. A runtime's own `childWait` waits
-  through its loop too, and holds no thread.
+  through its loop too and holds no thread; where the loop cannot watch the
+  child, it waits on the `wait` lane.
 - **`Job`** (Windows): a job object's messages.
 - **`kernel.overlapped`** (Windows): one NT overlapped call, waited for; on a
   runtime its port hears of the end, elsewhere an event does. A call the
@@ -236,9 +237,9 @@ off every runtime's task counted by `reactor.fallbacks()`.
 Linux (io_uring 5.19+, epoll where io_uring is older, missing or refused),
 macOS, FreeBSD and NetBSD (kqueue), and Windows 8+ (IOCP). The kqueue code
 names OpenBSD and DragonFly BSD too, but no build of it for them is checked.
-On other systems `init` returns `BackendUnavailable`. A descriptor the runtime does I/O on must be
-closed through the `Io` (or announced with `Loop.closing`); one only waited on
-may be closed as its holder likes.
+On other systems `init` returns `BackendUnavailable`. A descriptor the runtime
+does I/O on must be closed through the `Io` (or announced with
+`Loop.closing`); one only waited on may be closed as its holder likes.
 The extensions also work over any `Io`. HTTP, TLS, durability policy, process
 spawning policy and file-watch semantics belong to their libraries.
 

@@ -8,8 +8,9 @@
 //! other tasks. Windows objects use native wait completion packets.
 //! A process on a system with no descriptor for it goes to the runtime's
 //! `wait` lane. Any other `Io` waits on the calling thread, through
-//! its concurrent batch where every member is a descriptor, else in slices
-//! of `slice` so a cancel is seen between them.
+//! its concurrent batch where it has one and every member is a descriptor;
+//! else, and always on Windows, in slices of `slice` so a cancel is seen
+//! between them.
 const builtin = @import("builtin");
 const std = @import("std");
 const assert = aegis.assert.invariant;

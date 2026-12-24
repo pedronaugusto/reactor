@@ -300,12 +300,15 @@ pub fn kind(l: *const Loop) ?backends.Kind {
 
 /// Queued for the next `run`; never blocks. A timer goes on the loop's
 /// wheel, which has room for every one, or, on the `real` and `boot`
-/// clocks, the kernel's absolute timers. A `close` or an `abort` is taken
-/// also where the loop has `max_ops` operations, as it ends some of them.
-/// An operation that completes at once (a zero-length read or
-/// write; on epoll and kqueue, a call the descriptor is ready for) is
-/// delivered by the next `run` like any other. A descriptor an operation names is the
-/// loop's until it is closed through a `close` operation or announced with
+/// clocks, the kernel's absolute timers. A timer on the wheel that a callback
+/// submits for a time already passed fires when the loop next looks at its
+/// timers, not in the look under way, so a callback that always submits its
+/// timer again does not keep `run` from returning. A `close` or an `abort` is
+/// taken also where the loop has `max_ops` operations, as it ends some of
+/// them. An operation that completes at once (a zero-length read or write; on
+/// epoll and kqueue, a call the descriptor is ready for) is delivered by the
+/// next `run` like any other. A descriptor an operation names is the loop's
+/// until it is closed through a `close` operation or announced with
 /// `closing`; closed any other way and its number taken by another, an
 /// operation on the new descriptor waits forever.
 pub fn submit(l: *Loop, o: *Op) SubmitError!void {
