@@ -96,6 +96,11 @@ pub fn send(socket: posix.socket_t, data: []const []const u8, control: []const u
 /// The most pieces of data one call takes; the rest wait for the next.
 pub const max_pieces = 16;
 
+/// Where a piece of no bytes points: the kernel looks at the address first.
+var nowhere: [1]u8 = undefined;
+
+/// `data`'s pieces with any bytes, or one of none: Darwin takes no message
+/// without a piece, though its control data may go or come alone.
 fn gather(comptime Vec: type, out: *[max_pieces]Vec, data: anytype) usize {
     var count: usize = 0;
     for (data) |piece| {
@@ -104,7 +109,9 @@ fn gather(comptime Vec: type, out: *[max_pieces]Vec, data: anytype) usize {
         out[count] = .{ .base = piece.ptr, .len = piece.len };
         count += 1;
     }
-    return count;
+    if (count > 0) return count;
+    out[0] = .{ .base = &nowhere, .len = 0 };
+    return 1;
 }
 
 fn failed(e: posix.E) Error {

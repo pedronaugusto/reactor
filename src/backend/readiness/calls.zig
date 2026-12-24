@@ -278,8 +278,13 @@ fn netRead(r: Io.Operation.NetRead) ?Io.Operation.NetRead.Error!net.Stream.ReadR
 fn netWrite(w: Io.Operation.NetWrite) ?Io.Operation.NetWrite.Error!usize {
     var iovecs: [Threaded.max_iovecs_len]posix.iovec_const = undefined;
     var splat: [Threaded.splat_buffer_size]u8 = undefined;
-    const count = scatter(&iovecs, &splat, w.header, w.data, w.splat, std.math.maxInt(usize));
-    if (count == 0 and w.control.len == 0) return 0;
+    var count = scatter(&iovecs, &splat, w.header, w.data, w.splat, std.math.maxInt(usize));
+    if (count == 0) {
+        if (w.control.len == 0) return 0;
+        // Control data alone: Darwin takes no message without a piece.
+        iovecs[0] = .{ .base = &splat, .len = 0 };
+        count = 1;
+    }
     const msg: posix.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iovecs, .iovlen = @intCast(count), .control = if (w.control.len == 0) null else w.control.ptr, .controllen = @intCast(w.control.len), .flags = 0 };
     // One piece and no control messages: `send`, cheaper than `sendmsg`.
     const simple = count == 1 and w.control.len == 0;

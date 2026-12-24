@@ -63,6 +63,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On io_uring, a file or directory opened, created or looked at by a name longer than the file system takes is `NameTooLong`, as on `Io.Threaded`; it was `Unexpected`.
 - A lookup over DNS of a name asked for as given only after the search domains reports `NameServerFailure` where a server had no usable answer for one of those: it said `UnknownHostName`, as if a retry could find nothing.
 - On Windows, a lookup whose canonical name is longer than `canonical_name_buffer` gives its addresses with no canonical name; the name was written past the buffer's end.
+- On macOS, `reactor.net.message.send` takes control data with no data beside it, and `receive` a call with no room for data, as documented; both were `MessageTooBig`. A stream write of control data alone on kqueue was `Unexpected` in the same way.
 
 ## [0.10.4] - 2026-12-22
 
