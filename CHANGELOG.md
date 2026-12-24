@@ -57,6 +57,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Signals.start` that fails with `SystemResources`, for want of a descriptor, takes none of the 32 places a process has for listeners: each failure kept one for good, and after 32 every start was `TooManyListeners`.
 - On macOS and the BSDs `waitAny` on several processes reports one only once `waitpid` can reap it, also where two end together: it held back the first it was told of and reported the second a moment early.
 - On Windows `kernel.overlapped` under a hooked `Io` (`reactor.testing`) is `Unsupported` and makes no call, as every wait but a `Wake`'s is; it made the system's call and, where that went on, stopped the program.
+- A runtime's `Io.lockStderr` or `Io.tryLockStderr` that ends with `Canceled` holds nothing. A task canceled before the runtime's first use of standard error got the error with the lock taken, and every other task waited for it for good.
 
 ## [0.10.4] - 2026-12-22
 

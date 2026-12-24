@@ -3,6 +3,7 @@
 //! idle fake (`Threads`, real time); shakedown's conformance suite on both.
 const builtin = @import("builtin");
 const std = @import("std");
+const cancel = @import("testing/cancel.zig");
 const current_thread = @import("testing/thread.zig");
 const getaddrinfo = @import("sys/getaddrinfo.zig");
 const stub = @import("ops/resolve.zig");
@@ -51,6 +52,40 @@ test "a sleep on the driver moves virtual time by exactly its length" {
     const slept = d.elapsed() - before;
     try testing.expect(slept >= 250 * std.time.ns_per_ms);
     try testing.expect(slept < 251 * std.time.ns_per_ms);
+}
+
+/// Locks of standard error by a task whose cancel is in already.
+const CanceledLock = struct {
+    fn wait(io: Io) Io.Cancelable!void {
+        cancel.requested(io);
+        _ = try io.vtable.lockStderr(io.userdata, null);
+        io.unlockStderr();
+    }
+
+    fn look(io: Io) Io.Cancelable!void {
+        cancel.requested(io);
+        _ = try io.vtable.tryLockStderr(io.userdata, null) orelse return;
+        io.unlockStderr();
+    }
+};
+
+test "a lock of standard error that ends canceled holds nothing" {
+    try skipWithoutFibers();
+    var d: Driver = undefined;
+    try d.init(testing.allocator, 1, small);
+    defer d.deinit();
+    const io = d.io();
+    // The runtime's first use of it: the look at the terminal is a
+    // cancelation point, with the lock held.
+    inline for (.{ CanceledLock.wait, CanceledLock.look }) |lock| {
+        var locking = try io.concurrent(lock, .{io});
+        try testing.expectError(error.Canceled, locking.cancel(io));
+        try testing.expect(d.runtime.core.stderr.holder.load(.acquire) == .none);
+        try testing.expect(d.runtime.core.stderr.mutex.tryLock());
+        d.runtime.core.stderr.mutex.unlock(io);
+    }
+    try testing.expect(try io.vtable.tryLockStderr(io.userdata, null) != null);
+    io.unlockStderr();
 }
 
 fn raiseFlag(flag: *std.atomic.Value(bool)) void {

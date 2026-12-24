@@ -440,7 +440,8 @@ fn lockStderr(userdata: ?*anyopaque, mode: ?Io.Terminal.Mode) Io.Cancelable!Io.L
         r.stderr.holder.store(me, .release);
     }
     r.stderr.depth += 1;
-    return lockedStderr(r, mode);
+    errdefer letGoOfStderr(r);
+    return try lockedStderr(r, mode);
 }
 
 fn tryLockStderr(userdata: ?*anyopaque, mode: ?Io.Terminal.Mode) Io.Cancelable!?Io.LockedStderr {
@@ -451,6 +452,7 @@ fn tryLockStderr(userdata: ?*anyopaque, mode: ?Io.Terminal.Mode) Io.Cancelable!?
         r.stderr.holder.store(me, .release);
     }
     r.stderr.depth += 1;
+    errdefer letGoOfStderr(r);
     const locked = try lockedStderr(r, mode);
     return locked;
 }
@@ -460,9 +462,10 @@ fn lockedStderr(r: *Core, mode: ?Io.Terminal.Mode) Io.Cancelable!Io.LockedStderr
     if (!s.ready) {
         s.writer.io = r.io();
         s.writer.file = .stderr();
-        s.ready = true;
         const environ = r.options.environ;
         s.mode = mode orelse try .detect(r.io(), s.writer.file, environ.containsConstant("NO_COLOR"), environ.containsConstant("CLICOLOR_FORCE"));
+        // A cancel that ended the look leaves it to the next holder.
+        s.ready = true;
     }
     return .{ .file_writer = &s.writer, .terminal_mode = mode orelse s.mode };
 }
@@ -478,6 +481,12 @@ fn unlockStderr(userdata: ?*anyopaque) void {
     s.writer.err = null;
     s.writer.interface.end = 0;
     s.writer.interface.buffer = &.{};
+    letGoOfStderr(r);
+}
+
+/// The holder leaves one of its locks: the last one frees standard error.
+fn letGoOfStderr(r: *Core) void {
+    const s = &r.stderr;
     s.depth -= 1;
     if (s.depth == 0) {
         s.holder.store(.none, .release);
