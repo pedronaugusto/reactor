@@ -4,6 +4,11 @@
 //! `submitted` whole. A backend names it by a token: the batch, and the
 //! operation's index in it. A backend that must hand the kernel an integer
 //! keeps the token in a table of its own and hands it the key.
+//!
+//! Once the kernel has given it back, the entry keeps how it ended
+//! (`finish`) until the batch's task takes it (`outcomeOf`): the task may be
+//! running its own code by then, and a batch's lists are its task's alone
+//! (ops/batch.zig).
 const builtin = @import("builtin");
 const std = @import("std");
 const aegis = @import("aegis");
@@ -55,9 +60,10 @@ pub const Outcome = union(enum) {
     canceled,
 };
 
-/// The operation as it waits in the storage's words. POSIX descriptors are
-/// small enough to sit beside a word of flags. Windows handles are a word
-/// each, so counts and the header's length there are 32-bit, clamped: a
+/// The operation as it waits in the storage's words, all but the last
+/// (`lastWord`). POSIX descriptors are small enough to sit beside a word of
+/// flags; a socket write's counts share one there. Windows handles are a
+/// word each, so counts and the header's length there are 32-bit, clamped: a
 /// longer header makes a short write, which a write may always be.
 const Packed = if (is_windows) extern union {
     file_read: extern struct { handle: Io.File.Handle, flags: u32, data_len: u32, data_ptr: [*]const []u8 },
@@ -69,7 +75,6 @@ const Packed = if (is_windows) extern union {
     device_io_control: extern struct { handle: Io.File.Handle, flags: u32, code: u32, in_ptr: [*]const u8, in_len: usize, out_ptr: [*]u8, out_len: usize },
 
     comptime {
-        // The last word is the backend's (`backendWord`).
         assert(@sizeOf(Packed) <= @sizeOf(Pending.Userdata) - @sizeOf(usize), "@sizeOf(Packed) <= @sizeOf(Pending.Userdata) - @sizeOf(usize)");
     }
 } else extern union {
@@ -78,10 +83,10 @@ const Packed = if (is_windows) extern union {
     net_receive: extern struct { handle: net.Socket.Handle, flags: u32, messages_ptr: [*]net.IncomingMessage, messages_len: usize, data_ptr: [*]u8, data_len: usize },
     net_send: extern struct { handle: net.Socket.Handle, flags: u32, messages_ptr: [*]net.OutgoingMessage, messages_len: usize },
     net_read: extern struct { handle: net.Socket.Handle, pad: u32, data_ptr: [*][]u8, data_len: usize, control_ptr: [*]u8, control_len: usize },
-    net_write: extern struct { handle: net.Socket.Handle, splat: u32, header_ptr: [*]const u8, header_len: usize, data_ptr: [*]const []const u8, data_len: usize, control_ptr: [*]const u8, control_len: usize },
+    net_write: extern struct { handle: net.Socket.Handle, splat: u32, header_ptr: [*]const u8, header_len: usize, data_ptr: [*]const []const u8, control_ptr: [*]const u8, data_len: u32, control_len: u32 },
 
     comptime {
-        assert(@sizeOf(Packed) <= @sizeOf(Pending.Userdata), "@sizeOf(Packed) <= @sizeOf(Pending.Userdata)");
+        assert(@sizeOf(Packed) <= @sizeOf(Pending.Userdata) - @sizeOf(usize), "@sizeOf(Packed) <= @sizeOf(Pending.Userdata) - @sizeOf(usize)");
     }
 };
 
@@ -105,7 +110,7 @@ pub fn pack(p: *Pending, operation: Io.Operation) void {
         .net_receive => |o| d.* = .{ .net_receive = .{ .handle = o.socket_handle, .flags = @as(u8, @bitCast(o.flags)), .messages_ptr = o.message_buffer.ptr, .messages_len = o.message_buffer.len, .data_ptr = o.data_buffer.ptr, .data_len = o.data_buffer.len } },
         .net_send => |o| d.* = .{ .net_send = .{ .handle = o.socket_handle, .flags = @as(u8, @bitCast(o.flags)), .messages_ptr = o.messages.ptr, .messages_len = o.messages.len } },
         .net_read => |o| d.* = .{ .net_read = .{ .handle = o.socket_handle, .pad = 0, .data_ptr = o.data.ptr, .data_len = o.data.len, .control_ptr = o.control.ptr, .control_len = o.control.len } },
-        .net_write => |o| d.* = .{ .net_write = .{ .handle = o.socket_handle, .splat = @intCast(@min(o.splat, std.math.maxInt(u32))), .header_ptr = o.header.ptr, .header_len = o.header.len, .data_ptr = o.data.ptr, .data_len = o.data.len, .control_ptr = o.control.ptr, .control_len = o.control.len } },
+        .net_write => |o| d.* = .{ .net_write = .{ .handle = o.socket_handle, .splat = @intCast(@min(o.splat, std.math.maxInt(u32))), .header_ptr = o.header.ptr, .header_len = o.header.len, .data_ptr = o.data.ptr, .control_ptr = o.control.ptr, .data_len = short(o.data.len), .control_len = short(o.control.len) } },
         .device_io_control => unreachable, // unreachable: device control waits in a batch only on Windows
     }
 }
@@ -153,9 +158,59 @@ fn unpackWindows(tag: Io.Operation.Tag, d: *const Packed) Io.Operation {
     };
 }
 
-/// Windows: the word after the packed operation, the backend's own (its
-/// record of the call while the kernel holds it).
+/// The word after the packed operation: the backend's while the kernel holds
+/// the operation (`backendWord`), then how it came back (`Ended`).
+fn lastWord(p: *Pending) *usize {
+    return &p.userdata[p.userdata.len - 1];
+}
+
+/// Windows: the backend's record of the call while the kernel holds it.
 pub fn backendWord(p: *Pending) *usize {
     comptime assert(is_windows, "is_windows");
-    return &p.userdata[p.userdata.len - 1];
+    return lastWord(p);
+}
+
+/// What the last word of an operation the kernel gave back says.
+const Ended = packed struct(usize) {
+    /// Another of its batch given back, or none (`link`).
+    link: Io.Operation.OptionalIndex,
+    /// The kernel canceled it, and the operation is still packed; else the
+    /// words before this one hold its result.
+    canceled: bool,
+    _: @Int(.unsigned, @bitSizeOf(usize) - 33) = 0,
+
+    comptime {
+        assert(@sizeOf(Io.Operation.Result) <= @sizeOf(Pending.Userdata) - @sizeOf(usize), "@sizeOf(Io.Operation.Result) <= @sizeOf(Pending.Userdata) - @sizeOf(usize)");
+        assert(@alignOf(Io.Operation.Result) <= @alignOf(usize), "@alignOf(Io.Operation.Result) <= @alignOf(usize)");
+    }
+};
+
+fn resultOf(p: *Pending) *Io.Operation.Result {
+    return @ptrCast(&p.userdata);
+}
+
+/// The kernel gave the operation in `p` back with `outcome`. Kept in the
+/// entry's own words, linked to `other`, another of its batch given back:
+/// no list of the batch is touched.
+pub fn finish(p: *Pending, outcome: Outcome, other: Io.Operation.OptionalIndex) void {
+    switch (outcome) {
+        .result => |result| resultOf(p).* = result,
+        .canceled => {},
+    }
+    lastWord(p).* = @bitCast(Ended{ .link = other, .canceled = outcome == .canceled });
+}
+
+/// How the operation `finish` left in `p` ended.
+pub fn outcomeOf(p: *Pending) Outcome {
+    const ended: Ended = @bitCast(lastWord(p).*);
+    return if (ended.canceled) .canceled else .{ .result = resultOf(p).* };
+}
+
+/// Links the finished `p` to `other`; what it was linked to.
+pub fn relink(p: *Pending, other: Io.Operation.OptionalIndex) Io.Operation.OptionalIndex {
+    var ended: Ended = @bitCast(lastWord(p).*);
+    const old = ended.link;
+    ended.link = other;
+    lastWord(p).* = @bitCast(ended);
+    return old;
 }

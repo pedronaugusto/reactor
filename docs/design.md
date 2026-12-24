@@ -24,6 +24,7 @@ backend. The fake backend and virtual clock are test support.
 | Free stacks and size classes | Scheduler stack pools | Reserved at init; tagged atomic free lists prevent ABA. |
 | Global inbox, idle and searching counts, steals | Scheduler | Written by many threads on cache lines of their own; the read-mostly fields stay off them. |
 | Lane queues, launch workers, admission counts and executor capacity | Lanes | One guard each; queued jobs live in waiting task frames; executor relinquishes groups before return. |
+| An `Io.Batch`'s lists | The task that awaits it | Changed by that task alone, in std's `Batch` or in a call on its processor; a processor writes only an ended operation's own entry (below). |
 | Futex waiters | Operations | One spin guard per bucket; hooks cannot outlive their frames. |
 | Receive memory and registered buffers | Receiver pool | Unregister on every owning ring before releasing memory. |
 | A receiver's lent buffer | Receiver | At most one, from `next` to `release`. The kernel request is `next`'s frame's, over before it returns; a buffer ring's publication has a guard. |
@@ -77,6 +78,16 @@ goes where a woken task goes (its own processor under `per_core` or when
 pinned, else the global queue); the root waits for the home processor to be
 given back. Cancellation of a long loop stays cooperative: a task that never
 calls in is never stopped.
+
+The loop of a processor handed on delivers completions while the task that
+started their operations runs on, elsewhere. So a completion changes nothing
+the task's own code reads, only what a call into the runtime reads, once the
+task is on its processor again. An `Io.Batch` is where the two meet: std's
+`next` and `add` change its lists without calling in. The lists are the task's
+alone, on every backend. A processor leaves an operation's outcome in the
+operation's own entry, which stays pending, and links it from the one word a
+batch keeps for its implementation; the task's next await or cancel moves it
+to the completed list, in the order the kernel gave the operations back.
 
 ## Scheduling
 

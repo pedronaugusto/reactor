@@ -278,6 +278,94 @@ test "computing tasks on every processor at once, round after round: each proces
     try testing.expect(r.stats().handoffs >= 20);
 }
 
+/// Two reads in one batch: the first completes and is taken, and the second
+/// while the task runs its own code, on the spare its processor went to.
+const TwoReads = struct {
+    fn outside(io: Io, out: *anyerror!void) void {
+        var task = io.concurrent(run, .{io}) catch |err| {
+            out.* = err;
+            return;
+        };
+        out.* = task.await(io);
+    }
+
+    fn run(io: Io) !void {
+        var pipes: [2][2]posix.fd_t = undefined;
+        for (&pipes, 0..) |*pipe, i| {
+            errdefer for (pipes[0..i]) |made| close(io, made);
+            pipe.* = try Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
+        }
+        defer for (pipes) |pipe| close(io, pipe);
+        var bytes: [2][1]u8 = undefined;
+        var data: [2][1][]u8 = .{ .{&bytes[0]}, .{&bytes[1]} };
+        var storage: [2]Io.Operation.Storage = undefined;
+        var batch: Io.Batch = .init(&storage);
+        defer batch.cancel(io);
+        for (pipes, &data, 0..) |pipe, *d, i| batch.addAt(@intCast(i), .{ .file_read_streaming = .{ .file = end(pipe[0]), .data = d } });
+        try send(pipes[0][1], 'a');
+        try batch.awaitAsync(io);
+        try expectNext(&batch, 0);
+        // The task's own code from here: no call into the runtime until the
+        // spare has taken the second byte and had time to say so.
+        try send(pipes[1][1], 'b');
+        const clock_io = Io.Threaded.global_single_threaded.io();
+        const start = Io.Clock.awake.now(clock_io);
+        while (try holds(pipes[1][0])) {
+            if (start.durationTo(Io.Clock.awake.now(clock_io)).nanoseconds > 10 * std.time.ns_per_s) return error.NeverHandedOff;
+            std.atomic.spinLoopHint();
+        }
+        const taken = Io.Clock.awake.now(clock_io);
+        while (taken.durationTo(Io.Clock.awake.now(clock_io)).nanoseconds < std.time.ns_per_ms) {
+            // The lists are the task's: nothing is added to them under it.
+            try testing.expect(batch.next() == null);
+            std.atomic.spinLoopHint();
+        }
+        try batch.awaitAsync(io);
+        try expectNext(&batch, 1);
+        try testing.expect(batch.next() == null);
+        try testing.expectEqualStrings("ab", &.{ bytes[0][0], bytes[1][0] });
+    }
+
+    fn end(fd: posix.fd_t) Io.File {
+        return .{ .handle = fd, .flags = .{ .nonblocking = true } };
+    }
+
+    fn close(io: Io, pipe: [2]posix.fd_t) void {
+        for (pipe) |fd| end(fd).close(io);
+    }
+
+    fn send(fd: posix.fd_t, byte: u8) !void {
+        const bytes: [1]u8 = .{byte};
+        if (posix.system.write(fd, &bytes, 1) != 1) return error.NotWritten;
+    }
+
+    fn holds(fd: posix.fd_t) !bool {
+        var set: [1]posix.pollfd = .{.{ .fd = fd, .events = posix.POLL.IN, .revents = 0 }};
+        return try posix.poll(&set, 0) != 0;
+    }
+
+    fn expectNext(batch: *Io.Batch, index: u32) !void {
+        const done = batch.next() orelse return error.NothingCompleted;
+        try testing.expectEqual(index, done.index);
+        try testing.expectEqual(@as(usize, 1), try done.result.file_read_streaming);
+    }
+};
+
+test "a batch's read that ends while its task computes on a processor handed on is in the batch at the task's next await, and not before" {
+    if (readiness == null) return error.SkipZigTest;
+    var r: Runtime = undefined;
+    try computingRuntime(&r, .stealing);
+    defer r.deinit();
+    for (0..20) |_| {
+        var outcome: anyerror!void = error.NotRun;
+        // From a thread outside the runtime, so a worker runs it.
+        const thread = try std.Thread.spawn(.{}, TwoReads.outside, .{ r.io(), &outcome });
+        thread.join();
+        try outcome;
+    }
+    try testing.expect(r.stats().handoffs >= 20);
+}
+
 /// Computes until the monitor has found the home processor, which the calling
 /// root lends, with nothing to hand on, and backed off from it.
 fn computeUntilBackedOff(r: *Runtime) !void {

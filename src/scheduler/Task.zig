@@ -53,8 +53,10 @@ processor_loop: ?*Loop = null,
 /// the thread's own storage again. The seat holds its context, and
 /// `Scheduler` finds the seat from it.
 seat_context: ?*shuttle.Context = null,
-/// Held on `processor` for now: a timer of its own armed there, or a
-/// batch with operations in that processor's kernel queue.
+/// Held on `processor` for now: a timer of its own armed there, or a batch
+/// with operations in that processor's kernel queue, or back from it and not
+/// taken yet. The task's own while it runs: a processor handed to another
+/// thread meanwhile leaves it alone.
 pins: u16 = 0,
 /// A group member in its group's list, from its first cancelable wait on.
 /// The task's own.
@@ -71,9 +73,6 @@ requested: Raised = .{},
 locked: Raised = .{},
 /// The hook of the cancelable wait it is parked in; guarded by `locked`.
 wait: ?*Hook = null,
-/// While it waits on or drains a batch: where that batch's completions
-/// find it (ops/batch.zig).
-batch_wait: ?*BatchWait = null,
 /// Futures: null while running, its scheduler's `finished` once done, else
 /// the awaiter waiting for it.
 awaiter: aegis.Atomic(?*Awaiter) = .init(null),
@@ -129,14 +128,6 @@ pub const Hook = struct {
     cancel: *const fn (hook: *Hook, task: *Task) void,
 };
 
-/// Someone waiting for a future or a group: a task, or a thread outside the
-/// runtime.
-/// A batch a task waits on or drains, kept in the record that waits, which
-/// the batch's completions find by `@fieldParentPtr`.
-pub const BatchWait = struct {
-    batch: *Io.Batch,
-};
-
 /// Work to do once a parked task is off its stack, kept in the record that
 /// does it, as a scheduler's errand is: `run` finds the record from it by
 /// `@fieldParentPtr`.
@@ -144,6 +135,8 @@ pub const After = struct {
     run: *const fn (after: *After, t: *Task) void,
 };
 
+/// Someone waiting for a future or a group: a task, or a thread outside the
+/// runtime.
 pub const Awaiter = struct {
     task: ?*Task,
     /// The future awaited, for registering after the switch.

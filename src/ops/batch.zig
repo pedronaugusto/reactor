@@ -2,10 +2,17 @@
 //!
 //! A submitted operation goes to the kernel and its storage becomes a
 //! `pending` entry that keeps the operation packed (backend/pending.zig).
-//! Completions arrive on the processor whose kernel queue holds them; the
-//! task that owns the batch is held on that processor while any are
-//! pending, so the processor is the only one touching the batch's lists
-//! then, and the task is never running when it does.
+//! Completions arrive on the processor whose kernel queue holds them, on
+//! which the batch's task is held while any are pending.
+//!
+//! Who owns what: the batch's lists, and the task's hold, are the task's
+//! alone. Between two calls on the batch it runs its own code, where std's
+//! `Batch.next` and `add` change the lists without a call into the runtime,
+//! and its processor may be another thread's meanwhile (docs/design.md,
+//! Lending and handoff). So the processor only leaves how an operation ended
+//! in the operation's own entry, which stays pending, and chains the entry
+//! to the others given back (`completed`); the task, in its next call on the
+//! batch and on its processor again, takes them into the lists (`take`).
 //!
 //! The timeout rule: `batchAwaitConcurrent` never returns `Timeout` while
 //! the kernel holds an operation. It cancels every pending one and waits
@@ -32,13 +39,34 @@ const aegis = @import("aegis");
 
 const Index = Io.Operation.OptionalIndex;
 
-/// The task a batch's pending operations hold on their processor, kept in the
-/// one word std's `Io.Batch` keeps for its implementation; null while
-/// nothing is pending.
-fn ownerOf(batch: *const Io.Batch) ?*Task {
-    // std.Io implementation contract: Io.Batch keeps one opaque word for its implementation, where this runtime keeps the task its pending operations hold
-    return @ptrCast(@alignCast(batch.userdata orelse return null));
-}
+/// What the one word std's `Io.Batch` keeps for its implementation says while
+/// the batch has operations pending: where the processor chains those the
+/// kernel gives back. Null while nothing is pending.
+const Held = union(enum) {
+    /// The batch's task waits on it or drains it.
+    waiter: *Waiter,
+    /// The task is in its own code or in another call: the last operation
+    /// given back that it has not taken.
+    returned: Index,
+
+    comptime {
+        assert(@alignOf(Waiter) > 1, "@alignOf(Waiter) > 1");
+    }
+
+    fn of(batch: *const Io.Batch) Held {
+        // std.Io implementation contract: Io.Batch keeps one opaque word for its implementation, where this runtime keeps a waiter's address or an index with the low bit set
+        const word = @intFromPtr(batch.userdata.?); // safe: an address, or an index beside its flag, read back as `keep` wrote it
+        if (word & 1 == 0) return .{ .waiter = @ptrFromInt(word) };
+        return .{ .returned = @fromBackingInt(@intCast(word >> 1)) };
+    }
+
+    fn keep(held: Held, batch: *Io.Batch) void {
+        batch.userdata = switch (held) {
+            .waiter => |w| w,
+            .returned => |index| @ptrFromInt(@as(usize, @backingInt(index)) << 1 | 1),
+        };
+    }
+};
 
 const Until = enum { any, empty };
 
@@ -53,22 +81,24 @@ fn Parked(comptime until: Until) type {
 /// How a wait on a batch ended, when not canceled.
 const Ended = enum { completed, timed_out };
 
-/// What a batch's completions do with an operation the kernel gave back
-/// cancelled: complete it, or, while its task drains the batch, return it
-/// to `submitted` or to `unused`.
+/// What becomes of an operation the kernel gave back cancelled: complete it,
+/// or, when its task drained the batch, return it to `submitted` or to
+/// `unused`.
 const Where = enum { complete, to_submitted, to_unused };
 
-/// A task waiting on or draining a batch, kept on the task (`Task.BatchWait`)
+/// A task waiting on or draining a batch, kept in the batch's word (`Held`)
 /// while it does, where the batch's completions find it.
 const Waiter = struct {
-    node: Task.BatchWait,
+    batch: *Io.Batch,
     hook: Task.Hook = .{ .cancel = cancelHook },
     message: Scheduler.CancelMessage,
     task: *Task,
     processor: *Processor,
-    where: Where,
-    /// While it is parked: what it waits for.
-    parked: ?Until = null,
+    /// The last operation given back since it was entered.
+    returned: Index = .none,
+    /// How many are still to be given back before it is woken.
+    awaited: u32,
+    parked: bool = false,
     woken: bool = false,
     outcome: enum { completed, canceled, timed_out } = .completed,
     deadline: perform.Deadline = .{ .fire = timedOut },
@@ -80,40 +110,46 @@ const Waiter = struct {
         w.processor.scheduler.ready(w.task, .completed);
     }
 
-    /// The running task's, for `batch`.
-    fn of(batch: *Io.Batch, where: Where) Waiter {
+    /// The running task's, for `batch`, to wake once `awaited` operations
+    /// have been given back.
+    fn of(batch: *Io.Batch, awaited: u32) Waiter {
         const p = Scheduler.processor().?;
         const t = p.current.?;
-        return .{ .node = .{ .batch = batch }, .message = .{ .task = t }, .task = t, .processor = p, .where = where };
+        return .{ .batch = batch, .message = .{ .task = t }, .task = t, .processor = p, .awaited = awaited };
     }
 
-    /// Kept on the task, where the batch's completions find it, until `leave`.
+    /// Kept in the batch, where its completions find it, until `leave`. What
+    /// was given back before is taken already.
     fn enter(w: *Waiter) void {
-        assert(w.task.batch_wait == null, "w.task.batch_wait == null");
-        w.task.batch_wait = &w.node;
+        assert(Held.of(w.batch).returned == .none, "Held.of(w.batch).returned == .none");
+        const held: Held = .{ .waiter = w };
+        held.keep(w.batch);
     }
 
-    fn leave(w: *Waiter) void {
-        w.task.batch_wait = null;
+    /// What was given back meanwhile goes into the batch's lists, the
+    /// canceled `where`.
+    fn leave(w: *Waiter, where: Where) void {
+        const held: Held = .{ .returned = w.returned };
+        held.keep(w.batch);
+        take(w.batch, where);
     }
 
-    /// The waiter the batch's completions find on `t`, when `t` waits on
-    /// or drains `batch`.
-    fn on(t: *Task, batch: *const Io.Batch) ?*Waiter {
-        const node = t.batch_wait orelse return null;
-        if (node.batch != batch) return null;
-        return @alignCast(@fieldParentPtr("node", node)); // safe: the field belongs to this record
+    /// On the processor: one more operation was given back.
+    fn arrived(w: *Waiter) void {
+        if (w.awaited == 0) return;
+        w.awaited -= 1;
+        if (w.awaited == 0 and w.parked) w.wake(.completed);
     }
 
-    /// Parks until the batch has a completion (`any`) or nothing pending
-    /// (`empty`); `any` waits are cancelable, and end at `deadline`.
+    /// Parks until what is awaited was given back; `any` waits are
+    /// cancelable, and end at `deadline`.
     fn park(w: *Waiter, comptime until: Until, deadline: ?Io.Clock.Timestamp) Parked(until) {
         const t = w.task;
         if (until == .any) try t.enterWait(&w.hook);
-        w.woken = false;
+        w.woken = w.awaited == 0;
         w.outcome = .completed;
-        w.parked = until;
-        defer w.parked = null;
+        w.parked = true;
+        defer w.parked = false;
         if (deadline) |d| {
             // No room for the timer: timed out now (the task is running, so
             // there is no one to wake).
@@ -159,7 +195,7 @@ pub fn awaitAsync(borrowed: Io, batch: *Io.Batch) Io.Cancelable!void {
         error.Canceled => |e| return takeBack(batch, e),
     };
     if (ready(batch)) return Scheduler.spend();
-    switch (wait(batch, .any, null) catch |err| return takeBack(batch, err)) {
+    switch (wait(batch, null) catch |err| return takeBack(batch, err)) {
         .completed => {},
         .timed_out => unreachable, // unreachable: no timer armed
     }
@@ -173,7 +209,7 @@ pub fn awaitConcurrent(borrowed: Io, batch: *Io.Batch, timeout: Io.Timeout) Io.B
     drain(borrowed, batch, true) catch |err| return takeBack(batch, err);
     if (ready(batch)) return Scheduler.spend();
     const p = Scheduler.processor().?;
-    switch (wait(batch, .any, perform.deadline(p, timeout)) catch |err| return takeBack(batch, err)) {
+    switch (wait(batch, perform.deadline(p, timeout)) catch |err| return takeBack(batch, err)) {
         .completed => return,
         .timed_out => {},
     }
@@ -221,33 +257,40 @@ fn idle(batch: *const Io.Batch) bool {
     return batch.submitted.head == .none and batch.pending.head == .none;
 }
 
-fn ready(batch: *const Io.Batch) bool {
+/// Whether an await has something to return with, what was given back until
+/// now taken.
+fn ready(batch: *Io.Batch) bool {
+    take(batch, .complete);
     return batch.completed.head != .none or batch.pending.head == .none;
 }
 
-/// Cancels every pending operation and waits until the kernel has given
-/// all of them back, each to `where`. The drain is kept on the task from
-/// the first cancel: under pressure, a cancel's submission can deliver
-/// completions at once.
+/// Cancels every operation the kernel holds and waits until it has given all
+/// of them back, each canceled one to `where`. The waiter is kept in the
+/// batch from the first cancel.
 fn drainAll(batch: *Io.Batch, where: Where) void {
-    var w: Waiter = .of(batch, where);
+    take(batch, .complete);
+    if (batch.pending.head == .none) return;
+    var w: Waiter = .of(batch, 0);
     w.enter();
-    defer w.leave();
-    const p = w.processor;
+    defer w.leave(where);
+    // No backend gives an operation back inside a cancel (io_uring keeps
+    // what it drains under pressure until its next poll), so every entry
+    // here still holds its operation.
     var index = batch.pending.head;
     while (index != .none) : (index = batch.storage[index.toIndex()].pending.node.next) {
-        loop_internal.cancelPending(&p.loop, .of(batch, index.toIndex()));
+        w.awaited += 1;
+        loop_internal.cancelPending(&w.processor.loop, .of(batch, index.toIndex()));
     }
-    while (batch.pending.head != .none) _ = w.park(.empty, null);
+    while (w.awaited > 0) _ = w.park(.empty, null);
 }
 
-/// Parks until the batch has a completion (`any`) or nothing pending
-/// (`empty`); `any` waits are cancelable, and end at `deadline`.
-fn wait(batch: *Io.Batch, comptime until: Until, deadline: ?Io.Clock.Timestamp) Parked(until) {
-    var w: Waiter = .of(batch, .complete);
+/// Parks until the kernel gives an operation back; cancelable, and ends at
+/// `deadline`.
+fn wait(batch: *Io.Batch, deadline: ?Io.Clock.Timestamp) error{Canceled}!Ended {
+    var w: Waiter = .of(batch, 1);
     w.enter();
-    defer w.leave();
-    return w.park(until, deadline);
+    defer w.leave(.complete);
+    return w.park(.any, deadline);
 }
 
 /// Hands every submitted operation to the kernel, or completes it at
@@ -278,12 +321,7 @@ fn drain(borrowed: Io, batch: *Io.Batch, concurrency: bool) (Io.ConcurrentError 
             // Finished at once (IOCP's skip on success), or refused.
             if (now) |outcome| {
                 p.release(fd);
-                removePending(batch, index);
-                complete(batch, index, switch (outcome) {
-                    .result => |result| result,
-                    .canceled => closedUnder(operation),
-                });
-                release(batch);
+                settle(batch, index, outcome, .complete);
             }
         }
         index = next;
@@ -338,7 +376,49 @@ fn device(comptime status: []const u8) Io.Operation.Result {
     unreachable; // unreachable: device control waits in a batch only on Windows
 }
 
-// The batch's lists.
+// The batch's lists: the task's alone, in a call on its processor.
+
+/// Moves what the kernel gave back until now into the lists, oldest first,
+/// the canceled `where`. Before every look at the lists: the processor
+/// touches none of them (`completed`).
+fn take(batch: *Io.Batch, where: Where) void {
+    if (batch.pending.head == .none) return;
+    var last = Held.of(batch).returned;
+    if (last == .none) return;
+    const none: Held = .{ .returned = .none };
+    none.keep(batch);
+    // Each entry links to the one given back before it: turned round first.
+    var oldest: Index = .none;
+    while (last != .none) {
+        const previous = pending.relink(&batch.storage[last.toIndex()].pending, oldest);
+        oldest = last;
+        last = previous;
+    }
+    while (oldest != .none) {
+        const index = oldest;
+        const entry = &batch.storage[index.toIndex()].pending;
+        oldest = pending.relink(entry, .none);
+        settle(batch, index, pending.outcomeOf(entry), where);
+    }
+}
+
+/// The pending operation at `index` ended with `outcome`: it leaves for the
+/// list its end names, and the last one lets go of the task.
+fn settle(batch: *Io.Batch, index: Index, outcome: pending.Outcome, where: Where) void {
+    const entry = batch.storage[index.toIndex()].pending;
+    removePending(batch, index);
+    switch (outcome) {
+        .result => |result| complete(batch, index, result),
+        .canceled => switch (where) {
+            .to_submitted => resubmit(batch, index, pending.unpack(&entry)),
+            .to_unused => unuse(batch, index),
+            .complete => complete(batch, index, closedUnder(entry.tag)),
+        },
+    }
+    if (batch.pending.head != .none) return;
+    Scheduler.current().?.pins -= 1;
+    batch.userdata = null;
+}
 
 fn toPending(batch: *Io.Batch, t: *Task, index: Index, operation: Io.Operation) void {
     const storage = &batch.storage[index.toIndex()];
@@ -351,9 +431,10 @@ fn toPending(batch: *Io.Batch, t: *Task, index: Index, operation: Io.Operation) 
     }
     batch.pending.tail = index;
     if (was_empty) {
-        // Held on this processor until the kernel has given everything back.
+        // Held on this processor until the task has taken everything back.
         t.pins += 1;
-        batch.userdata = t;
+        const held: Held = .{ .returned = .none };
+        held.keep(batch);
     }
 }
 
@@ -397,38 +478,28 @@ fn unuse(batch: *Io.Batch, index: Index) void {
     batch.unused.tail = index;
 }
 
-/// The batch has nothing pending: let go of its task.
-fn release(batch: *Io.Batch) void {
-    if (batch.pending.head != .none) return;
-    const t = ownerOf(batch) orelse return;
-    t.pins -= 1;
-    batch.userdata = null;
-}
-
-/// A completion from the kernel, on the batch's processor: the sink every
-/// processor's loop delivers batch completions to.
+/// A completion from the kernel, on the batch's processor, whichever thread
+/// holds it: the sink every processor's loop delivers batch completions to.
+/// The batch's task may be running its own code on another thread, so this
+/// writes the entry, which is the kernel holder's until the task takes it,
+/// and the batch's word, which only the runtime reads; no list.
 pub fn completed(context: *anyopaque, token: pending.Token, outcome: pending.Outcome) void {
     _ = context;
     const batch = token.batch();
     const index: Index = .fromIndex(token.index());
-    const w = Waiter.on(ownerOf(batch).?, batch);
-    const where: Where = if (w) |x| x.where else .complete;
-    const entry = batch.storage[index.toIndex()].pending;
-    Scheduler.processor().?.release(perform.descriptorOf(.{ .io = pending.unpack(&entry) }).?);
-    removePending(batch, index);
-    switch (outcome) {
-        .result => |result| complete(batch, index, result),
-        .canceled => switch (where) {
-            .to_submitted => resubmit(batch, index, pending.unpack(&entry)),
-            .to_unused => unuse(batch, index),
-            .complete => complete(batch, index, closedUnder(entry.tag)),
+    const entry = token.pending();
+    Scheduler.processor().?.release(perform.descriptorOf(.{ .io = pending.unpack(entry) }).?);
+    switch (Held.of(batch)) {
+        .waiter => |w| {
+            pending.finish(entry, outcome, w.returned);
+            w.returned = index;
+            w.arrived();
         },
-    }
-    release(batch);
-    const waiter = w orelse return;
-    switch (waiter.parked orelse return) {
-        .any => if (ready(batch)) waiter.wake(.completed),
-        .empty => if (batch.pending.head == .none) waiter.wake(.completed),
+        .returned => |last| {
+            pending.finish(entry, outcome, last);
+            const held: Held = .{ .returned = index };
+            held.keep(batch);
+        },
     }
 }
 
