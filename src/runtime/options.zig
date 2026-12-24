@@ -79,8 +79,6 @@ pub const Options = struct {
     zero_copy_min: ?aegis.units.Bytes(usize) = null,
     /// Sparse fixed-buffer pools per ring, reserved at init.
     registered_pools: u16 = 64,
-    /// Linux: worker n on CPU n.
-    pin_workers: bool = false,
     /// The monitor thread: stall reports, and on epoll, kqueue and IOCP,
     /// handoff of a processor whose task runs its own code or sits in a
     /// blocking call past `handoff_after`. null: on when there are workers
