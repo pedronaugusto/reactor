@@ -305,7 +305,7 @@ test "native: a registered pool uses fixed reads and writes and unregisters afte
 test "native: explicitly requested SQPOLL stays enabled and wakes after idle" {
     if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var loop: Loop = undefined;
-    loop.init(testing.allocator, .{ .backend = .io_uring, .max_ops = 8, .sqpoll = .{ .idle_ms = 1 } }) catch |err| switch (err) {
+    loop.init(testing.allocator, .{ .backend = .io_uring, .max_ops = 8, .sqpoll = .{ .idle = .literal("1ms") } }) catch |err| switch (err) {
         error.BackendUnavailable => return error.SkipZigTest,
         else => return err,
     };
@@ -947,7 +947,7 @@ test "native: SQPOLL close captures published fixed-file references before unreg
     var kept = try Loop.Kept.init(testing.allocator);
     defer kept.deinit(testing.allocator);
     var loop: Loop = undefined;
-    loop.init(testing.allocator, .{ .backend = .io_uring, .max_ops = 8, .sqpoll = .{ .idle_ms = 1 }, .kept = &kept }) catch |err| switch (err) {
+    loop.init(testing.allocator, .{ .backend = .io_uring, .max_ops = 8, .sqpoll = .{ .idle = .literal("1ms") }, .kept = &kept }) catch |err| switch (err) {
         error.BackendUnavailable => return error.SkipZigTest,
         else => return err,
     };

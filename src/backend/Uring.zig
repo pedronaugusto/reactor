@@ -272,7 +272,7 @@ fn setup(options: Options, features: *Features, taskrun_flag: *bool) InitError!l
         if (t.defer_taskrun and !want_defer) continue;
         var params = std.mem.zeroInit(linux.io_uring_params, .{
             .flags = (if (options.sqpoll) |polling| linux.IORING_SETUP_SQPOLL | linux.IORING_SETUP_SUBMIT_ALL | @as(u32, if (polling.cpu != null) linux.IORING_SETUP_SQ_AFF else 0) else t.flags) | linux.IORING_SETUP_CQSIZE | @as(u32, if (options.disabled) linux.IORING_SETUP_R_DISABLED else 0),
-            .sq_thread_idle = if (options.sqpoll) |polling| polling.idle_ms else 0,
+            .sq_thread_idle = if (options.sqpoll) |polling| polling.idle.raw() else 0, // c-os-boundary: the kernel's ring parameters
             .sq_thread_cpu = if (options.sqpoll) |polling| polling.cpu orelse 0 else 0,
             .cq_entries = options.completions,
         });

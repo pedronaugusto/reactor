@@ -40,7 +40,15 @@ pub const Linked = struct {
     }
 };
 
-pub const SqPoll = struct { idle_ms: u32 = 1000, cpu: ?u32 = null };
+/// The kernel thread that takes an io_uring loop's submissions, so that the
+/// loop makes no call for them.
+pub const SqPoll = struct {
+    /// How long the thread looks for submissions before it sleeps, in the
+    /// kernel's own unit. Zero is the kernel's choice, a second.
+    idle: aegis.units.Duration(.millisecond, u32) = .literal("1s"),
+    /// The CPU the thread runs on; null: any.
+    cpu: ?u32 = null,
+};
 
 pub const Kind = union(enum) {
     /// Every `Io.Operation`: net and file reads and writes, device control.

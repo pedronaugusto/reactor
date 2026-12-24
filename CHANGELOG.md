@@ -11,6 +11,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `Runtime.start`, `Runtime.stop` and `Runtime.StartError` are gone: `Runtime.init` starts the runtime, so its `io()` works when `init` returns, `Runtime.deinit` stops and joins its threads, and `Runtime.InitError` names every failure. A failed `init` undoes itself and leaves nothing to `deinit`. Delete the `start` after `init`, and the `stop` before `deinit`.
 - `concurrentWith` is `concurrent(io, function, args, options)`, its options last: write `reactor.concurrentWith(io, options, f, args)` as `reactor.concurrent(io, f, args, options)`.
 - `net.pipe.readPipeWithin` is `net.pipe.readPipe`, and takes an `Io.Timeout`, as every other wait does; its errors are `net.pipe.ReadPipeError`. Write `readPipeWithin(io, pipe, buffer, span)` as `readPipe(io, pipe, buffer, .{ .duration = .{ .raw = span, .clock = .awake } })`, or give a deadline.
+- `Loop.SqPoll.idle_ms` is `Loop.SqPoll.idle`, an aegis `units.Duration` of milliseconds, where it was a bare `u32`: write `.idle_ms = 500` as `.idle = .literal("500ms")`, in `Loop.Options.sqpoll` and `Runtime.Options.sqpoll`.
 - `net.Receiver.Pool.lengths` and a receive group's `ring` are gone: nothing read them.
 
 ### Added
