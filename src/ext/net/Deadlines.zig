@@ -3,7 +3,8 @@
 //!
 //! On a runtime each operation carries its own deadline into the kernel
 //! (`operateTimeout`, which never returns while the kernel holds the
-//! buffer). Any other `Io` cannot always bound an operation itself
+//! buffer); a thread outside it has the runtime bound it the same, its write
+//! kept to what a socket with room takes at once. Any other `Io` cannot always bound an operation itself
 //! (`Io.Threaded` refuses a timed read or write on Windows, and on POSIX a
 //! timed write waits only for the socket to take bytes, then blocks in
 //! `sendmsg` while the peer keeps its window shut), so there the operation
@@ -23,6 +24,7 @@ const std = @import("std");
 const Io = std.Io;
 
 const native = @import("../native.zig");
+const Core = @import("../../runtime/Core.zig");
 const abort = @import("abort.zig").abort;
 const timeout = @import("../../ops/timeout.zig");
 const system = @import("system.zig");
@@ -69,9 +71,9 @@ pub const Watch = struct {
 };
 
 /// `Timeout` when the deadline ended the operation, or one fired before on
-/// the target. `ConcurrencyUnavailable` off a runtime when no task could be
-/// had to run the operation in and it is none the calling thread can bound:
-/// it was not started.
+/// the target. `ConcurrencyUnavailable` when nothing could bound the
+/// operation, and it was not started: no task could be had to run it in, and
+/// it is none the `Io` or the calling thread can bound.
 pub const OperateError = Io.Cancelable || error{ Timeout, ConcurrencyUnavailable };
 
 /// One operation on `w`'s target, ended at `deadline`: `Timeout` when the
@@ -88,14 +90,22 @@ pub const OperateError = Io.Cancelable || error{ Timeout, ConcurrencyUnavailable
 /// `ConcurrencyUnavailable` before it starts, never run unbounded.
 pub fn operate(io: Io, w: *Watch, operation: Io.Operation, deadline: Io.Clock.Timestamp) OperateError!Io.Operation.Result {
     if (w.fired.raised(.acquire)) return error.Timeout;
-    if (native.runtimeOf(io) != null) {
-        return io.operateTimeout(operation, .{ .deadline = deadline }) catch |err| switch (err) {
+    if (native.runtimeOf(io)) |core| {
+        // On a thread outside the runtime std's own code may run it.
+        var first: [1][]const u8 = undefined;
+        const asked = if (onTask(core)) operation else piece(operation, &first);
+        if (io.operateTimeout(asked, .{ .deadline = deadline })) |result| return result else |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            error.Timeout => return w.expire(io),
+            // No evented form. Device control runs unbounded, as std's does;
+            // a call on a handle opened for synchronous ones is raced, its
+            // cancel ending it on its lane.
+            error.ConcurrencyUnavailable => if (operation == .device_io_control) return io.operate(operation),
+        }
+        return timeout.race(io, operation, .{ .deadline = deadline }) catch |err| switch (err) {
             error.Canceled => error.Canceled,
-            // Device control has no evented form: unbounded, as std's.
-            error.ConcurrencyUnavailable => io.operate(operation),
-            error.Timeout => {
-                return w.expire(io);
-            },
+            error.ConcurrencyUnavailable => error.ConcurrencyUnavailable,
+            error.Timeout => w.expire(io),
         };
     }
     return timeout.race(io, operation, .{ .deadline = deadline }) catch |err| switch (err) {
@@ -105,12 +115,31 @@ pub fn operate(io: Io, w: *Watch, operation: Io.Operation, deadline: Io.Clock.Ti
     };
 }
 
+/// Whether the caller is one of `core`'s tasks, read as a call in.
+fn onTask(core: *Core) bool {
+    const entered = native.enter();
+    defer native.leave(entered);
+    return native.taskRuntime(core);
+}
+
 /// The most a write sends with no task to race it in, where the `Io`
 /// bounds it: a socket reported writable takes this much at once on every
 /// system reactor targets (at least `SO_SNDLOWAT`'s 2048 bytes on Darwin
 /// and the BSDs; on Linux one segment, which a send that saw room is never
 /// held for), so the send after the wait cannot block.
 const alone_write_max = 1024;
+
+/// `operation`, a write cut to `alone_write_max` bytes, held in `first`.
+fn piece(operation: Io.Operation, first: *[1][]const u8) Io.Operation {
+    switch (operation) {
+        .net_write => |o| {
+            const chunk = system.firstChunk(o);
+            first[0] = chunk[0..@min(chunk.len, alone_write_max)];
+            return .{ .net_write = .{ .socket_handle = o.socket_handle, .data = first, .control = o.control } };
+        },
+        else => return operation,
+    }
+}
 
 /// `operation` with no task to race it in: bounded by the `Io` itself
 /// (`operateTimeout`, a write capped at `alone_write_max`), which keeps an
@@ -119,15 +148,7 @@ const alone_write_max = 1024;
 /// bounded on the calling thread (`system/bounded.zig`).
 fn alone(io: Io, w: *Watch, operation: Io.Operation, deadline: Io.Clock.Timestamp) OperateError!Io.Operation.Result {
     var first: [1][]const u8 = undefined;
-    const asked: Io.Operation = switch (operation) {
-        .net_write => |o| capped: {
-            first[0] = system.firstChunk(o);
-            first[0] = first[0][0..@min(first[0].len, alone_write_max)];
-            break :capped .{ .net_write = .{ .socket_handle = o.socket_handle, .data = &first, .control = o.control } };
-        },
-        else => operation,
-    };
-    if (io.operateTimeout(asked, .{ .deadline = deadline })) |result| return result else |err| switch (err) {
+    if (io.operateTimeout(piece(operation, &first), .{ .deadline = deadline })) |result| return result else |err| switch (err) {
         error.Canceled => return error.Canceled,
         error.Timeout => return w.expire(io),
         error.ConcurrencyUnavailable => {},

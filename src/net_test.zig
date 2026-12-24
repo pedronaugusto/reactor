@@ -395,6 +395,27 @@ test "with no task to spare, a large write to a peer that stops reading ends at 
     try largeWrite(base, unbounding.io());
 }
 
+fn readOutside(io: Io, out: *anyerror!void) void {
+    out.* = streamRead(io, io);
+}
+
+fn writeOutside(io: Io, out: *anyerror!void) void {
+    out.* = largeWrite(io, io);
+}
+
+test "a deadline of a thread outside the runtime ends its read and its write on a runtime's Io" {
+    if (!@import("Scheduler.zig").supported) return error.SkipZigTest;
+    var r: reactor.Runtime = undefined;
+    try r.init(testing.allocator, .{ .workers = 1, .max_tasks = 64, .stack_size = .fromRaw(256 << 10) });
+    defer r.deinit();
+    inline for (.{ readOutside, writeOutside }) |run| {
+        var result: anyerror!void = error.TestUnexpectedResult;
+        const thread = try std.Thread.spawn(.{}, run, .{ r.io(), &result });
+        thread.join();
+        try result;
+    }
+}
+
 test "a deadline ends a receive on a datagram socket no one sends to" {
     // A datagram socket has no connection a shutdown could end, so the
     // deadline ends the receive itself.

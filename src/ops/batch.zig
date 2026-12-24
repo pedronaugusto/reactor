@@ -230,6 +230,20 @@ pub fn awaitEach(io: Io, batch: *Io.Batch) Io.Cancelable!void {
     batch.submitted = .{ .head = .none, .tail = .none };
 }
 
+/// The one operation submitted; null when there are several, or none.
+pub fn only(batch: *const Io.Batch) ?Io.Operation {
+    const index = batch.submitted.head;
+    if (index == .none or index != batch.submitted.tail) return null;
+    return batch.storage[index.toIndex()].submission.operation;
+}
+
+/// `only`'s operation, run by the caller, has ended with `result`.
+pub fn completeOnly(batch: *Io.Batch, result: Io.Operation.Result) void {
+    const index = batch.submitted.head;
+    batch.submitted = .{ .head = .none, .tail = .none };
+    complete(batch, index, result);
+}
+
 pub fn cancel(borrowed: Io, batch: *Io.Batch) void {
     _ = Scheduler.current() orelse return borrowed.vtable.batchCancel(borrowed.userdata, batch);
     if (batch.pending.head != .none) drainAll(batch, .to_unused);
@@ -246,7 +260,7 @@ fn takeBack(batch: *Io.Batch, err: anytype) @TypeOf(err) {
 }
 
 /// Nothing submitted and nothing pending: an await has nothing to do.
-fn idle(batch: *const Io.Batch) bool {
+pub fn idle(batch: *const Io.Batch) bool {
     return batch.submitted.head == .none and batch.pending.head == .none;
 }
 

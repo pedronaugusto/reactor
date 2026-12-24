@@ -356,9 +356,13 @@ fn batchAwaitAsync(userdata: ?*anyopaque, b: *Io.Batch) Io.Cancelable!void {
 fn batchAwaitConcurrent(userdata: ?*anyopaque, b: *Io.Batch, timeout: Io.Timeout) Io.Batch.AwaitConcurrentError!void {
     const r = Core.of(userdata);
     if (outsideOnPorts(r)) {
-        // Each operation runs to its end: no deadline can be kept.
-        if (timeout != .none) return error.ConcurrencyUnavailable;
-        return batch.awaitEach(r.io(), b);
+        if (timeout == .none) return batch.awaitEach(r.io(), b);
+        // Under a timeout one that waits would keep the others from starting:
+        // the batch's only operation, or none.
+        if (batch.idle(b)) return;
+        const operation = batch.only(b) orelse return error.ConcurrencyUnavailable;
+        batch.completeOnly(b, try io_ops.operateOutside(r, operation, timeout));
+        return;
     }
     return batch.awaitConcurrent(r.lanes.borrowedIo(), b, timeout);
 }

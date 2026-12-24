@@ -43,6 +43,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On epoll a wait on a descriptor waited on before and closed with a plain `close` is ready, as on every other backend, where its number is nobody's or a regular file's by then: it stopped the program in a safe build.
 - On epoll a connect to a Unix socket whose listener has a full backlog waits for room, cancelably, as on io_uring and `Io.Threaded`; it failed with `Unexpected`. A `Loop`'s own `connect` operation there ends in `WouldBlock`.
 - On epoll and kqueue tasks on several processors may read one pipe or terminal opened in blocking mode: the one that finds another took the bytes waits again. It read all the same, and held its processor's thread in the kernel, out of its cancel's reach, until more came.
+- On Windows `Io.operateTimeout` on a runtime's `Io` keeps its timeout for a thread outside the runtime, which was refused with `ConcurrencyUnavailable`.
+- An operation under `net.Deadlines` from a thread outside the runtime ends at its deadline: on Windows it ran with none, and elsewhere a write could wait past it for a peer that had stopped reading.
 - On Linux a `Runtime.init` refused for memory frees its processors when the table of its open files is what could not be allocated.
 
 ## [0.10.4] - 2026-12-22

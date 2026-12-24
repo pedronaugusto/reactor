@@ -113,6 +113,27 @@ pub fn operate(userdata: ?*anyopaque, operation: Io.Operation) Io.Cancelable!Io.
     return o.backend.result.io;
 }
 
+/// On IOCP, from a thread outside the runtime: `operation` run on a
+/// processor and ended at `timeout`. `ConcurrencyUnavailable` for what has no
+/// evented form (a handle opened for synchronous calls): not started, as a
+/// task's batch refuses it.
+pub fn operateOutside(r: *Core, operation: Io.Operation, timeout: Io.Timeout) (Io.ConcurrentError || Io.Timeout.Error)!Io.Operation.Result {
+    const evented = switch (operation) {
+        .device_io_control => |d| deviceOverlapped(d),
+        .file_read_streaming => |f| !fileOnLane(r, f.file),
+        .file_write_streaming => |f| !fileOnLane(r, f.file),
+        else => true,
+    };
+    if (!evented) return error.ConcurrencyUnavailable;
+    const p = elsewhere(r);
+    var o: Loop.Op = .{ .backend = .{ .kind = .{ .io = operation } } };
+    perform.runElsewhere(p, &o, perform.deadline(p, timeout)) catch |err| return switch (err) {
+        error.Timeout => error.Timeout,
+        error.SystemResources => failure(operation),
+    };
+    return o.backend.result.io;
+}
+
 fn deviceOverlapped(d: Io.Operation.DeviceIoControl) bool {
     if (builtin.target.os.tag != .windows) return false;
     return d.file.flags.nonblocking;
