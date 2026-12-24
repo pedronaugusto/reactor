@@ -56,12 +56,12 @@ kept: if (builtin.target.os.tag == .linux) Loop.Kept else void,
 
 const home_stack_size = 256 << 10;
 
-/// Standard error, held by a task (which may move between threads) or a
-/// thread outside the runtime; its writer runs on the runtime's `Io`.
 /// An identity a lock is held by: a task's address, or a thread's id
 /// marked in its low bit; never dereferenced.
 pub const Holder = enum(usize) { none = 0, _ };
 
+/// Standard error, held by a task (which may move between threads) or a
+/// thread outside the runtime; its writer runs on the runtime's `Io`.
 pub const Stderr = struct {
     mutex: Io.Mutex = .init,
     /// Who holds it, so a holder may lock it again (`depth`).

@@ -38,11 +38,11 @@ native_state: if (builtin.target.os.tag == .linux) ?Native else void = if (built
 /// Where a buffer a runtime's ring provided goes back to.
 const Native = struct { group: *Groups.Group };
 
-/// Buffers of one length, all allocated at `init`, taken and given back
-/// from any thread without a lock.
 /// Receivers using a pool.
 const Receivers = aegis.units.Count(Receiver, u32);
 
+/// Buffers of one length, all allocated at `init`, taken and given back
+/// from any thread without a lock.
 pub const Pool = struct {
     memory: []u8,
     buffer_len: u32,

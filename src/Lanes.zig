@@ -231,7 +231,7 @@ borrowed: Io.Threaded,
 states: [count]State,
 pool: SlotPool,
 scratch: SlotPool,
-/// Where cancels of calls run; never awaited until `deinit`.
+/// Whether `prepare` has readied the executors to take calls.
 started: bool = false,
 capacity: u32 = 0,
 /// The most executor capacity admitted calls can hold.

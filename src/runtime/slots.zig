@@ -1,7 +1,7 @@
 //! The runtime's `std.Io.VTable`: every slot native where the kernel has
 //! an evented form, std's own code on a lane where a call may block, and
 //! std's own code borrowed on the worker where it never blocks and never
-//! calls back into its `Io` (vtable/route.zig).
+//! calls back into its `Io` (route.zig).
 const builtin = @import("builtin");
 const std = @import("std");
 const aegis = @import("aegis");

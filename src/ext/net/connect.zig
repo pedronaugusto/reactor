@@ -1,8 +1,8 @@
 //! A connection with a timeout on any `Io`. A runtime keeps the timeout
 //! itself: the connect is the kernel's, ended there at the deadline. Any
 //! other `Io` races the connect, as a task of its own, against a sleep,
-//! and cancels the loser; with no task to spare the connect runs on the
-//! caller unbounded, and the result says so. (`Io.Threaded` cannot be
+//! and cancels the loser; with no task to spare the connect is refused
+//! before it starts, as `ConcurrencyUnavailable`. (`Io.Threaded` cannot be
 //! given the timeout itself: Zig 0.17's panics on one.)
 const std = @import("std");
 const aegis = @import("aegis");

@@ -7,8 +7,9 @@
 //! point, costs no thread, and never holds the task's processor from its
 //! other tasks. Windows objects use native wait completion packets.
 //! A process on a system with no descriptor for it goes to the runtime's
-//! `wait` lane. Any other `Io` waits on the calling thread, in slices of
-//! `slice` so a cancel is seen between them.
+//! `wait` lane. Any other `Io` waits on the calling thread, through
+//! its concurrent batch where every member is a descriptor, else in slices
+//! of `slice` so a cancel is seen between them.
 const builtin = @import("builtin");
 const std = @import("std");
 const assert = aegis.assert.invariant;
@@ -328,7 +329,7 @@ fn descriptors(set: []const Waitable, out: *[max]Loop.Waitable, kind: ?backend.K
         for (set, out[0..set.len]) |m, *d| d.* = switch (m) {
             .readable => |h| .{ .readable = h },
             .writable => |h| .{ .writable = h },
-            .priority => unreachable, // unreachable: `waitFirst` refused it, as Windows has no priority events
+            .priority => unreachable, // unreachable: `readyFirst` refused it, as Windows has no priority events
             .process => |p| .{ .object = p.watch },
             .wake => |w| .{ .object = w.object() },
             .object => |h| .{ .object = h },
@@ -510,7 +511,7 @@ fn onceWindows(io: Io, set: []const Waitable, limit: poll.Millis) WaitError!?usi
     var sockets = false;
     for (set, 0..) |m, i| switch (m) {
         .readable, .writable => sockets = true,
-        .priority => unreachable, // unreachable: `waitFirst` refused it, as Windows has no priority events
+        .priority => unreachable, // unreachable: `readyFirst` refused it, as Windows has no priority events
         .process => |p| {
             handles[n] = p.watch;
             map[n] = i;
@@ -535,7 +536,7 @@ fn onceWindows(io: Io, set: []const Waitable, limit: poll.Millis) WaitError!?usi
     if (sockets) for (set, 0..) |m, i| switch (m) {
         .readable => |h| if (try socketReady(io, h, .readable)) return i,
         .writable => |h| if (try socketReady(io, h, .writable)) return i,
-        .priority => unreachable, // unreachable: `waitFirst` refused it, as Windows has no priority events
+        .priority => unreachable, // unreachable: `readyFirst` refused it, as Windows has no priority events
         .process => |p| if (win32.WaitForSingleObject(p.watch, 0) == win32.wait_object_0) return i,
         .object => |h| if (win32.WaitForSingleObject(h, 0) == win32.wait_object_0) return i,
         .overlapped => |o| if (win32.WaitForSingleObject(o.event, 0) == win32.wait_object_0) return i,

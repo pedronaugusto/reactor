@@ -497,8 +497,8 @@ pub fn completionKey() error{Unsupported}!usize {
     return backends.Iocp.key();
 }
 
-/// Windows, with `Options.port`: delivers the completions in `entries`, the
-/// including Job notifications. Pass every entry from the shared port;
+/// Windows, with `Options.port`: delivers the completions in `entries`, Job
+/// notifications included. Pass every entry from the shared port;
 /// entries belonging to the host are ignored. Delivers them as
 /// `run` would (callbacks run, or queued for `reap`). Returns how many.
 pub fn complete(l: *Loop, entries: []const PortEntry) u32 {
