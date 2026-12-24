@@ -36,12 +36,14 @@ defer runtime.deinit();
 const io = runtime.io();
 
 // Plain std.Io code: a thousand tasks, each a stack of its own, none a
-// thread.
-var total: std.atomic.Value(u64) = .init(0);
+// thread, each with a result of its own to write.
+var squares: [1000]u64 = undefined;
 var group: std.Io.Group = .init;
-for (0..1000) |i| group.async(io, work, .{ io, i, &total });
+for (&squares, 0..) |*square, i| group.async(io, work, .{ io, i, square });
 try group.await(io);
-std.debug.assert(total.load(.monotonic) == 1000 * 999 / 2);
+var total: u64 = 0;
+for (squares) |square| total += square;
+std.debug.assert(total == 332_833_500);
 ```
 <!-- END GENERATED -->
 
