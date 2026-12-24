@@ -50,6 +50,20 @@ pub fn failure(code: c_int) Error {
 }
 pub const Result = struct { count: usize, canonical: ?Io.net.HostName = null };
 
+/// The canonical name a lookup gave, as UTF-8 in `buffer`; null for one that
+/// does not fit there (std's own conversion takes the room for granted) or is
+/// no host name.
+pub fn canonicalIn(buffer: *[254]u8, text: []const u16) ?Io.net.HostName {
+    var points: std.unicode.Utf16LeIterator = .init(text);
+    var len: usize = 0;
+    while (points.nextCodepoint() catch return null) |point| {
+        const size = std.unicode.utf8CodepointSequenceLength(point) catch return null;
+        if (size > buffer.len - len) return null;
+        len += std.unicode.utf8Encode(point, buffer[len..]) catch return null;
+    }
+    return Io.net.HostName.init(buffer[0..len]) catch null;
+}
+
 pub const Request = struct {
     overlapped: Overlapped = .{},
     handle: ?windows.HANDLE = null,
@@ -98,8 +112,7 @@ pub const Request = struct {
         var canonical: ?Io.net.HostName = null;
         while (item) |info| : (item = info.next) {
             if (canonical_buffer) |buffer| if (info.canonname) |text| if (canonical == null) {
-                const len = std.unicode.utf16LeToUtf8(buffer, std.mem.sliceTo(text, 0)) catch 0;
-                if (len != 0) canonical = Io.net.HostName.init(buffer[0..len]) catch null;
+                canonical = canonicalIn(buffer, std.mem.sliceTo(text, 0));
             };
             if (n == out.len) break;
             if (info.family != 2 and info.family != 23) continue;

@@ -62,6 +62,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A thread that waits through a runtime's `Io` on a mutex, or on anything else over a futex, and is canceled as a wake reaches it, is woken, and the cancel comes at its next cancelation point, as for a task. It left with the wake, and the next waiter slept on with the mutex free.
 - On io_uring, a file or directory opened, created or looked at by a name longer than the file system takes is `NameTooLong`, as on `Io.Threaded`; it was `Unexpected`.
 - A lookup over DNS of a name asked for as given only after the search domains reports `NameServerFailure` where a server had no usable answer for one of those: it said `UnknownHostName`, as if a retry could find nothing.
+- On Windows, a lookup whose canonical name is longer than `canonical_name_buffer` gives its addresses with no canonical name; the name was written past the buffer's end.
 
 ## [0.10.4] - 2026-12-22
 

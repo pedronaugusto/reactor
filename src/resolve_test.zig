@@ -89,6 +89,19 @@ test "getaddrinfo's and Winsock's codes are named as std names a lookup's failur
     }
 }
 
+test "Winsock's canonical name is taken where it fits the caller's buffer, and is none where it does not" {
+    const lookup_windows = @import("sys/lookup_windows.zig");
+    var buffer: [254]u8 = undefined;
+    const name = std.unicode.utf8ToUtf16LeStringLiteral("canonical.example");
+    try testing.expectEqualStrings("canonical.example", lookup_windows.canonicalIn(&buffer, name).?.bytes);
+    const long: [300]u16 = @splat('a');
+    try testing.expect(lookup_windows.canonicalIn(&buffer, &long) == null);
+    // Three bytes of UTF-8 each: more than fit, though their number does.
+    const wide: [100]u16 = @splat(0x4e2d);
+    try testing.expect(lookup_windows.canonicalIn(&buffer, &wide) == null);
+    try testing.expect(lookup_windows.canonicalIn(&buffer, &.{}) == null);
+}
+
 test "resolv.conf absent means the local server; there but unreadable, or a cancel, is said so" {
     if (@import("builtin").target.os.tag == .windows) return error.SkipZigTest;
     const FaultIo = shakedown.FaultIo;
