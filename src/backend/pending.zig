@@ -164,9 +164,9 @@ fn lastWord(p: *Pending) *usize {
     return &p.userdata[p.userdata.len - 1];
 }
 
-/// Windows: the backend's record of the call while the kernel holds it.
+/// The backend's own word for the operation while the kernel holds it: where
+/// it finds the operation in a table of its own, to cancel it.
 pub fn backendWord(p: *Pending) *usize {
-    comptime assert(is_windows, "is_windows");
     return lastWord(p);
 }
 

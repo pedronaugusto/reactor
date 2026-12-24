@@ -12,8 +12,9 @@
 //! A completion's `user_data` is a `Key`: a tag in its three low bits, and
 //! the key of what it names in the ring's table (`targets`), never an
 //! address. A completion whose key names nothing now (freed since, or never
-//! given) is refused and counted (`targets.stale`), not followed. A batch
-//! operation's is its token, an integer the batch's table checks.
+//! given) is refused and counted (`targets.stale`), not followed. A batch's
+//! operation keeps its key in its own entry (`pending.backendWord`), by which
+//! it is canceled.
 const Uring = @This();
 
 const std = @import("std");
@@ -695,6 +696,7 @@ fn readinessOnly(operation: Io.Operation) ?u32 {
 pub fn submitPending(u: *Uring, token: pending.Token, operation: Io.Operation) error{ SystemResources, Unexpected }!void {
     const ready = readinessOnly(operation);
     const data = u.register(if (ready == null) .batch else .batch_ready, .{ .batch = .{ .token = token } }) orelse return error.SystemResources;
+    pending.backendWord(token.pending()).* = @intCast(data); // safe: a word is 64 bits here (`pending.Ended`)
     u.active += 1;
     const sqe = u.entry();
     if (ready) |events| {
@@ -720,8 +722,10 @@ pub fn submitPending(u: *Uring, token: pending.Token, operation: Io.Operation) e
 /// readiness completion posted already is past the kernel's reach, and the
 /// call it leads to may find nothing.
 pub fn cancelPending(u: *Uring, token: pending.Token) void {
-    const data = u.keyOf(token) orelse return;
-    u.targets.at(Key.of(data).slot()).?.batch.canceled = true;
+    const data: u64 = pending.backendWord(token.pending()).*;
+    const held = u.targets.at(Key.of(data).slot()) orelse aegis.assert.never("the ring holds an operation that is canceled");
+    assert(held.batch.token.eql(token), "held.batch.token.eql(token)");
+    held.batch.canceled = true;
     const sqe = u.entry();
     sqe.prep_cancel(data, 0);
     sqe.flags |= linux.IOSQE_CQE_SKIP_SUCCESS;
@@ -911,18 +915,6 @@ fn batchOf(u: *Uring, data: u64) ?Target.Batched {
     if (target != .batch) return null;
     u.release(data);
     return target.batch;
-}
-
-/// The key under which the ring holds `token`'s operation, or null when it
-/// holds none: a cancel is rare, so the table is searched for it.
-fn keyOf(u: *Uring, token: pending.Token) ?u64 {
-    const found = u.targets.find(token, struct {
-        fn holds(wanted: pending.Token, target: Target) bool {
-            return target == .batch and target.batch.token.eql(wanted);
-        }
-    }.holds) orelse return null;
-    const tag: Tag = if (readinessOnly(pending.unpack(token.pending())) == null) .batch else .batch_ready;
-    return @bitCast(Key{ .tag = tag, .generation = found.generation, .index = found.index });
 }
 
 /// The operation `data` names, or null when it names nothing now or names

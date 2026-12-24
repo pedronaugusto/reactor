@@ -670,6 +670,54 @@ test "a batch's receive canceled once its readiness is posted ends canceled, tho
     }
 }
 
+test "a cancel of one of many operations the ring holds for a batch ends that one alone" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    const linux = std.os.linux;
+    const Loop = @import("Loop.zig");
+    const loop_internal = @import("loop/internal.zig");
+    const pending = @import("backend/pending.zig");
+    const count = 32;
+    const Ended = struct {
+        canceled: [count]bool = @splat(false),
+        others: u32 = 0,
+        fn take(context: *anyopaque, token: pending.Token, outcome: pending.Outcome) void {
+            const ended: *@This() = @ptrCast(@alignCast(context)); // safe: the sink's own context
+            if (outcome == .canceled) ended.canceled[token.index()] = true else ended.others += 1;
+        }
+    };
+    var loop: Loop = undefined;
+    loop.init(testing.allocator, .{ .backend = .io_uring, .max_ops = count }) catch |err| switch (err) {
+        error.BackendUnavailable => return error.SkipZigTest,
+        else => |e| return e,
+    };
+    defer loop.deinit();
+    var ended: Ended = .{};
+    loop_internal.setBatchSink(&loop, .{ .context = &ended, .complete = Ended.take });
+    var sockets: [2]posix.fd_t = undefined;
+    try testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &sockets)));
+    defer closeAll(&sockets);
+    var bytes: [count][1]u8 = undefined;
+    var data: [count][1][]u8 = undefined;
+    var storage: [count]Io.Operation.Storage = undefined;
+    var batch: Io.Batch = .init(&storage);
+    for (&storage, &data, &bytes, 0..) |*entry, *d, *byte, i| {
+        d.* = .{byte};
+        const read: Io.Operation = .{ .net_read = .{ .socket_handle = sockets[0], .data = d } };
+        entry.* = .{ .pending = .{ .node = .{ .prev = .none, .next = .none }, .tag = .net_read, .userdata = undefined } };
+        pending.pack(&entry.pending, read);
+        try testing.expect(try loop_internal.submitPending(&loop, .of(&batch, @intCast(i)), read) == null);
+    }
+    _ = try loop.run(.nowait);
+    // The odd ones first, then the rest.
+    for ([_]usize{ 1, 0 }) |from| {
+        var i = from;
+        while (i < count) : (i += 2) loop_internal.cancelPending(&loop, .of(&batch, @intCast(i)));
+        while (loop.in_flight > from * count / 2) _ = try loop.run(.once);
+        for (ended.canceled, 0..) |canceled, at| try testing.expectEqual(from == 0 or at % 2 == 1, canceled);
+    }
+    try testing.expectEqual(@as(u32, 0), ended.others);
+}
+
 test "provided buffer pools register while the workers adopt their rings" {
     if (builtin.target.os.tag != .linux or !supported) return error.SkipZigTest;
     for (0..16) |_| {

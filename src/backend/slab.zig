@@ -108,16 +108,6 @@ pub fn Slab(comptime T: type, comptime Generation: type) type {
             return true;
         }
 
-        /// The key of the first value `matches` takes, or null: a search
-        /// of every slot used, for what is looked up rarely.
-        pub fn find(s: *const Self, context: anytype, comptime matches: fn (@TypeOf(context), T) bool) ?Key {
-            for (s.slots[0..s.used], 0..) |slot, i| {
-                const value = slot.value orelse continue;
-                if (matches(context, value)) return .{ .index = @intCast(i), .generation = slot.generation };
-            }
-            return null;
-        }
-
         /// Slots taken.
         pub fn count(s: *const Self) u32 {
             var n: u32 = 0;
@@ -175,10 +165,4 @@ test "slots are used from the front, a freed one before a fresh one" {
     _ = s.put(3).?;
     try testing.expectEqual(@as(u32, 2), s.used);
     try testing.expectEqual(@as(u32, 2), s.count());
-    const found = s.find(@as(u32, 2), struct {
-        fn is(wanted: u32, value: u32) bool {
-            return value == wanted;
-        }
-    }.is).?;
-    try testing.expectEqual(@as(?u32, 2), s.get(found));
 }
