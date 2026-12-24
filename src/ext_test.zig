@@ -273,6 +273,26 @@ test "a watch on a process that is going wakes at its end, and not at another ch
     _ = try watched.wait(io);
 }
 
+test "a wait on several processes reports none whose end is announced before it can be reaped" {
+    if (!is_bsd) return error.SkipZigTest;
+    const io = testing.io;
+    var child = try spawnSleeper(io, "5");
+    // Each watch says its process is over, as a kqueue does a moment early,
+    // while the child runs on.
+    const announced = [_][2]posix.fd_t{ try pipe(), try pipe() };
+    defer for (&announced) |*ends| closeAll(ends);
+    var watched: [announced.len]reactor.Process = undefined;
+    for (&watched, announced) |*p, ends| {
+        try testing.expect(posix.system.write(ends[1], "x", 1) == 1);
+        p.* = .{ .watch = .{ .descriptor = ends[0] }, .id = child.id.? };
+    }
+    const set = [_]reactor.Waitable{ .{ .process = &watched[0] }, .{ .process = &watched[1] } };
+    try testing.expectError(error.Timeout, reactor.waitAny(io, &set, ms(50)));
+    try endWithoutReaping(&child);
+    _ = try reactor.waitAny(io, &set, ms(10_000));
+    try testing.expect(reapNow(child.id.?));
+}
+
 // Signals.
 
 test "a signal reaches every listener that asked for it, and only those" {

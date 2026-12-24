@@ -255,21 +255,26 @@ fn hookedWake(io: Io, h: *const Wake.Hooked, deadline: Io.Timeout) WaitError!usi
 
 fn waitFirst(io: Io, set: []const Waitable, timeout: Io.Timeout) WaitError!usize {
     const deadline = timeout.toDeadline(io);
-    const index = try readyFirst(io, set, deadline);
-    if (!process.is_bsd) return index;
-    const p = switch (set[index]) {
-        .process => |p| p,
-        else => return index,
-    };
-    if (p.watch != .descriptor or process.endedUnreaped(p.id) != .running) return index;
-    // A kqueue posts `NOTE_EXIT` as the process leaves, a moment before
-    // `waitid` reports it: the wait goes on, for the `SIGCHLD` that follows.
-    var going: Process = .{ .watch = process.exiting(p.id) catch return index, .id = p.id };
-    defer going.close(io);
+    if (!process.is_bsd) return readyFirst(io, set, deadline);
+    // A kqueue posts `NOTE_EXIT` as a process leaves, a moment before
+    // `waitid` reports it: the wait goes on, for the `SIGCHLD` that follows
+    // that member's end, whichever members leave meanwhile.
     var members: [max]Waitable = undefined;
     @memcpy(members[0..set.len], set);
-    members[index] = .{ .process = &going };
-    return readyFirst(io, members[0..set.len], deadline);
+    var leaving: [max]Process = undefined;
+    var n: usize = 0;
+    defer for (leaving[0..n]) |*p| p.close(io);
+    while (true) {
+        const index = try readyFirst(io, members[0..set.len], deadline);
+        const p = switch (members[index]) {
+            .process => |p| p,
+            else => return index,
+        };
+        if (p.watch != .descriptor or process.endedUnreaped(p.id) != .running) return index;
+        leaving[n] = .{ .watch = process.exiting(p.id) catch return index, .id = p.id };
+        members[index] = .{ .process = &leaving[n] };
+        n += 1;
+    }
 }
 
 /// The lowest index of a member that is ready, as its watch says.
