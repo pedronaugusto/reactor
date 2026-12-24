@@ -48,6 +48,7 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/backend/Uring.zig",
         "src/backend/uring/results.zig",
         "src/backend/uring/scratch.zig",
+        "src/backend/uring/vectors.zig",
         "src/backend/Iocp.zig",
         "src/backend/iocp/results.zig",
         "src/backend/iocp/scratch.zig",
