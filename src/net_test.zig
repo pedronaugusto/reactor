@@ -738,6 +738,7 @@ test "connectUnix reaches a listener, and names a refused connect and a missing 
         defer listener.close(io);
         var stream = try net.connectUnix(io, &address);
         defer stream.deinit(io);
+        try expectNotInherited(stream.borrow().socket.handle);
         var buffer: [16]u8 = undefined;
         var writer = stream.borrow().writer(io, &buffer);
         try writer.interface.writeAll("hello");
@@ -748,6 +749,18 @@ test "connectUnix reaches a listener, and names a refused connect and a missing 
     }
     // The path a listener left behind, with nothing listening at it.
     try testing.expectError(error.ConnectionRefused, net.connectUnix(io, &address));
+}
+
+extern "kernel32" fn GetHandleInformation(handle: std.os.windows.HANDLE, flags: *u32) callconv(.winapi) std.os.windows.BOOL;
+
+/// That no process started from here inherits `socket`, on Windows, where a
+/// handle says so itself.
+fn expectNotInherited(socket: Io.net.Socket.Handle) !void {
+    if (comptime builtin.target.os.tag != .windows) return;
+    const handle_flag_inherit = 1;
+    var flags: u32 = 0;
+    try testing.expect(GetHandleInformation(socket, &flags) != .FALSE);
+    try testing.expectEqual(@as(u32, 0), flags & handle_flag_inherit);
 }
 
 test "a Unix socket connect on the runtime reaches its listener and carries bytes, on Windows' IOCP over AFD too" {
@@ -777,6 +790,7 @@ test "a Unix socket connect on the runtime reaches its listener and carries byte
     const io = r.io();
     var stream = try net.connectUnix(io, &address);
     defer stream.deinit(io);
+    try expectNotInherited(stream.borrow().socket.handle);
     var buffer: [16]u8 = undefined;
     var writer = stream.borrow().writer(io, &buffer);
     try writer.interface.writeAll("hello");

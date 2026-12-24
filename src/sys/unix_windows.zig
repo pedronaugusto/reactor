@@ -1,6 +1,6 @@
 //! A Unix stream socket connected through Winsock, as Git for Windows and
-//! every Winsock program connect one: `socket` and `connect` with the path
-//! as given. AFD driven directly (std 0.17's `Io.Threaded`) is refused by
+//! every Winsock program connect one: `WSASocketW` and `connect` with the
+//! path as given. AFD driven directly (std 0.17's `Io.Threaded`) is refused by
 //! the system in ways Winsock is not: the endpoint will not open in a
 //! process that has not used AF_UNIX through Winsock, and its unnamed bind
 //! fails once a listener is there. The handle is a socket std's streams
@@ -15,10 +15,16 @@ const Socket = windows.HANDLE;
 const invalid_socket: Socket = @ptrFromInt(std.math.maxInt(usize));
 
 extern "ws2_32" fn WSAStartup(version: u16, data: *anyopaque) callconv(.winapi) c_int;
-extern "ws2_32" fn socket(family: c_int, kind: c_int, protocol: c_int) callconv(.winapi) Socket;
+extern "ws2_32" fn WSASocketW(family: c_int, kind: c_int, protocol: c_int, info: ?*anyopaque, group: u32, flags: u32) callconv(.winapi) Socket;
 extern "ws2_32" fn connect(s: Socket, name: *const anyopaque, len: c_int) callconv(.winapi) c_int;
 extern "ws2_32" fn closesocket(s: Socket) callconv(.winapi) c_int;
 extern "ws2_32" fn WSAGetLastError() callconv(.winapi) c_int;
+
+/// `WSASocketW`'s flags: a socket as `socket` makes one, but no process this
+/// one starts inherits it, as none does any other socket of reactor's or
+/// std's. A child that did would keep the connection open past its close.
+const WSA_FLAG_OVERLAPPED = 0x01;
+const WSA_FLAG_NO_HANDLE_INHERIT = 0x80;
 
 /// Winsock started once for the process and left running: a socket made
 /// here outlives the call, and `WSACleanup` would reset it.
@@ -43,7 +49,7 @@ pub fn connectUnix(address: *const net.UnixAddress) net.UnixAddress.ConnectError
     if (address.path.len >= name.path.len) return error.FileNotFound;
     @memcpy(name.path[0..address.path.len], address.path);
     try start();
-    const handle = socket(ws2_32.AF.UNIX, ws2_32.SOCK.STREAM, 0);
+    const handle = WSASocketW(ws2_32.AF.UNIX, ws2_32.SOCK.STREAM, 0, null, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
     if (handle == invalid_socket) return switch (WSAGetLastError()) {
         10047 => error.AddressFamilyUnsupported, // WSAEAFNOSUPPORT
         10024 => error.ProcessFdQuotaExceeded, // WSAEMFILE
