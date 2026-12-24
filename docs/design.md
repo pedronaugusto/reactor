@@ -10,9 +10,9 @@ handoff a task runs on.
 ## Layers and state owners
 
 The production graph is enforced by [ci/layers.zig](../ci/layers.zig), lowest
-first: system calls; time and lanes; backends; loop; scheduler;
-operations; runtime; extensions; root facade. Test sources belong to no
-production layer. Each backend imports the common interface, never another
+first: the seam a test's `Io` answers raw calls through; system calls; time
+and lanes; backends; loop; scheduler; operations; runtime; extensions; root
+facade. Test sources belong to no production layer. Each backend imports the common interface, never another
 backend. The fake backend and virtual clock are test support.
 
 | State | Owner | Lifetime and thread rule |
@@ -471,7 +471,7 @@ is kept by this list and the tests rather than a checked rank.
 - **Work stealing with a budget by default** (tokio's and Go's shape; one hot connection must not starve its
   worker), `per_core` shared-nothing as an option.
 - **Backends:** io_uring, with epoll where io_uring is too old, missing or refused (Docker's default seccomp and
-  `kernel.io_uring_disabled` refuse it in common deployments); kqueue on macOS and the BSDs, one backend and no
+  `kernel.io_uring_disabled` refuse it in common deployments); kqueue on macOS, FreeBSD and NetBSD, one backend and no
   GCD threads; IOCP over AFD on Windows, where std's sockets already are AFD endpoints.
 - **Blocking calls run on lanes, never inline on a worker.** A refused lane call returns its refusal as an
   error, since running it inline would block the worker the lanes protect.

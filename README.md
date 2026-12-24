@@ -1,18 +1,19 @@
 # reactor
 
-reactor is an evented `std.Io` for Zig: every slot of the interface on the
-kernel's own completion queue, with stackful tasks on a work-stealing
-scheduler, and the loop under it usable alone. A program swaps `Io.Threaded`
-for `reactor.Runtime` and changes nothing else. A host that owns its loop (a
-frame loop, a job system) drives it without giving up a thread.
+reactor is an evented `std.Io` for Zig: sockets, timers, files and processes
+waited on through the kernel's own event queue, with stackful tasks on a
+work-stealing scheduler, and the loop under it usable alone. Every slot of the
+interface is there: a program swaps `Io.Threaded` for `reactor.Runtime` and
+changes nothing else. A host that owns its loop (a frame loop, a job system)
+drives it without giving up a thread.
 
 ## Install
 
 Requires Zig 0.17.1. Fetch with `zig fetch --save
 git+https://github.com/pedronaugusto/reactor`, then obtain the `reactor` module
 through `b.dependency` and add it to your executable's imports. reactor depends
-on std and [aegis](https://github.com/pedronaugusto/aegis), which depends on
-std alone and is fetched with it.
+on std, [aegis](https://github.com/pedronaugusto/aegis) and
+[shuttle](https://github.com/pedronaugusto/shuttle), which are fetched with it.
 
 ## Stability
 
@@ -82,25 +83,23 @@ allocate is refused with an error.
 ring for fixed file reads and writes. Keep the pool alive until its operations
 finish; `deinit` unregisters it on the ring owners before freeing memory.
 `zero_copy_min` explicitly enables SEND_ZC above a contiguous-send size.
-The default disables it: the hosted loopback measurements found it slower
-at every tested size. `sqpoll` explicitly requests a kernel polling thread;
-an unsupported request returns an error. Both options are Linux-specific.
+The default disables it: over loopback no size tried was faster with it.
+`sqpoll` explicitly requests a kernel polling thread; an unsupported request
+returns an error. Both options are Linux-specific.
 
 `workers` defaults to the logical CPUs less one, which work that computes
 needs, and on macOS to a quarter of them, at least one. Tasks that do little
 but wake one another, such as a client and a server in one runtime trading
-small messages, run faster on fewer threads: each exchange then crosses
+small messages, run faster on fewer threads: with many, each exchange crosses
 threads that sleep, and macOS's loopback costs the kernel more per message
-the more threads are in it (on 16 CPUs, 32 connections of 64-byte round trips
-ran 155k a second on 15 workers and 225k on 4). On Linux's io_uring such a
-benchmark scaled to 4 workers and held there. A host whose tasks are mostly
-arithmetic on macOS sets `workers` to the CPUs it has.
+the more threads are in it ([the design](docs/design.md#workers) has what was
+measured). A host whose tasks are mostly arithmetic on macOS sets `workers`
+to the CPUs it has.
 
 `measure_stacks` enables diagnostic painting for overall touched depth.
 `stats().parked_high_water` is retained across task release;
 `stack_high_water` is available with painting enabled. Profiling commits and
 scans stack memory, so leave it off when timing production workloads.
-Family-suite measurements belong to each package's adoption.
 
 Architecture and ownership: [design](docs/design.md).
 Benchmarks are code in `bench/`; measurements are maintained separately.
@@ -109,12 +108,14 @@ Benchmarks are code in `bench/`; measurements are maintained separately.
 
 ### Runtime and loop
 
-- **Every `std.Io` slot.** Sockets, files, timers, futexes, batches and
-  cancellation run on io_uring, epoll, kqueue or IOCP over AFD; calls that can block
-  for milliseconds (directory walks, `flock`, process waits) run off the
+- **Every `std.Io` slot.** Sockets, files, timers, process waits, batches and
+  cancellation run on io_uring, epoll, kqueue or IOCP over AFD, and a futex
+  wait parks its task. Calls that can block for milliseconds run off the
   workers on owned `Io.Threaded` lanes, so std's own code and std's own
-  cancellation serve them; calls that never block run std's code on the
-  worker.
+  cancellation serve them: `flock`, spawning a process, on io_uring the file
+  calls the ring does not have (a directory read, a rename), and on Windows
+  every file call but a read or a write of an open file. Calls that never
+  block run std's code on the worker.
 - **A file sent to a socket** (`Writer.sendFile`, the `netWriteFile`
   slot) goes by the kernel's `sendfile` on Linux and Darwin, where
   `Io.Threaded` has none and a writer copies through memory: each send
@@ -141,13 +142,15 @@ Benchmarks are code in `bench/`; measurements are maintained separately.
   `Batch.awaitConcurrent` never return while the kernel still holds a buffer.
 - **Work stealing**, or `per_core` shared nothing; the root never leaves the
   thread that built the runtime.
-- **No allocation after `init`.** Stacks are reserved in slabs at `init`, in
+- **No allocation after `init`.** The allocator is asked for nothing more: the
+  address space of every stack is reserved at `init`, in
   [shuttle](https://github.com/pedronaugusto/shuttle)'s pool, each with its own
-  guard; lane
-  closures come from a pool reserved there.
+  guard, and lane closures come from a pool reserved there. On epoll and kqueue
+  a descriptor numbered past 65,535 takes a table from the system, once for
+  its range.
 - **`Loop`**: one thread's completion engine with no threads of its own, driven
-  by `run(.nowait)`, `run(.once)` or `run(.until)`, completions by callback or
-  `reap`; on Windows it can share the host’s completion port.
+  by `run(.nowait)`, `run(.once)`, `run(.until)` or `run(.within)`, completions
+  by callback or `reap`; on Windows it can share the host’s completion port.
 - **Offload lanes.** An owned lane is an `Io.Threaded` with fixed closure
   storage. An injected one is `.{ .injected = .{ .io = host_io, .capacity = n } }`:
   `n` is capacity reserved exclusively for reactor, including retiring execution
@@ -187,7 +190,8 @@ off every runtime's task counted by `reactor.fallbacks()`.
   object for `handle` to give.
 - **`Process`**: a child that a wait reports once `waitpid` can reap it,
   without reaping it; `ended` asks without waiting. With no descriptor to
-  spare it asks `waitid` between slices. On Linux a runtime's `childWait` waits on the pidfd the same way.
+  spare it asks `waitid` between slices. A runtime's own `childWait` waits
+  through its loop too, and holds no thread.
 - **`Job`** (Windows): a job object's messages.
 - **`kernel.overlapped`** (Windows): one NT overlapped call, waited for; on a
   runtime its port hears of the end, elsewhere an event does. A call the
@@ -201,10 +205,11 @@ off every runtime's task counted by `reactor.fallbacks()`.
   `ConcurrencyUnavailable` when it could not run. Refused work never runs
   inline.
 - **`syncLane`**: the executor a library with its own syscalls takes for its
-  raw blocking calls, such as airlock's `Blocking` for its device flushes
-  (`.blocking = .{ .run = reactor.syncLane }`): the call on the `sync` lane,
-  waiting for a slot as a `std.Io` slot does; `Canceled` only when it never
-  started.
+  raw blocking calls: the call on the `sync` lane, waiting for a slot as a
+  `std.Io` slot does; `Canceled` only when it never started. `syncLaneFor`
+  makes a library's `Blocking` of it, such as airlock's for its device
+  flushes: `var lane = reactor.syncLaneFor(airlock.Blocking);`, then
+  `.blocking = &lane` in airlock's options.
 - **`Signals`**: signals and console control events, to several listeners.
 - **`net`**: socket options (`SocketOptions`: `nodelay`, keepalive and its
   idle, interval and count, the send and receive buffers, the traffic
@@ -229,8 +234,9 @@ off every runtime's task counted by `reactor.fallbacks()`.
 ## Scope
 
 Linux (io_uring 5.19+, epoll where io_uring is older, missing or refused),
-macOS and the BSDs (kqueue), and Windows 8+ (IOCP). On other systems `init` returns
-`BackendUnavailable`. A descriptor the runtime does I/O on must be
+macOS, FreeBSD and NetBSD (kqueue), and Windows 8+ (IOCP). The kqueue code
+names OpenBSD and DragonFly BSD too, but no build of it for them is checked.
+On other systems `init` returns `BackendUnavailable`. A descriptor the runtime does I/O on must be
 closed through the `Io` (or announced with `Loop.closing`); one only waited on
 may be closed as its holder likes.
 The extensions also work over any `Io`. HTTP, TLS, durability policy, process
@@ -238,8 +244,9 @@ spawning policy and file-watch semantics belong to their libraries.
 
 ## Platforms
 
-Native correctness evidence covers Linux, macOS and Windows. BSD targets are
-cross-compiled; that does not establish native BSD correctness. Every task
+The tests run on Linux (x86_64, aarch64, and riscv64 under QEMU), macOS,
+Windows (x86_64 and aarch64) and x86_64 FreeBSD, on its own kernel in a
+virtual machine. NetBSD is compiled and never run. Every task
 stack has its own guard. On Apple silicon, touched stack storage is rounded
 to 16 KiB pages; reserved address space is separate from resident memory.
 
