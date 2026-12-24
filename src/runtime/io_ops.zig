@@ -117,7 +117,7 @@ pub fn operate(userdata: ?*anyopaque, operation: Io.Operation) Io.Cancelable!Io.
 /// processor and ended at `timeout`. `ConcurrencyUnavailable` for what has no
 /// evented form (a handle opened for synchronous calls): not started, as a
 /// task's batch refuses it.
-pub fn operateOutside(r: *Core, operation: Io.Operation, timeout: Io.Timeout) (Io.ConcurrentError || Io.Timeout.Error)!Io.Operation.Result {
+pub fn operateOutside(r: *Core, operation: Io.Operation, timeout: Io.Timeout) Io.Batch.AwaitConcurrentError!Io.Operation.Result {
     const evented = switch (operation) {
         .device_io_control => |d| deviceOverlapped(d),
         .file_read_streaming => |f| !fileOnLane(r, f.file),
