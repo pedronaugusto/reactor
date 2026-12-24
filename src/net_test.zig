@@ -513,12 +513,15 @@ test {
 // reset
 
 /// A connection over loopback whose far end takes 20 KB and is then reset:
-/// the reads that follow fail before they ever say the end.
+/// the reads that follow fail before they ever say the end. On Darwin, which
+/// may lose the reset of bytes no peer has acknowledged (`net.reset`), the far
+/// end takes them and answers first.
 fn resetIsNoEnd(io: Io) !void {
     var listener = try (try IpAddress.parse("127.0.0.1", 0)).listen(io, .{ .reuse_address = true });
     defer listener.deinit(io);
     const peer = try listener.socket.address.connect(io, .{ .mode = .stream });
     defer peer.close(io);
+    var taken: usize = 0;
     {
         const stream = try listener.accept(io);
         defer net.reset(io, stream.socket);
@@ -526,8 +529,13 @@ fn resetIsNoEnd(io: Io) !void {
         var writer = stream.writer(io, &buffer);
         try writer.interface.splatByteAll('a', 20 << 10);
         try writer.interface.flush();
+        if (builtin.target.os.tag.isDarwin()) {
+            while (taken < 20 << 10) taken += try readOne(io, peer.socket.handle);
+            var answer = peer.writer(io, &.{});
+            try answer.interface.writeAll("k");
+            try testing.expectEqual(1, try readOne(io, stream.socket.handle));
+        }
     }
-    var taken: usize = 0;
     while (readOne(io, peer.socket.handle)) |n| {
         if (n == 0) return error.CleanEnd;
         taken += n;

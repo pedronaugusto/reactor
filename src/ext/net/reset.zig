@@ -9,6 +9,11 @@ const Io = std.Io;
 /// what reached it before the reset, or less, and then its read fails: it
 /// never sees a clean end. What was written and not yet sent is dropped.
 ///
+/// macOS (27.2) may lose the reset of a connection whose peer has yet to
+/// acknowledge what was written: this end is gone, and the peer is told at
+/// its next write, or by its own timeout where it only reads. A shutdown
+/// before the close is no way round it, as the peer may then read a clean end.
+///
 /// The socket is closed: its owner gives it up first. Not after `abort`: a
 /// FIN already sent is a clean end to the peer.
 ///

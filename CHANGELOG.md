@@ -17,7 +17,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- `net.reset(io, socket)` ends a TCP connection with a reset and closes it: the peer's read fails, and never reports a clean end.
+- `net.reset(io, socket)` ends a TCP connection with a reset and closes it: the peer's read fails, and never reports a clean end. macOS may lose the reset while the peer has yet to acknowledge what was written; the peer is then told at its next write.
 - `Loop.Options.usual_ops`: the operations an io_uring loop's queues are sized for, where that is fewer than `max_ops`.
 
 ### Changed
