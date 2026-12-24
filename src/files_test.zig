@@ -45,6 +45,21 @@ const Ring = struct {
     }
 };
 
+test "a file name longer than the file system takes is NameTooLong" {
+    if (comptime builtin.target.os.tag != .linux) return error.SkipZigTest;
+    var ring: Ring = undefined;
+    try ring.init();
+    defer ring.runtime.deinit();
+    const io = ring.runtime.io();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const name: [256]u8 = @splat('a');
+    try testing.expectError(error.NameTooLong, tmp.dir.openFile(io, &name, .{}));
+    try testing.expectError(error.NameTooLong, tmp.dir.createFile(io, &name, .{}));
+    try testing.expectError(error.NameTooLong, tmp.dir.openDir(io, &name, .{}));
+    try testing.expectError(error.NameTooLong, tmp.dir.statFile(io, &name, .{}));
+}
+
 test "a repeated byte is written a buffer at a time, positioned or streamed" {
     if (comptime builtin.target.os.tag != .linux) return error.SkipZigTest;
     var ring: Ring = undefined;

@@ -62,6 +62,7 @@ fn failure(comptime E: type, err: linux.E) E {
         .ISDIR => "IsDir",
         .LOOP => "SymLinkLoop",
         .MFILE => "ProcessFdQuotaExceeded",
+        .NAMETOOLONG => "NameTooLong",
         .NFILE => "SystemFdQuotaExceeded",
         .NODEV, .NXIO => "NoDevice",
         .NOENT, .SRCH => "FileNotFound",
