@@ -772,21 +772,30 @@ pub fn poll(u: *Uring, wait: Wait, sink: anytype) error{ SystemResources, Unexpe
     if (u.notify_fd) |fd| try u.quiet(fd, sink);
 }
 
+/// The most looks one poll takes at the ring after it cleared the host's
+/// eventfd.
+const max_looks = 4;
+
 /// Leaves the host's eventfd readable only for what comes from now on. It is
 /// cleared before the ring is looked at, not after: a completion posted, or
 /// held back until asked for, between the two signals it again, and the look
-/// that finds nothing follows a clear.
+/// that finds nothing follows a clear. Where every look finds more, as with a
+/// callback that submits what completes at once, the eventfd is left readable
+/// and the poll returns: the host comes back for the rest.
 fn quiet(u: *Uring, fd: linux.fd_t, sink: anytype) error{ SystemResources, Unexpected }!void {
-    // What is left in the ring is still the host's to come back for.
-    errdefer {
-        const one: u64 = 1;
-        _ = linux.write(fd, std.mem.asBytes(&one), 8); // eight bytes, as an eventfd is written
-    }
-    while (true) {
+    errdefer signal(fd);
+    for (0..max_looks) |_| {
         var count: u64 = 0;
         _ = linux.read(fd, std.mem.asBytes(&count), 8); // eight bytes, as an eventfd reads
         if (!try u.take(.nowait, sink)) return;
     }
+    signal(fd);
+}
+
+/// Makes the eventfd `fd` readable.
+fn signal(fd: linux.fd_t) void {
+    const one: u64 = 1;
+    _ = linux.write(fd, std.mem.asBytes(&one), 8); // eight bytes, as an eventfd is written
 }
 
 /// Submits what is queued, waits as `wait` allows, and completes everything

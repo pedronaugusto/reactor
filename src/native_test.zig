@@ -325,6 +325,46 @@ test "native: explicitly requested SQPOLL stays enabled and wakes after idle" {
     try testing.expectEqual(@as(i32, 0), (try op.backend.result.raw).uring);
 }
 
+test "native: a callback that submits what completes at once leaves run(.nowait) to return to a host with the handle" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    const Again = struct {
+        const Self = @This();
+        ran: usize = 0,
+        ending: bool = false,
+        completion: Loop.Completion = .{ .run = again },
+        nop: UringRequest = .{ .prepare = prepare },
+
+        fn prepare(_: *UringRequest, sqe: *linux.io_uring_sqe) void {
+            sqe.prep_nop();
+        }
+        fn again(c: *Loop.Completion, loop: *Loop, op: *Loop.Op) void {
+            const a: *Self = @alignCast(@fieldParentPtr("completion", c)); // safe: the field belongs to this record
+            a.ran += 1;
+            // Ends the test where the run goes on for good.
+            if (!a.ending and a.ran < 1000) loop.submit(op) catch @panic("a loop has room for its one operation");
+        }
+    };
+    var loop: Loop = undefined;
+    loop.init(testing.allocator, .{ .backend = .io_uring, .max_ops = 8 }) catch |err| switch (err) {
+        error.BackendUnavailable => return error.SkipZigTest,
+        else => return err,
+    };
+    defer loop.deinit();
+    const handle = try loop.backendHandle();
+    var a: Again = .{};
+    var op: Loop.Op = .{ .backend = .{ .kind = .{ .raw = .{ .uring = &a.nop } } }, .completion = &a.completion };
+    try loop.submit(&op);
+    _ = try loop.run(.nowait);
+    const ran = a.ran;
+    var fds = [1]std.posix.pollfd{.{ .fd = handle, .events = std.posix.POLL.IN, .revents = 0 }};
+    const readable = try std.posix.poll(&fds, 0) != 0;
+    a.ending = true;
+    while (loop.waiting()) _ = try loop.run(.once);
+    try testing.expect(ran < 100);
+    // The host is told to come back for what the last callback submitted.
+    try testing.expect(readable);
+}
+
 fn boundPair(io: Io, interface: Io.net.Interface) !void {
     var listener = try (Io.net.IpAddress{ .ip4 = .loopback(0) }).listen(io, .{});
     defer listener.deinit(io);
