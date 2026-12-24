@@ -56,6 +56,47 @@ test "a cancel landing after a futex wait publishes its hook and before its wait
     try testing.expectEqual(@as(?*Task, null), armed.load(.acquire));
 }
 
+/// The wake a window lands, taken once.
+const Wake = struct {
+    io: Io,
+    word: *const u32,
+
+    var armed_wake: aegis.Atomic(?*const Wake) = .init(null);
+
+    fn inWindow() void {
+        const wake = armed_wake.swap(null, .acq_rel) orelse return;
+        wake.io.futexWake(u32, wake.word, 1);
+    }
+};
+
+/// On a thread of `Threaded`'s: the runtime's wait, then what is left of
+/// the cancel that ended it.
+fn waitWokenAndCanceled(io: Io, word: *const u32) !void {
+    try io.futexWait(u32, word, 0);
+    try testing.expectError(error.Canceled, testing.io.checkCancel());
+}
+
+test "a thread's futex wait that a wake and a cancel reach at once is woken, and the cancel comes next" {
+    if (!supported) return error.SkipZigTest;
+    const runtime = try testing.allocator.create(Runtime);
+    defer testing.allocator.destroy(runtime);
+    runtime.init(testing.allocator, .{ .workers = 0, .max_tasks = 16, .offload = .none }) catch |err| switch (err) {
+        error.BackendUnavailable => return error.SkipZigTest,
+        else => |e| return e,
+    };
+    defer runtime.deinit();
+    var word: u32 = 0;
+    const wake: Wake = .{ .io = runtime.io(), .word = &word };
+    Wake.armed_wake.store(&wake, .release);
+    futex.ended_for_test.store(&Wake.inWindow, .release);
+    defer futex.ended_for_test.store(null, .release);
+    var future = try testing.io.concurrent(waitWokenAndCanceled, .{ runtime.io(), &word });
+    // Its kernel wait ends by the cancel, and the wake comes before it has
+    // left its bucket.
+    try future.cancel(testing.io);
+    try testing.expect(Wake.armed_wake.load(.acquire) == null);
+}
+
 var ran: std.atomic.Value(bool) = .init(false);
 
 fn atOnce() void {}

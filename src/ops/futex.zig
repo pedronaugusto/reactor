@@ -27,6 +27,10 @@ pub const bucket_count = 1024;
 /// cancel hook and linking its waiter, where a test lands a cancel.
 pub var window_for_test: aegis.Atomic(?*const fn (t: *Task) void) = .init(null);
 
+/// Tests only: called by a cancelable wait of a thread once its kernel wait
+/// has ended and before it leaves its bucket, where a test lands a wake.
+pub var ended_for_test: aegis.Atomic(?*const fn () void) = .init(null);
+
 pub const Table = struct {
     buckets: [bucket_count]Bucket = @splat(.init(.{})),
 
@@ -167,7 +171,9 @@ pub fn wait(table: *Table, ptr: *const u32, expected: u32, timeout: Io.Timeout, 
 
 /// A thread outside the runtime waits on a kernel futex of its own. A
 /// thread `Io.Threaded` runs a task on (a lane's) is cancelled by
-/// `Threaded`'s own mechanism.
+/// `Threaded`'s own mechanism. One a waker took from its bucket is woken
+/// whatever else ended its wait, as a task is: the wake was meant for one
+/// waiter, and a canceled one would leave with it.
 fn waitThread(b: *Bucket, ptr: *const u32, expected: u32, timeout: Io.Timeout, comptime cancelable: bool) Waited(cancelable) {
     var w: Waiter = .{ .ptr = ptr, .task = null, .bucket = b, .scheduler = null };
     var held = b.acquire();
@@ -182,14 +188,17 @@ fn waitThread(b: *Bucket, ptr: *const u32, expected: u32, timeout: Io.Timeout, c
         w.word.waitTimeout(sys, .waiting, aegis.units.clampTimeout(timeout).toDeadline(sys))
     else
         w.word.waitUncancelable(sys, .waiting);
+    if (builtin.is_test and cancelable) if (ended_for_test.load(.acquire)) |window| window();
     held = b.acquire();
     const still = w.linked;
     if (still) held.value().remove(&w);
     held.deinit();
+    if (still) return outcome;
     // A waker unlinked it and will set the word: wait for that, so the
     // waker never writes to a frame that is gone.
-    if (!still) while (w.word.load(.acquire) == .waiting) w.word.waitUncancelable(sys, .waiting);
-    return outcome;
+    while (w.word.load(.acquire) == .waiting) w.word.waitUncancelable(sys, .waiting);
+    // The cancel is left for the thread's next cancelation point.
+    if (cancelable) outcome catch sys.recancel();
 }
 
 /// Wakes up to `max` waiters on `ptr`, oldest first.

@@ -59,6 +59,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On Windows `kernel.overlapped` under a hooked `Io` (`reactor.testing`) is `Unsupported` and makes no call, as every wait but a `Wake`'s is; it made the system's call and, where that went on, stopped the program.
 - A runtime's `Io.lockStderr` or `Io.tryLockStderr` that ends with `Canceled` holds nothing. A task canceled before the runtime's first use of standard error got the error with the lock taken, and every other task waited for it for good.
 - A file or socket closed by a task whose loop has no room for another operation is let go of by the loop as any other: on epoll and kqueue a read of the next descriptor of its number waited without end, and on io_uring that number could name the closed file still. `Loop.submit` takes a `close` or an `abort` past `Loop.Options.max_ops`.
+- A thread that waits through a runtime's `Io` on a mutex, or on anything else over a futex, and is canceled as a wake reaches it, is woken, and the cancel comes at its next cancelation point, as for a task. It left with the wake, and the next waiter slept on with the mutex free.
 
 ## [0.10.4] - 2026-12-22
 
