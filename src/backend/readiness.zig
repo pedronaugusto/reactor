@@ -638,7 +638,11 @@ pub fn Readiness(comptime Poller: type) type {
             if (r.registered.has(directions(direction))) {
                 const key = (@as(u64, r.generation) << 32) | index;
                 r.registered = self.poller.register(fd, key, r.registered, direction) catch |err| switch (err) {
-                    error.Unpollable => unreachable, // unreachable: it was registered this way before
+                    // Closed since it was registered, with a plain `close`,
+                    // and its number nobody's or a file's that has no
+                    // readiness: the registration went with it, and `park`
+                    // finds there is none to make.
+                    error.Unpollable => .{},
                     error.SystemResources => return error.SystemResources,
                     error.Unexpected => return error.Unexpected,
                 };

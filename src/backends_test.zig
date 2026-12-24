@@ -1381,6 +1381,36 @@ test "a stream read or write on a descriptor that is not open reports it, as Thr
     }
 }
 
+test "a wait on a descriptor waited on before and closed since is ready, its number nobody's or a regular file's" {
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
+    for (all) |backend| {
+        var l: Loop = undefined;
+        try loopOf(&l, backend);
+        defer l.deinit();
+        const io = testing.io;
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const file = try tmp.dir.createFile(io, "waited.bin", .{ .read = true });
+        defer file.close(io);
+        // Something ahead of its offset, or kqueue finds nothing to read.
+        try file.writePositionalAll(io, "x", 0);
+        for ([_]bool{ false, true }) |reopened| {
+            const pipe = try Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
+            defer _ = posix.system.close(pipe[1]);
+            _ = posix.system.write(pipe[1], "x", 1);
+            try expectReady(&l, .{ .readable = pipe[0] });
+            // As its holder may close it, with nothing said to the loop.
+            if (reopened) {
+                try testing.expectEqual(posix.E.SUCCESS, posix.errno(posix.system.dup2(file.handle, pipe[0])));
+            } else _ = posix.system.close(pipe[0]);
+            defer if (reopened) {
+                _ = posix.system.close(pipe[0]);
+            };
+            try expectReady(&l, .{ .readable = pipe[0] });
+        }
+    }
+}
+
 test "a wait on a descriptor that is not open is ready on a runtime and on Threaded" {
     if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest;
     try reactor.wait(testing.io, .{ .readable = -1 }, .none);

@@ -228,8 +228,9 @@ off every runtime's task counted by `reactor.fallbacks()`.
 
 Linux (io_uring 5.19+, epoll where io_uring is older, missing or refused),
 macOS and the BSDs (kqueue), and Windows 8+ (IOCP). On other systems `init` returns
-`BackendUnavailable`. A descriptor a readiness backend has waited on must be
-closed through the `Io` (or announced with `Loop.closing`).
+`BackendUnavailable`. A descriptor the runtime does I/O on must be
+closed through the `Io` (or announced with `Loop.closing`); one only waited on
+may be closed as its holder likes.
 The extensions also work over any `Io`. HTTP, TLS, durability policy, process
 spawning policy and file-watch semantics belong to their libraries.
 
