@@ -52,6 +52,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On epoll and kqueue a host that waits by `Loop.backendHandle` and `Loop.nextTimeout` does not sleep past a `Loop.wake` that came as it submitted an operation: `Loop.nextTimeout` is zero until the next `run`. Submitting may take the poller's events, the wake among them, and the handle then no longer said so.
 - On epoll and kqueue a sleep or a deadline on the `real` or `boot` clock costs the same however many others wait on that clock: each one that passed looked at all of them, so 16,000 sleeps took some 130 million looks to end.
 - On io_uring taking back an operation of an `Io.Batch`, as every await that times out and every `Batch.cancel` with some pending does, costs the same however many operations the ring holds; it searched the table of them all.
+- On io_uring `net.Receiver.next` names a failed connection as it does on every other backend: one the kernel gave up on is `ConnectionTimedOut` and a network that went down `NetworkDown`, where each was `Unexpected`.
 
 ## [0.10.4] - 2026-12-22
 

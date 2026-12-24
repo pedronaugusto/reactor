@@ -15,13 +15,20 @@ pub fn now(socket: posix.socket_t, buffer: []u8) Error!?usize {
             .SUCCESS => return @intCast(rc),
             .INTR => continue,
             .AGAIN => return null,
-            .NOBUFS, .NOMEM => return error.SystemResources,
-            .NOTCONN, .PIPE => return error.SocketUnconnected,
-            .CONNRESET => return error.ConnectionResetByPeer,
-            .TIMEDOUT => return error.ConnectionTimedOut,
-            .NETDOWN => return error.NetworkDown,
-            .ACCES => return error.AccessDenied,
-            else => |e| return posix.unexpectedErrno(e),
+            else => |e| return failed(e),
         }
     }
+}
+
+/// What a receive that failed with `e` says, whichever way it was made.
+pub fn failed(e: posix.E) Error {
+    return switch (e) {
+        .NOBUFS, .NOMEM => error.SystemResources,
+        .NOTCONN, .PIPE => error.SocketUnconnected,
+        .CONNRESET => error.ConnectionResetByPeer,
+        .TIMEDOUT => error.ConnectionTimedOut,
+        .NETDOWN => error.NetworkDown,
+        .ACCES => error.AccessDenied,
+        else => posix.unexpectedErrno(e),
+    };
 }

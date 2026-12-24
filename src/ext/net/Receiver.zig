@@ -200,22 +200,14 @@ fn provided(r: *Receiver, io: Io, groups: *Groups, timeout: Io.Timeout) NextErro
     const picked: ?u32 = if (answer.primary_done) Receive.picked(answer.primary) else null;
     errdefer if (picked) |unused| group.give(r.pool.memory, r.pool.buffer_len, unused);
     try ended;
-    const cqe = answer.primary;
-    switch (cqe.err()) {
-        .SUCCESS => {},
-        .NOBUFS, .NOMEM => return error.SystemResources,
-        // Canceled though nobody here asked: the socket was closed.
-        .CANCELED, .BADF, .NOTCONN => return error.SocketUnconnected,
-        .CONNRESET => return error.ConnectionResetByPeer,
-        else => return error.Unexpected,
-    }
-    if (cqe.res == 0) return error.EndOfStream;
+    const n = try Receive.came(answer.primary);
+    if (n == 0) return error.EndOfStream;
     const local = picked orelse aegis.assert.never("bytes that came are in a buffer the kernel picked");
     aegis.assert.invariant(local < group.count, "local < group.count");
     const index = group.first + local;
     r.lent = index;
     r.native_state = .{ .group = group };
-    return r.pool.buffer(index)[0..@intCast(cqe.res)];
+    return r.pool.buffer(index)[0..n];
 }
 
 /// The next bytes as the `Io` reads them, until `deadline`: a hooked

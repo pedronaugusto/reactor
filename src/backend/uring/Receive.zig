@@ -8,6 +8,7 @@ const Receive = @This();
 const std = @import("std");
 const linux = std.os.linux;
 const BufferRing = @import("../../sys/BufferRing.zig");
+const receive = @import("../../sys/receive.zig");
 const op = @import("../op.zig");
 
 /// What the operation names; the record it is in is found from it.
@@ -34,4 +35,15 @@ fn prepare(raw: *op.UringRequest, sqe: *linux.io_uring_sqe) void {
 pub fn picked(cqe: linux.io_uring_cqe) ?u32 {
     if (cqe.flags & linux.IORING_CQE_F_BUFFER == 0) return null;
     return @as(u16, @truncate(cqe.flags >> 16));
+}
+
+/// The bytes a completion says came, 0 at the end of the stream, or why none
+/// did.
+pub fn came(cqe: linux.io_uring_cqe) receive.Error!usize {
+    return switch (cqe.err()) {
+        .SUCCESS => @intCast(cqe.res),
+        // Canceled though nobody here asked, or not open by then: closed.
+        .CANCELED, .BADF => error.SocketUnconnected,
+        else => |e| receive.failed(e),
+    };
 }

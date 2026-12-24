@@ -174,6 +174,29 @@ test "native provided buffers survive a receive timeout and return after detach"
     receiver.release(bytes);
 }
 
+test "a receive on io_uring names each failure as a receive made at once does" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    const Receive = @import("backend/uring/Receive.zig");
+    const E = std.os.linux.E;
+    const Case = struct { E, reactor.net.Receiver.NextError };
+    for ([_]Case{
+        .{ .TIMEDOUT, error.ConnectionTimedOut },
+        .{ .NETDOWN, error.NetworkDown },
+        .{ .CONNRESET, error.ConnectionResetByPeer },
+        .{ .PIPE, error.SocketUnconnected },
+        .{ .NOTCONN, error.SocketUnconnected },
+        .{ .CANCELED, error.SocketUnconnected },
+        .{ .BADF, error.SocketUnconnected },
+        .{ .NOBUFS, error.SystemResources },
+        .{ .ACCES, error.AccessDenied },
+    }) |case| {
+        const errno, const expected = case;
+        const res = -@as(i32, @backingInt(errno));
+        try testing.expectError(expected, Receive.came(.{ .user_data = 0, .res = res, .flags = 0 }));
+    }
+    try testing.expectEqual(@as(usize, 5), try Receive.came(.{ .user_data = 0, .res = 5, .flags = 0 }));
+}
+
 fn sendAll(io: Io, stream: Io.net.Stream, bytes: []const u8) !void {
     var out: [16]u8 = undefined;
     var writer = stream.writer(io, &out);
