@@ -326,7 +326,7 @@ fn readSoon(io: Io, ends: [2]posix.fd_t) !void {
     defer writing.cancel(io) catch {};
     var byte: [1]u8 = undefined;
     var data: [1][]u8 = .{&byte};
-    const file: Io.File = .{ .handle = ends[0], .flags = .{ .nonblocking = true } };
+    const file: Io.File = .{ .handle = ends[0], .flags = .{ .nonblocking = false } };
     const result = try io.operateTimeout(.{ .file_read_streaming = .{ .file = file, .data = &data } }, .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } });
     try testing.expectEqual(@as(usize, 1), try result.file_read_streaming);
     try writing.await(io);
@@ -469,7 +469,7 @@ test "every task may wait on one processor's loop under per_core, on each backen
         const io = r.io();
         const fds = try Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
         var ends: [2]Io.File = undefined;
-        for (&ends, fds) |*end, fd| end.* = .{ .handle = fd, .flags = .{ .nonblocking = true } };
+        for (&ends, fds) |*end, fd| end.* = .{ .handle = fd, .flags = .{ .nonblocking = false } };
         defer for (ends) |end| end.close(io);
         var task = try io.concurrent(PerCoreReads.run, .{ io, ends });
         try task.await(io);
@@ -1084,7 +1084,7 @@ test "the loop's handle is readable while a run has work, and not once it has ta
         for (0..3) |_| {
             var buffer: [8]u8 = undefined;
             var data: [1][]u8 = .{&buffer};
-            var read: Loop.Op = .{ .backend = .{ .kind = .{ .io = .{ .file_read_streaming = .{ .file = .{ .handle = fds[0], .flags = .{ .nonblocking = true } }, .data = &data } } } } };
+            var read: Loop.Op = .{ .backend = .{ .kind = .{ .io = .{ .file_read_streaming = .{ .file = .{ .handle = fds[0], .flags = .{ .nonblocking = false } }, .data = &data } } } } };
             try l.submit(&read);
             try testing.expectEqual(@as(u32, 0), try l.run(.nowait));
             try testing.expect(!try handleReadable(handle, 0));
@@ -1128,7 +1128,7 @@ test "a host's next run comes at once for what a callback submitted after the po
         };
         var buffer: [8]u8 = undefined;
         var data: [1][]u8 = .{&buffer};
-        var read: Loop.Op = .{ .backend = .{ .kind = .{ .io = .{ .file_read_streaming = .{ .file = .{ .handle = fds[0], .flags = .{ .nonblocking = true } }, .data = &data } } } } };
+        var read: Loop.Op = .{ .backend = .{ .kind = .{ .io = .{ .file_read_streaming = .{ .file = .{ .handle = fds[0], .flags = .{ .nonblocking = false } }, .data = &data } } } } };
         var late: Late = .{ .read = &read };
         var timer: Loop.Op = .{ .backend = .{ .kind = .{ .timer = .{ .raw = .zero, .clock = .awake } } }, .completion = &late.completion };
         try l.submit(&timer);

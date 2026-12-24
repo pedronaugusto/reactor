@@ -327,7 +327,7 @@ const TwoReads = struct {
     }
 
     fn end(fd: posix.fd_t) Io.File {
-        return .{ .handle = fd, .flags = .{ .nonblocking = true } };
+        return .{ .handle = fd, .flags = .{ .nonblocking = false } };
     }
 
     fn close(io: Io, pipe: [2]posix.fd_t) void {
