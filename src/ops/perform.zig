@@ -13,6 +13,7 @@ const assert = aegis.assert.invariant;
 const Io = std.Io;
 
 const Loop = @import("../Loop.zig");
+const loop_internal = @import("../loop/internal.zig");
 const timers = @import("../backend/op.zig");
 const Task = @import("../scheduler/Task.zig");
 const Processor = @import("../Scheduler.zig").Processor;
@@ -82,17 +83,16 @@ pub const Deadline = struct {
     /// The owner waits for the cancel of a timer the kernel holds.
     waiting: bool = false,
 
-    /// Arms it for the running task; false when its loop has no room.
-    pub fn arm(d: *Deadline, at: Io.Clock.Timestamp) bool {
+    /// Arms it for the running task. Its loop always takes it
+    /// (`loop_internal.submitTimer`).
+    pub fn arm(d: *Deadline, at: Io.Clock.Timestamp) void {
         const p = Scheduler.processor().?;
         d.processor = p;
         d.task = p.current.?;
-        d.op.backend.kind = .{ .timer = at };
         d.op.completion = &d.completion;
-        p.loop.submit(&d.op) catch return false;
+        loop_internal.submitTimer(&p.loop, &d.op, at);
         d.task.pins += 1;
         d.armed = true;
-        return true;
     }
 
     fn callback(c: *Loop.Completion, l: *Loop, o: *Loop.Op) void {
@@ -157,13 +157,7 @@ pub fn run(o: *Loop.Op, options: Options) Error!void {
         Scheduler.spend();
         return;
     }
-    if (!o.backend.state.uring.timeout_pending) if (options.deadline) |at| {
-        // No room for the timer: end the operation now.
-        if (!w.deadline.arm(at)) {
-            w.timed_out = true;
-            p.loop.cancel(o);
-        }
-    };
+    if (!o.backend.state.uring.timeout_pending) if (options.deadline) |at| w.deadline.arm(at);
     Scheduler.park(null);
     w.deadline.disarm();
     Scheduler.leaveWait(t);
@@ -294,14 +288,28 @@ fn canceledResult(o: *const Loop.Op) bool {
     };
 }
 
-/// Sleeps until `at` on the running task's processor.
-pub fn sleep(at: Io.Clock.Timestamp) error{ Canceled, SystemResources }!void {
+/// Sleeps until `at` on the running task's processor, never less. Where the
+/// kernel has no room for a `real` or `boot` timer the loop's wheel times the
+/// sleep, and the clock is read again at its end: one set back meanwhile
+/// makes it sleep on.
+pub fn sleep(at: Io.Clock.Timestamp) Io.Cancelable!void {
+    if (try sleepOnce(at)) return;
+    while (true) {
+        const l = &Scheduler.processor().?.loop;
+        if (l.clock.now(at.clock).nanoseconds >= at.raw.nanoseconds) return;
+        if (!try sleepOnce(loop_internal.onWheel(l, at))) aegis.assert.never("the wheel has room for every timer");
+    }
+}
+
+/// One timer's sleep; false when the loop refused it.
+fn sleepOnce(at: Io.Clock.Timestamp) Io.Cancelable!bool {
     var o: Loop.Op = .{ .backend = .{ .kind = .{ .timer = at } } };
     run(&o, .{}) catch |err| return switch (err) {
         error.Canceled => error.Canceled,
-        error.SystemResources => error.SystemResources,
+        error.SystemResources => false,
         error.Timeout => unreachable, // unreachable: no deadline given
     };
+    return true;
 }
 
 /// `timeout` as a deadline on `p`'s clocks; null for `.none`. A span of any
@@ -358,15 +366,9 @@ const Elsewhere = struct {
             return e.signal();
         };
         const at = e.deadline orelse return;
-        e.timer.backend.kind = .{ .timer = at };
         e.timer.completion = &e.expiring;
-        if (p.loop.submit(&e.timer)) |_| {
-            e.left += 1;
-        } else |_| {
-            // No room for the timer: end the operation now.
-            e.timed_out = true;
-            p.loop.cancel(o);
-        }
+        loop_internal.submitTimer(&p.loop, &e.timer, at);
+        e.left += 1;
     }
 
     fn finished(c: *Loop.Completion, l: *Loop, o: *Loop.Op) void {

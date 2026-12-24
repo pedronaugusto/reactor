@@ -8,9 +8,29 @@
 //! all zeros names no slot: a word that carries no key is told apart.
 //!
 //! The table is sized at `init` and never grows: a backend's operations in
-//! flight are bounded already, and a full table is that bound reached.
+//! flight are bounded already, and a full table is that bound reached. Its
+//! memory is written a slot at a time as slots are first used (`unwritten`),
+//! so a bound far above what is ever in flight costs address space alone.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+
+/// `n` of `T` for a table that takes them from the front as it needs them:
+/// memory nothing has written, which the system backs with pages only as it
+/// is. `gpa.alloc` writes all of it in a safe build, to mark it undefined,
+/// and `gpa.free` again. Given back with `giveBack`.
+pub fn unwritten(gpa: Allocator, comptime T: type, n: usize) Allocator.Error![]T {
+    if (n == 0) return &.{};
+    const len = std.math.mul(usize, @sizeOf(T), n) catch return error.OutOfMemory;
+    const bytes = gpa.rawAlloc(len, .of(T), @returnAddress()) orelse return error.OutOfMemory;
+    const first: [*]T = @ptrCast(@alignCast(bytes)); // safe: allocated with the alignment of `T`
+    return first[0..n];
+}
+
+/// Frees what `unwritten` allocated.
+pub fn giveBack(gpa: Allocator, comptime T: type, table: []T) void {
+    if (table.len == 0) return;
+    gpa.rawFree(@ptrCast(table), .of(T), @returnAddress());
+}
 
 /// The slots of a table of `T`, each found by a `Key`.
 pub fn Slab(comptime T: type, comptime Generation: type) type {
@@ -18,8 +38,10 @@ pub fn Slab(comptime T: type, comptime Generation: type) type {
         const Self = @This();
 
         slots: []Slot,
-        /// The free slots, linked through `next_free`.
-        free: ?u32,
+        /// The slots ever used, the first of `slots`: no other is written.
+        used: u32 = 0,
+        /// The used slots that are free, linked through `next_free`.
+        free: ?u32 = null,
         /// Completions refused: their slot was free, or held a later
         /// generation.
         stale: u64 = 0,
@@ -36,19 +58,22 @@ pub fn Slab(comptime T: type, comptime Generation: type) type {
         };
 
         pub fn init(gpa: Allocator, capacity: u32) Allocator.Error!Self {
-            const slots = try gpa.alloc(Slot, capacity);
-            for (slots, 0..) |*slot, i| slot.* = .{ .next_free = if (i + 1 < slots.len) @intCast(i + 1) else null };
-            return .{ .slots = slots, .free = if (slots.len == 0) null else 0 };
+            return .{ .slots = try unwritten(gpa, Slot, capacity) };
         }
 
         pub fn deinit(s: *Self, gpa: Allocator) void {
-            gpa.free(s.slots);
+            giveBack(gpa, Slot, s.slots);
         }
 
         /// `value` in a free slot, and the key that finds it; null when
         /// every slot is taken.
         pub fn put(s: *Self, value: T) ?Key {
-            const index = s.free orelse return null;
+            const index = s.free orelse fresh: {
+                if (s.used == s.slots.len) return null;
+                s.slots[s.used] = .{};
+                s.used += 1;
+                break :fresh s.used - 1;
+            };
             const slot = &s.slots[index];
             s.free = slot.next_free;
             slot.* = .{ .generation = slot.generation, .value = value };
@@ -58,7 +83,7 @@ pub fn Slab(comptime T: type, comptime Generation: type) type {
         /// What `key` names, while its slot holds it; null, counted as
         /// stale, for a key whose slot was freed since or never filled.
         pub fn get(s: *Self, key: Key) ?T {
-            if (key.index >= s.slots.len) return s.refuse();
+            if (key.index >= s.used) return s.refuse();
             const slot = &s.slots[key.index];
             if (slot.generation != key.generation) return s.refuse();
             return slot.value orelse s.refuse();
@@ -77,9 +102,9 @@ pub fn Slab(comptime T: type, comptime Generation: type) type {
         }
 
         /// The key of the first value `matches` takes, or null: a search
-        /// of every slot, for what is looked up rarely.
+        /// of every slot used, for what is looked up rarely.
         pub fn find(s: *const Self, context: anytype, comptime matches: fn (@TypeOf(context), T) bool) ?Key {
-            for (s.slots, 0..) |slot, i| {
+            for (s.slots[0..s.used], 0..) |slot, i| {
                 const value = slot.value orelse continue;
                 if (matches(context, value)) return .{ .index = @intCast(i), .generation = slot.generation };
             }
@@ -89,7 +114,7 @@ pub fn Slab(comptime T: type, comptime Generation: type) type {
         /// Slots taken.
         pub fn count(s: *const Self) u32 {
             var n: u32 = 0;
-            for (s.slots) |slot| {
+            for (s.slots[0..s.used]) |slot| {
                 if (slot.value != null) n += 1;
             }
             return n;
@@ -132,4 +157,21 @@ test "a key no slot has, or a slot never filled, is refused and counted" {
     try testing.expect(s.get(.{ .index = 0, .generation = 0 }) == null);
     try testing.expectEqual(@as(u64, 3), s.stale);
     try testing.expectEqual(@as(u32, 1), s.count());
+}
+
+test "slots are used from the front, a freed one before a fresh one" {
+    var s: Slab(u32, u16) = try .init(testing.allocator, 1 << 20);
+    defer s.deinit(testing.allocator);
+    const a = s.put(1).?;
+    _ = s.put(2).?;
+    try testing.expect(s.remove(a));
+    _ = s.put(3).?;
+    try testing.expectEqual(@as(u32, 2), s.used);
+    try testing.expectEqual(@as(u32, 2), s.count());
+    const found = s.find(@as(u32, 2), struct {
+        fn is(wanted: u32, value: u32) bool {
+            return value == wanted;
+        }
+    }.is).?;
+    try testing.expectEqual(@as(?u32, 2), s.get(found));
 }

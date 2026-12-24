@@ -39,9 +39,17 @@ pub const Backend = enum { auto, io_uring, epoll, kqueue, iocp };
 
 pub const Options = struct {
     backend: Backend = .auto,
-    /// Operations in flight at once: sizes the completion queue.
+    /// Operations in flight at once, at most: one more is `QueueFull`. A
+    /// timer the loop keeps on its own wheel is not among them: only `real`
+    /// and `boot` timers are the kernel's. The tables this sizes are written
+    /// only as far as they are used, so a bound seldom reached costs address
+    /// space.
     max_ops: u32 = 1024,
-    /// Submission queue entries; null: from `max_ops`.
+    /// io_uring: operations in flight as a rule, which the ring's queues are
+    /// sized for, memory the kernel sets aside at `init`. More wait in the
+    /// kernel: no completion is dropped. Null: `max_ops`.
+    usual_ops: ?u32 = null,
+    /// Submission queue entries; null: from `usual_ops`.
     submission_entries: ?u16 = null,
     /// io_uring features left off even where the kernel has them (tests,
     /// bisecting).
@@ -150,6 +158,7 @@ wheel: Wheel align(std.atomic.cache_line),
 ready: List = .{},
 /// Delivered operations without a callback, oldest first.
 reaped: List = .{},
+/// Submitted and not delivered yet, the wheel's timers among them.
 in_flight: u32 = 0,
 max_ops: u32,
 woken: Raised = .{},
@@ -211,14 +220,15 @@ const has_kqueue = backends.Kqueue != void;
 
 fn initUring(gpa: Allocator, options: Options) InitError!backends.Backend {
     if (builtin.target.os.tag != .linux) return error.BackendUnavailable;
-    const entries = options.submission_entries orelse ringEntries(options.max_ops);
+    const usual = options.usual_ops orelse options.max_ops;
+    const entries = options.submission_entries orelse ringEntries(usual);
     const engine = try gpa.create(backends.Uring);
     errdefer gpa.destroy(engine);
     engine.* = backends.Uring.init(gpa, .{
         .entries = entries,
-        // The kernel takes at most 65,536; operations beyond the
-        // queue's size wait in the kernel (no completion is dropped).
-        .completions = std.math.ceilPowerOfTwoAssert(u32, std.math.clamp(options.max_ops, 2 * @as(u32, entries), 1 << 16)),
+        // The kernel takes at most 65,536; completions beyond the
+        // queue's size wait in the kernel (none is dropped).
+        .completions = std.math.ceilPowerOfTwoAssert(u32, std.math.clamp(usual, 2 * @as(u32, entries), 1 << 16)),
         .off = @bitCast(options.uring_off),
         .disabled = options.owner == .adopter,
         .sqpoll = options.sqpoll,
@@ -278,8 +288,8 @@ pub fn deinit(l: *Loop) void {
     l.* = undefined;
 }
 
-fn ringEntries(max_ops: u32) u16 {
-    return @intCast(std.math.ceilPowerOfTwoAssert(u32, std.math.clamp(max_ops, 8, 4096)));
+fn ringEntries(ops: u32) u16 {
+    return @intCast(std.math.ceilPowerOfTwoAssert(u32, std.math.clamp(ops, 8, 4096)));
 }
 
 /// The kernel mechanism under this loop; null for a test's own backend.
@@ -288,8 +298,8 @@ pub fn kind(l: *const Loop) ?backends.Kind {
 }
 
 /// Queued for the next `run`; never blocks. A timer goes on the loop's
-/// wheel, or, on the `real` and `boot` clocks, the kernel's absolute
-/// timers. An operation that completes at once (a zero-length read or
+/// wheel, which has room for every one, or, on the `real` and `boot`
+/// clocks, the kernel's absolute timers. An operation that completes at once (a zero-length read or
 /// write; on epoll and kqueue, a call the descriptor is ready for) is
 /// delivered by the next `run` like any other. A descriptor an operation names is the
 /// loop's until it is closed through a `close` operation or announced with
@@ -309,7 +319,6 @@ pub fn start(l: *Loop, o: *Op) SubmitError!bool {
     l.installPressure();
     l.assertOwner();
     assert(o.backend.state.current() == .idle, "o.backend.state.current() == .idle");
-    if (l.in_flight == l.max_ops) return error.QueueFull;
     o.backend.state = .{};
     switch (o.backend.kind) {
         .timer => |deadline| if (l.backend.kind() == null or (deadline.clock != .real and deadline.clock != .boot)) {
@@ -332,6 +341,7 @@ pub fn start(l: *Loop, o: *Op) SubmitError!bool {
         },
         else => {},
     }
+    if (l.full()) return error.QueueFull;
     o.backend.state.storage = .{ .scratch = undefined };
     o.backend.state.move(.hand);
     const done = l.backend.submit(&o.backend) catch |err| {
@@ -344,6 +354,12 @@ pub fn start(l: *Loop, o: *Op) SubmitError!bool {
     }
     l.in_flight += 1;
     return false;
+}
+
+/// Private: whether the backend has as many operations as it may, the
+/// wheel's timers, which are not its, left out.
+pub fn full(l: *const Loop) bool {
+    return l.in_flight - l.wheel.count >= l.max_ops;
 }
 
 /// Before `fd` is closed other than by a `close` operation: every loop in

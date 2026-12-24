@@ -150,14 +150,7 @@ const Waiter = struct {
         w.outcome = .completed;
         w.parked = true;
         defer w.parked = false;
-        if (deadline) |d| {
-            // No room for the timer: timed out now (the task is running, so
-            // there is no one to wake).
-            if (!w.deadline.arm(d)) {
-                w.woken = true;
-                w.outcome = .timed_out;
-            }
-        }
+        if (deadline) |d| w.deadline.arm(d);
         if (!w.woken) Scheduler.park(null);
         w.deadline.disarm();
         Scheduler.leaveWait(t);

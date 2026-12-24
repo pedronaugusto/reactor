@@ -237,7 +237,11 @@ fn buildLoop(c: *Core, p: *Processor, how: Construction) InitError!void {
         // Workers' rings are built here, owned by their threads.
         .native => try p.loop.init(c.gpa, .{
             .backend = c.options.backend,
-            .max_ops = @max(2 * c.options.max_tasks / @as(u32, @intCast(c.processors.len)), 256),
+            // Every task may wait on one processor (`per_core`, or none idle
+            // to take some), in an operation and its deadline: each loop
+            // takes them all, though a ring's queues are sized for its share.
+            .max_ops = @max(2 *| c.options.max_tasks, 256),
+            .usual_ops = @max(2 *| c.options.max_tasks / @as(u32, @intCast(c.processors.len)), 256),
             .submission_entries = c.options.ring_entries,
             .uring_off = c.options.uring_off,
             .sqpoll = c.options.sqpoll,

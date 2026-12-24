@@ -393,11 +393,7 @@ fn sleep(userdata: ?*anyopaque, asked: Io.Timeout) Io.Cancelable!void {
             const lane_io = r.lanes.executor(.wait);
             return lane_call.call(&r.lanes, .wait, lane_io.vtable.sleep, .{ lane_io.userdata, timeout });
         },
-        else => perform.sleep(deadline) catch |err| switch (err) {
-            error.Canceled => return error.Canceled,
-            // No room on the loop: a sleep may always end early.
-            error.SystemResources => return,
-        },
+        else => return perform.sleep(deadline),
     }
 }
 

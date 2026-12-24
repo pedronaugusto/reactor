@@ -219,10 +219,10 @@ pub fn init(gpa: Allocator, options: Options) (InitError || Allocator.Error)!Uri
         .features = .{},
         .wake_fd = undefined,
         .enabled = !options.disabled,
-        .deferred = try gpa.alloc(linux.io_uring_cqe, options.pending_bound),
+        .deferred = try slab.unwritten(gpa, linux.io_uring_cqe, options.pending_bound),
         .targets = undefined,
     };
-    errdefer gpa.free(u.deferred);
+    errdefer slab.giveBack(gpa, linux.io_uring_cqe, u.deferred);
     // Every operation, every accept a listener keeps armed, and the rest.
     u.targets = try .init(gpa, options.pending_bound +| options.entries *| Accept.bound +| options.persistent);
     errdefer u.targets.deinit(gpa);
@@ -316,7 +316,7 @@ pub fn enable(u: *Uring) void {
 pub fn deinit(u: *Uring, gpa: Allocator) void {
     u.drainListeners();
     u.accepts.deinit(gpa);
-    gpa.free(u.deferred);
+    slab.giveBack(gpa, linux.io_uring_cqe, u.deferred);
     u.targets.deinit(gpa);
     u.files.deinit(gpa);
     u.buffers.deinit(gpa);

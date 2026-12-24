@@ -117,11 +117,7 @@ pub fn first(members: []const Loop.Waitable, deadline: ?Io.Clock.Timestamp) Erro
     if (w.outstanding > 0) {
         if (w.failure != null) {
             w.endAll();
-        } else if (deadline) |at| if (!w.deadline.arm(at)) {
-            // No room for a timer: as if it had passed.
-            w.timed_out = true;
-            w.endAll();
-        };
+        } else if (deadline) |at| w.deadline.arm(at);
         Scheduler.park(null);
     }
     w.deadline.disarm();

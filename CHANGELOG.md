@@ -16,9 +16,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - `net.reset(io, socket)` ends a TCP connection with a reset and closes it: the peer's read fails, and never reports a clean end.
+- `Loop.Options.usual_ops`: the operations an io_uring loop's queues are sized for, where that is fewer than `max_ops`.
 
 ### Changed
 
+- A timer on a loop's own wheel, any but one on the `real` or `boot` clock, no longer counts against `Loop.Options.max_ops`: `Loop.submit` always takes it.
 - On io_uring a file write sends every piece it is given in one operation, positioned or streamed: what a `File.Writer` had buffered with the slice after it, and a repeated byte 4 KiB at a time positioned and 512 bytes streamed. The buffered bytes went alone, and `splatByteAll` past the buffer wrote one byte an operation. A socket write of a repeated byte sends 512 bytes a call there, where it sent 64.
 - On io_uring a positional file read fills every buffer it is given, so small reads through a `File.Reader` fill its buffer; each was a call of its own.
 - On io_uring a file becomes one of a ring's fixed files at its eighth operation there, not its first, so a file opened, written and closed costs no registration: three system calls fewer each.
@@ -35,6 +37,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A wait takes an `Io.Timeout` of any span: one longer than the clock counts waits as `.none` does, and a negative one has passed, at every wait of reactor's and of a runtime's `Io`.
 - On epoll, kqueue and Windows an operation of an `Io.Batch` that ends while the batch's task runs its own code is added to the batch at the task's next await, never under a `Batch.next` or `Batch.add` in progress on another thread, which could lose an operation or return one twice.
 - On io_uring `Loop.backendHandle` and `Runtime.backendHandle` stop being readable once `run` has taken what the ring had, as on epoll and kqueue: they stayed readable from the first completion on, and a host that waited on one never slept again. A host that read the eventfd itself may stop.
+- Every one of a runtime's `max_tasks` may wait on one processor. Each loop took its share of twice that number and refused the rest with `SystemResources`, so under `per_core` a task that accepts thousands of idle connections failed their reads far below `max_tasks`.
+- A sleep never ends early and a deadline is never reported before it has passed on a loop with no room for its timer; `Io.sleep` returned at once there, and an operation, a futex wait or a batch as timed out or woken.
 - On Linux a `Runtime.init` refused for memory frees its processors when the table of its open files is what could not be allocated.
 
 ## [0.10.4] - 2026-12-22

@@ -371,6 +371,76 @@ test "sleeps on the real and boot clocks wait on the kernel's own timers, and en
     }
 }
 
+test "a sleep and a deadline last as long as asked on a loop with no room for their timers, on each backend and clock" {
+    for (all) |backend| {
+        var r: Runtime = undefined;
+        try runtime(&r, backend, 0);
+        defer r.deinit();
+        const io = r.io();
+        const pair = try tcpPair(io);
+        defer for (pair) |s| s.close(io);
+        const loop = &r.core.processors[0].loop;
+        const room = loop.max_ops;
+        defer loop.max_ops = room;
+        for ([_]Io.Clock{ .awake, .real, .boot }) |clock| {
+            loop.max_ops = 0;
+            var start = clock.now(io);
+            try io.sleep(.fromMilliseconds(20), clock);
+            try testing.expect(start.durationTo(clock.now(io)).nanoseconds >= 20 * std.time.ns_per_ms);
+            // The one place is the read's, and its deadline finds none.
+            loop.max_ops = 1;
+            var buffer: [8]u8 = undefined;
+            var data: [1][]u8 = .{&buffer};
+            start = Io.Clock.awake.now(io);
+            try testing.expectError(error.Timeout, io.operateTimeout(.{ .net_read = .{ .socket_handle = pair[0].socket.handle, .data = &data } }, .{ .duration = .{ .raw = .fromMilliseconds(20), .clock = clock } }));
+            try testing.expect(start.durationTo(Io.Clock.awake.now(io)).nanoseconds >= 15 * std.time.ns_per_ms);
+        }
+    }
+}
+
+const PerCoreReads = struct {
+    /// Past the share of `max_tasks` each of four loops would take.
+    const count = 400;
+    const max_tasks = 512;
+
+    fn readByte(io: Io, file: Io.File) !usize {
+        var byte: [1]u8 = undefined;
+        return file.readStreaming(io, &.{&byte});
+    }
+
+    fn run(io: Io, ends: [2]Io.File) !void {
+        var reads: [count]Io.Future(@typeInfo(@TypeOf(readByte)).@"fn".return_type.?) = undefined;
+        var started: usize = 0;
+        defer for (reads[0..started]) |*read| {
+            _ = read.cancel(io) catch {};
+        };
+        while (started < count) : (started += 1) reads[started] = try io.concurrent(readByte, .{ io, ends[0] });
+        // Each waits by now, all on this task's processor.
+        try io.sleep(.fromMilliseconds(20), .awake);
+        try ends[1].writeStreamingAll(io, &@as([count]u8, @splat('x')));
+        for (&reads) |*read| try testing.expectEqual(@as(usize, 1), try read.await(io));
+    }
+};
+
+test "every task may wait on one processor's loop under per_core, on each backend" {
+    if (builtin.target.os.tag == .windows or !supported) return error.SkipZigTest;
+    for (all) |backend| {
+        var r: Runtime = undefined;
+        r.init(testing.allocator, .{ .backend = backend, .workers = 3, .scheduling = .per_core, .max_tasks = PerCoreReads.max_tasks, .stack_size = .fromRaw(256 << 10) }) catch |err| switch (err) {
+            error.BackendUnavailable => return error.SkipZigTest,
+            else => |e| return e,
+        };
+        defer r.deinit();
+        const io = r.io();
+        const fds = try Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
+        var ends: [2]Io.File = undefined;
+        for (&ends, fds) |*end, fd| end.* = .{ .handle = fd, .flags = .{ .nonblocking = true } };
+        defer for (ends) |end| end.close(io);
+        var task = try io.concurrent(PerCoreReads.run, .{ io, ends });
+        try task.await(io);
+    }
+}
+
 fn sleepRealHour(io: Io) Io.Cancelable!void {
     try io.sleep(.fromSeconds(3600), .real);
 }

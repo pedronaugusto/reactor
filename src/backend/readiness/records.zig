@@ -1,10 +1,12 @@
 //! A readiness backend's records: one per descriptor it has registered with
 //! its kernel poller, holding who waits on it each way, found by descriptor
 //! through an open-addressing table (linear probing, deletion by backward
-//! shift). All of it is sized at `init`; a record is freed when its
-//! descriptor closes or, idle, to make room.
+//! shift). All of it is sized at `init`, and written only as far as it is
+//! used (`slab.unwritten`); a record is freed when its descriptor closes or,
+//! idle, to make room.
 const std = @import("std");
 const closes = @import("closes.zig");
+const slab = @import("../slab.zig");
 const aegis = @import("aegis");
 const assert = aegis.assert.invariant;
 const Allocator = std.mem.Allocator;
@@ -135,25 +137,33 @@ pub fn Records(comptime Waiter: type) type {
         };
 
         records: []Record,
+        /// The records ever used, the first of `records`: no other is
+        /// written.
+        used: u32 = 0,
         /// Index + 1 of the record holding each slot's descriptor; 0: empty.
         slots: []u32,
-        free: u32,
+        /// The slots in use now are the first `mask + 1`, a power of two at
+        /// least twice `used` (`widen`).
+        mask: usize = first_slots - 1,
+        /// The used records that are free, linked through `next_free`.
+        free: u32 = none,
         /// Where the search for an idle record to reuse goes on from.
         hand: u32 = 0,
 
+        const first_slots = 32;
+
         pub fn init(gpa: Allocator, capacity: u32) Allocator.Error!Self {
-            const n = @max(capacity, 16);
-            const records = try gpa.alloc(Record, n);
-            errdefer gpa.free(records);
-            const slots = try gpa.alloc(u32, std.math.ceilPowerOfTwoAssert(u32, 2 * n));
-            @memset(slots, 0);
-            for (records, 0..) |*r, i| r.* = .{ .next_free = if (i + 1 < n) @intCast(i + 1) else none };
-            return .{ .records = records, .slots = slots, .free = 0 };
+            const n: usize = @max(capacity, first_slots / 2);
+            const records = try slab.unwritten(gpa, Record, n);
+            errdefer slab.giveBack(gpa, Record, records);
+            const slots = try slab.unwritten(gpa, u32, std.math.ceilPowerOfTwoAssert(usize, 2 * n));
+            @memset(slots[0..first_slots], 0);
+            return .{ .records = records, .slots = slots };
         }
 
         pub fn deinit(t: *Self, gpa: Allocator) void {
-            gpa.free(t.slots);
-            gpa.free(t.records);
+            slab.giveBack(gpa, u32, t.slots);
+            slab.giveBack(gpa, Record, t.records);
             t.* = undefined;
         }
 
@@ -163,13 +173,13 @@ pub fn Records(comptime Waiter: type) type {
 
         fn home(t: *const Self, fd: posix.fd_t) usize {
             const h = @as(u64, @as(u32, @bitCast(fd))) *% 0x9E3779B97F4A7C15;
-            return @intCast((h >> 32) & (t.slots.len - 1));
+            return @intCast((h >> 32) & t.mask);
         }
 
         /// The record of `fd`, if there is one.
         pub fn find(t: *const Self, fd: posix.fd_t) ?u32 {
             var i = t.home(fd);
-            while (true) : (i = (i + 1) & (t.slots.len - 1)) {
+            while (true) : (i = (i + 1) & t.mask) {
                 const s = t.slots[i];
                 if (s == 0) return null;
                 if (t.records[s - 1].fd == fd) return s - 1;
@@ -179,15 +189,31 @@ pub fn Records(comptime Waiter: type) type {
         /// A new record for `fd`, which has none; null when all are taken.
         pub fn insert(t: *Self, fd: posix.fd_t) ?u32 {
             assert(t.find(fd) == null, "t.find(fd) == null");
-            const index = t.free;
-            if (index == none) return null;
+            const index = if (t.free != none) t.free else fresh: {
+                if (t.used == t.records.len) return null;
+                t.records[t.used] = .{};
+                t.used += 1;
+                if (2 * @as(usize, t.used) > t.mask + 1) t.widen();
+                break :fresh t.used - 1;
+            };
             const r = &t.records[index];
             t.free = r.next_free;
             r.* = .{ .fd = fd, .generation = r.generation +% 1, .in_use = true };
-            var i = t.home(fd);
-            while (t.slots[i] != 0) i = (i + 1) & (t.slots.len - 1);
-            t.slots[i] = index + 1;
+            t.place(index);
             return index;
+        }
+
+        fn place(t: *Self, index: u32) void {
+            var i = t.home(t.records[index].fd);
+            while (t.slots[i] != 0) i = (i + 1) & t.mask;
+            t.slots[i] = index + 1;
+        }
+
+        /// Twice the slots, every descriptor in its new place.
+        fn widen(t: *Self) void {
+            t.mask = 2 * t.mask + 1;
+            @memset(t.slots[0 .. t.mask + 1], 0);
+            for (t.records[0..t.used], 0..) |*r, i| if (r.in_use) t.place(@intCast(i));
         }
 
         /// Frees record `index`, which has nobody waiting.
@@ -195,7 +221,7 @@ pub fn Records(comptime Waiter: type) type {
             const r = &t.records[index];
             assert(r.in_use, "r.in_use");
             assert(r.idle(), "r.idle()");
-            const mask = t.slots.len - 1;
+            const mask = t.mask;
             var i = t.home(r.fd);
             while (t.slots[i] != index + 1) i = (i + 1) & mask;
             // Backward shift: pull later entries of the run into the hole.
@@ -218,10 +244,9 @@ pub fn Records(comptime Waiter: type) type {
         /// An idle record in use, searching on from where the last search
         /// stopped; null when none is idle.
         pub fn idleOne(t: *Self) ?u32 {
-            const n: u32 = @intCast(t.records.len);
-            for (0..n) |_| {
+            for (0..t.used) |_| {
                 const i = t.hand;
-                t.hand = (t.hand + 1) % n;
+                t.hand = (t.hand + 1) % t.used;
                 const r = &t.records[i];
                 if (r.in_use and r.idle()) return i;
             }

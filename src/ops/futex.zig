@@ -153,15 +153,7 @@ pub fn wait(table: *Table, ptr: *const u32, expected: u32, timeout: Io.Timeout, 
         return;
     }
     held.value().append(&w);
-    if (perform.deadline(p, timeout)) |deadline| {
-        if (!w.deadline.arm(deadline)) {
-            // No room for a timer: return at once, a spurious wake.
-            held.value().remove(&w);
-            held.deinit();
-            t.leaveWait();
-            return;
-        }
-    }
+    if (perform.deadline(p, timeout)) |deadline| w.deadline.arm(deadline);
     // Released once the task is off its stack, by the scheduler: a declared hand-off.
     var handoff = held.handOff();
     var release: Release = .{ .handoff = &handoff };

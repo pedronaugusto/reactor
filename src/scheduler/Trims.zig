@@ -39,10 +39,8 @@ pub const Bucket = struct {
         const first = bucket.head orelse return;
         bucket.op.backend.kind = .{ .timer = .{ .raw = first.deadline, .clock = .awake } };
         bucket.op.completion = &bucket.completion;
-        // A refused timer leaves the bucket unarmed: the next insert retries.
-        bucket.armed = if (bucket.loop.?.submit(&bucket.op)) |_| true else |err| switch (err) {
-            error.QueueFull, error.SystemResources, error.Unexpected => false,
-        };
+        bucket.loop.?.submit(&bucket.op) catch aegis.assert.never("the wheel has room for every timer");
+        bucket.armed = true;
     }
 };
 records: []Record,
@@ -79,7 +77,7 @@ pub fn stop(trims: *Trims, processor: u16) void {
 }
 
 /// Off-stack before publishing the wake hook: retain the task on its loop
-/// and append in monotonic deadline order. Timer submission is best effort.
+/// and append in monotonic deadline order.
 pub fn arm(trims: *Trims, loop: *Loop, processor: u16, task: *Task, records: *Records, pool: *const shuttle.Pool, counter: *aegis.Atomic(Count), sp: usize) void {
     const record = &trims.records[task.stack.?.raw()];
     const bucket = &trims.buckets[processor];

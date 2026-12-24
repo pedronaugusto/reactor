@@ -39,6 +39,7 @@ const Threaded = Io.Threaded;
 
 const op = @import("op.zig");
 const pending = @import("pending.zig");
+const slab = @import("slab.zig");
 const Wait = @import("wait.zig").Wait;
 const timeline = @import("../clock.zig");
 const kernel_time = @import("kernel_time.zig");
@@ -126,7 +127,11 @@ wake_pending: Raised = .{},
 /// root waits in the runtime (its thread is the host's otherwise, in a
 /// join or a call of its own), so with workers it binds to a worker's.
 binds_to: ?Handle = null,
+/// Written only as far as they are used (`slab.unwritten`).
 slots: []Slot,
+/// The slots ever used, the first of `slots`.
+used: u32 = 0,
+/// The used slots that are free.
 free: ?*Slot = null,
 
 pub fn init(gpa: Allocator, options: Options) InitError!Iocp {
@@ -136,22 +141,14 @@ pub fn init(gpa: Allocator, options: Options) InitError!Iocp {
     errdefer sys.close(timer);
     const timer_packet = try sys.createWaitPacket();
     errdefer sys.close(timer_packet);
-    var b: Iocp = .{
+    return .{
         .port = port,
         .hosted = options.port != null,
         .timer = timer,
         .precise = precise,
         .timer_packet = timer_packet,
-        .slots = try gpa.alloc(Slot, options.slots),
+        .slots = try slab.unwritten(gpa, Slot, options.slots),
     };
-    // Every slot free, the first one first out.
-    var i = b.slots.len;
-    while (i > 0) {
-        i -= 1;
-        b.slots[i] = .{ .owner = undefined, .index = @intCast(i), .next = b.free };
-        b.free = &b.slots[i];
-    }
-    return b;
 }
 
 pub fn deinit(b: *Iocp, gpa: Allocator) void {
@@ -159,7 +156,7 @@ pub fn deinit(b: *Iocp, gpa: Allocator) void {
     sys.close(b.timer_packet);
     sys.close(b.timer);
     if (!b.hosted) sys.close(b.port);
-    gpa.free(b.slots);
+    slab.giveBack(gpa, Slot, b.slots);
     b.* = undefined;
 }
 
@@ -541,8 +538,7 @@ pub fn canPend(operation: Io.Operation) bool {
 pub fn submitPending(b: *Iocp, token: pending.Token, operation: Io.Operation) error{ SystemResources, Unexpected }!?pending.Outcome {
     const handle = handleOf(operation);
     if (!b.bindHandle(handle)) return error.Unexpected;
-    const slot = b.free orelse return error.SystemResources;
-    b.free = slot.next;
+    const slot = b.takeSlot() orelse return error.SystemResources;
     slot.* = .{ .owner = b, .index = slot.index, .token = token, .target = handle };
     pending.backendWord(token.pending()).* = slot.index;
     const context: *anyopaque = &slot.status;
@@ -593,6 +589,19 @@ pub fn submitPending(b: *Iocp, token: pending.Token, operation: Io.Operation) er
 pub fn cancelPending(b: *Iocp, token: pending.Token) void {
     const slot = &b.slots[pending.backendWord(token.pending()).*];
     sys.cancel(slot.target, &slot.status.iosb);
+}
+
+/// A free slot, its `index` set; null when every slot is taken.
+fn takeSlot(b: *Iocp) ?*Slot {
+    if (b.free) |slot| {
+        b.free = slot.next;
+        return slot;
+    }
+    if (b.used == b.slots.len) return null;
+    const slot = &b.slots[b.used];
+    slot.* = .{ .owner = b, .index = b.used };
+    b.used += 1;
+    return slot;
 }
 
 fn release(b: *Iocp, slot: *Slot) void {

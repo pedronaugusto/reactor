@@ -188,6 +188,16 @@ the numbers under 65,536 are in the program's memory; a process that goes past
 them takes the next 65,536 from the system as a loop first registers one, and
 a registration it refuses fails with `SystemResources`.
 
+Any processor's loop may come to hold every task's operation, under `per_core`
+or with no processor idle to take some, so each takes what the whole runtime can
+have in flight: an operation and its deadline for each of `max_tasks`. Its
+tables are written, and backed by memory, only as far as they are used; a ring's
+queues, which the kernel sets memory aside for, are sized for a processor's
+share, and completions past them wait in the kernel. A loop's wheel has room for
+every timer. A `real` or `boot` timer is the kernel's, and one it has no room
+for is kept on the wheel instead: a deadline is never early, nor lost, and a
+sleep reads its own clock again before it ends.
+
 A group's `await` returns only once every member has given its stack back.
 Members count themselves in before they leave the group and out after the
 release, so the awaiter waits for the stacks outside the group's lock. std

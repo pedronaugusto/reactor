@@ -34,6 +34,7 @@ const posix = std.posix;
 
 const op = @import("op.zig");
 const pending = @import("pending.zig");
+const slab = @import("slab.zig");
 const Wait = @import("wait.zig").Wait;
 const calls = @import("readiness/calls.zig");
 const socket = @import("../sys/socket.zig");
@@ -157,7 +158,8 @@ pub fn Readiness(comptime Poller: type) type {
         const Records = records_.Records(Waiter);
         const List = records_.List(Waiter);
 
-        /// A batch operation waiting, from a pool sized at `init`.
+        /// A batch operation waiting, from a pool sized at `init` and
+        /// written only as far as it is used (`slab.unwritten`).
         pub const Entry = struct {
             waiter: Waiter = .{},
             token: pending.Token = undefined,
@@ -192,6 +194,9 @@ pub fn Readiness(comptime Poller: type) type {
         poller: Poller,
         records: Records,
         entries: []Entry,
+        /// The entries ever used, the first of `entries`.
+        entries_used: usize = 0,
+        /// The used entries that are free.
         free_entries: ?*Waiter = null,
         /// Completions made outside a poll, delivered by the next.
         done: Fifo = .{},
@@ -212,21 +217,28 @@ pub fn Readiness(comptime Poller: type) type {
             errdefer poller.deinit();
             var records = try Records.init(gpa, max_ops);
             errdefer records.deinit(gpa);
-            const entries = try gpa.alloc(Entry, @max(max_ops, 1));
-            var self: Self = .{ .gpa = gpa, .poller = poller, .records = records, .entries = entries };
-            for (entries) |*e| {
-                e.* = .{};
-                e.waiter.next = self.free_entries;
-                self.free_entries = &e.waiter;
-            }
-            return self;
+            const entries = try slab.unwritten(gpa, Entry, max_ops);
+            return .{ .gpa = gpa, .poller = poller, .records = records, .entries = entries };
         }
 
         pub fn deinit(self: *Self) void {
             self.poller.deinit();
             self.records.deinit(self.gpa);
-            self.gpa.free(self.entries);
+            slab.giveBack(self.gpa, Entry, self.entries);
             self.* = undefined;
+        }
+
+        /// A free entry's waiter; null when every entry is taken.
+        fn takeEntry(self: *Self) ?*Waiter {
+            if (self.free_entries) |w| {
+                self.free_entries = w.next;
+                return w;
+            }
+            if (self.entries_used == self.entries.len) return null;
+            const e = &self.entries[self.entries_used];
+            self.entries_used += 1;
+            e.* = .{};
+            return &e.waiter;
         }
 
         // Operations.
@@ -499,8 +511,7 @@ pub fn Readiness(comptime Poller: type) type {
             const fd, const direction = calls.subject(operation);
             const how = calls.howOf(operation);
             try self.nonblockingToSend(operation, fd);
-            const w = self.free_entries orelse return error.SystemResources;
-            self.free_entries = w.next;
+            const w = self.takeEntry() orelse return error.SystemResources;
             const e = Entry.of(w);
             e.* = .{ .token = token };
             if (self.now(operation, fd, direction, how)) |result| {
@@ -783,7 +794,7 @@ pub fn Readiness(comptime Poller: type) type {
                 .clock => |clock| self.fired[@backingInt(clock)] = true,
                 .record => |e| {
                     const index: u32 = @truncate(e.key);
-                    if (index >= self.records.records.len) return;
+                    if (index >= self.records.used) return;
                     const r = self.records.at(index);
                     if (!r.in_use or r.generation != @as(u32, @intCast(e.key >> 32))) return;
                     if (e.refused) |direction| {
