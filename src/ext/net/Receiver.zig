@@ -22,6 +22,7 @@ const Groups = @import("receiver/Groups.zig");
 const native = @import("../native.zig");
 const timed = @import("../../ops/timeout.zig");
 const perform = @import("../../ops/perform.zig");
+const io_ops = @import("../../runtime/io_ops.zig");
 const Loop = @import("../../Loop.zig");
 
 pool: *Pool,
@@ -137,8 +138,10 @@ pub const NextError = Io.Operation.NetRead.Error || error{ Timeout, EndOfStream 
 
 /// The next bytes the socket has, in a buffer from the pool, waiting
 /// until `timeout` for them. `SystemResources` when every buffer is lent (on
-/// io_uring, every buffer of the share the task's ring has of the pool, or
-/// its loop has no room for another operation).
+/// io_uring, every buffer of the share the task's ring has of the pool, or a
+/// worker's where the caller is a thread outside the runtime, or its loop has
+/// no room for another operation). On io_uring the rings fill the buffers, so
+/// a task of another runtime, which waits on none of them, gets `Unexpected`.
 /// The bytes are borrowed until `release` or the next `next`.
 pub fn next(r: *Receiver, io: Io, timeout: Io.Timeout) NextError![]const u8 {
     // A canceled task gets Canceled whether or not bytes are waiting, as std's operations
@@ -181,20 +184,23 @@ pub fn next(r: *Receiver, io: Io, timeout: Io.Timeout) NextError![]const u8 {
     }
 }
 
-/// The next bytes in a buffer the task's own ring provides, picked by the
-/// kernel once they are there. The request is this frame's: the kernel has
+/// The next bytes in a buffer a ring provides, picked by the kernel once they
+/// are there: the task's own ring, or for a thread outside the runtime a
+/// worker's, as its other operations are. The request is this frame's: the kernel has
 /// answered it, and any buffer it picked is lent or given back, before this
 /// returns, whatever ended the wait.
 fn provided(r: *Receiver, io: Io, groups: *Groups, timeout: Io.Timeout) NextError![]const u8 {
     const core = native.runtimeOf(io) orelse return error.Unexpected;
     const entered = native.enter();
     defer native.leave(entered);
-    if (!native.taskRuntime(core)) return error.Unexpected;
-    const p = Scheduler.processor().?;
+    const held = Scheduler.processor();
+    if (held != null and !native.taskRuntime(core)) return error.Unexpected;
+    const p = held orelse io_ops.elsewhere(core);
     const group = &groups.items[p.index];
     var request: Receive = .init(r.socket, group.id, r.pool.buffer_len);
     var o: Loop.Op = .{ .backend = .{ .kind = .{ .raw = .{ .uring = &request.raw } } } };
-    const ended = perform.run(&o, .{ .deadline = perform.deadline(p, timeout) });
+    const at = perform.deadline(p, timeout);
+    const ended: perform.Error!void = if (held != null) perform.run(&o, .{ .deadline = at }) else perform.runElsewhere(p, &o, at);
     const answer = &o.backend.state.uring;
     // A request the ring had no room for has no answer, and picked nothing.
     const picked: ?u32 = if (answer.primary_done) Receive.picked(answer.primary) else null;

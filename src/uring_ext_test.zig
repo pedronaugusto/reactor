@@ -174,6 +174,48 @@ test "native provided buffers survive a receive timeout and return after detach"
     receiver.release(bytes);
 }
 
+/// What a thread outside the runtime received, or why it did not.
+const Outside = struct {
+    io: Io,
+    receiver: *reactor.net.Receiver,
+    text: [16]u8 = undefined,
+    first: reactor.net.Receiver.NextError!usize = 0,
+    second: reactor.net.Receiver.NextError!usize = 0,
+
+    fn run(o: *Outside) void {
+        o.first = o.next(ms(5000));
+        // Nothing more comes: its deadline ends it.
+        o.second = o.next(ms(5));
+    }
+
+    fn next(o: *Outside, timeout: Io.Timeout) reactor.net.Receiver.NextError!usize {
+        const bytes = try o.receiver.next(o.io, timeout);
+        @memcpy(o.text[0..bytes.len], bytes);
+        return bytes.len;
+    }
+};
+
+test "a thread outside the runtime receives through a pool its rings fill, and its deadline ends a wait" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    var r: Runtime = undefined;
+    try runtime(&r, 1);
+    defer r.deinit();
+    const io = r.io();
+    const pair = try tcpPair(io);
+    defer for (pair) |stream| stream.close(io);
+    var pool: reactor.net.Receiver.Pool = try .init(testing.allocator, io, .{ .buffer_len = .fromRaw(16), .buffers = 4 });
+    defer pool.deinit(testing.allocator, io);
+    if (pool.groups == null) return error.SkipZigTest;
+    var receiver: reactor.net.Receiver = .init(io, &pool, pair[0].socket.handle);
+    defer receiver.deinit(io);
+    try sendAll(io, pair[1], "outside");
+    var outside: Outside = .{ .io = io, .receiver = &receiver };
+    const thread = try std.Thread.spawn(.{}, Outside.run, .{&outside});
+    thread.join();
+    try testing.expectEqualStrings("outside", outside.text[0..try outside.first]);
+    try testing.expectError(error.Timeout, outside.second);
+}
+
 test "a receive on io_uring names each failure as a receive made at once does" {
     if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     const Receive = @import("backend/uring/Receive.zig");

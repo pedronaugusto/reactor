@@ -81,7 +81,7 @@ fn run(r: *Core, o: *Loop.Op, options: perform.Options) perform.Error!void {
 
 /// The processor a thread outside the runtime has run its operations:
 /// the workers in turn, or the home processor when there are none.
-fn elsewhere(r: *Core) *Processor {
+pub fn elsewhere(r: *Core) *Processor {
     if (r.processors.len == 1) return &r.processors[0];
     // The home processor takes no turn: the workers after it do.
     return &r.processors[1 + r.scheduler.shared.placement.fetchAddWrapping(.step, .monotonic).of(r.processors.len - 1)];
