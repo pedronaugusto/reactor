@@ -8,7 +8,8 @@
 //! descriptor's life. Each readiness event makes the waiting calls, oldest
 //! first, until one would wait again. A descriptor in blocking mode (a pipe
 //! or a terminal std opened) is called only once it is ready: a read takes
-//! what is there, and a write moves the room the poller counted for a pipe
+//! what is there, or waits again where a loop on another processor took it
+//! first (`calls.make`), and a write moves the room the poller counted for a pipe
 //! or a socket (`calls.counts_room`; asked of the poller at once when none
 //! is known), else `calls.atomic_write` once `poll(2)` says it is writable.
 //!
@@ -133,7 +134,7 @@ fn actOn(o: *op.Op, w: *Waiter, fd: posix.fd_t, action: Action, room: usize) Out
                 .raw => unreachable, // unreachable: raw requests require io_uring or IOCP
 
                 .io => |operation| {
-                    const result = calls.make(operation, room) orelse if (may_wait) return .wait else failure(operation);
+                    const result = calls.make(operation, room, may_wait) orelse if (may_wait) return .wait else failure(operation);
                     o.result = .{ .io = result };
                     return .{ .done = calls.progress(operation, result) };
                 },
@@ -441,13 +442,14 @@ pub fn Readiness(comptime Poller: type) type {
         }
 
         fn attempt(self: *Self, operation: Io.Operation, fd: posix.fd_t, direction: Direction, how: How) ?Io.Operation.Result {
-            if (how == .call) return calls.make(operation, calls.atomic_write);
-            if (calls.counts_room and direction == .write) switch (self.askRoom(fd)) {
-                .room => |n| return calls.make(operation, n),
+            // A read finds out itself whether there is anything.
+            if (how == .call or direction == .read) return calls.make(operation, calls.atomic_write, true);
+            if (calls.counts_room) switch (self.askRoom(fd)) {
+                .room => |n| return calls.make(operation, n, true),
                 .full => return null,
                 .unknown => {},
             };
-            return if (calls.ready(fd, direction)) calls.make(operation, calls.atomic_write) else null;
+            return if (calls.ready(fd, direction)) calls.make(operation, calls.atomic_write, true) else null;
         }
 
         const Room = union(enum) {
@@ -659,7 +661,7 @@ pub fn Readiness(comptime Poller: type) type {
                 .fired => unreachable, // unreachable: a batch has no timers here
                 .attempt, .attempt_unwaitable => {
                     const operation = pending.unpack(e.token.pending());
-                    const result = calls.make(operation, limit) orelse if (action == .attempt) return .wait else failure(operation);
+                    const result = calls.make(operation, limit, action == .attempt) orelse if (action == .attempt) return .wait else failure(operation);
                     e.outcome = .{ .result = result };
                     return .{ .done = calls.progress(operation, result) };
                 },
@@ -846,13 +848,13 @@ pub fn Readiness(comptime Poller: type) type {
             while (it) |w| {
                 const next = w.next;
                 // A descriptor in blocking mode is written within the room
-                // counted for it, and otherwise called again only while it
-                // is still ready.
+                // counted for it, and otherwise again only while it is still
+                // ready; a read finds that out itself.
                 const counted = if (w.how == .ready_then_call and direction == .write) countedRoom(r) else null;
                 if (w.how == .ready_then_call and action == .attempt) {
                     if (counted) |n| {
                         if (n == 0) return;
-                    } else if (!first and !calls.ready(r.fd, direction)) return;
+                    } else if (direction == .write and !first and !calls.ready(r.fd, direction)) return;
                 }
                 const limit = if (counted) |n| (if (n > 0) n else calls.atomic_write) else calls.atomic_write;
                 switch (self.act(w, r.fd, action, limit)) {
@@ -862,9 +864,11 @@ pub fn Readiness(comptime Poller: type) type {
                         // Nothing left for the next: it waits for an event.
                         if (self.advance(r, direction, p)) return;
                     },
-                    .wait => if (w.how == .call) {
-                        r.ready = r.ready.without(directions(direction));
-                        if (direction == .read) r.available = 0;
+                    .wait => {
+                        if (w.how == .call) {
+                            r.ready = r.ready.without(directions(direction));
+                            if (direction == .read) r.available = 0;
+                        }
                         return;
                     },
                 }

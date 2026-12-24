@@ -160,6 +160,60 @@ test "a full table's idle record that goes as room is made for it to go leaves i
     try readable.result.wait;
 }
 
+/// Writes to a pipe when a test has waited on it too long, so a read stuck in
+/// the kernel returns and the test can fail.
+const Rescue = struct {
+    fd: posix.fd_t,
+    finished: std.atomic.Value(bool) = .init(false),
+
+    fn run(r: *Rescue) void {
+        for (0..200) |_| {
+            if (r.finished.load(.acquire)) return;
+            testing.io.sleep(.fromMilliseconds(10), .awake) catch return;
+        }
+        _ = posix.system.write(r.fd, "r", 1);
+    }
+};
+
+test "a read of a blocking pipe whose bytes another loop took first waits again, and does not hold its thread" {
+    if (comptime !has_poller) return error.SkipZigTest;
+    var core = try readiness.Readiness(Scripted).init(testing.allocator, 4);
+    defer core.deinit();
+    var completed: Completed = .{};
+    const pipe = try Io.Threaded.pipe2(.{ .CLOEXEC = true });
+    defer for (pipe) |fd| {
+        _ = posix.system.close(fd);
+    };
+    var bytes: [2][8]u8 = undefined;
+    var data: [2][1][]u8 = .{ .{&bytes[0]}, .{&bytes[1]} };
+    var reads: [2]op.Op = undefined;
+    for (&reads, &data) |*o, *d| {
+        o.* = .{ .kind = .{ .io = .{ .file_read_streaming = .{ .file = .{ .handle = pipe[0], .flags = .{ .nonblocking = false } }, .data = d } } } };
+        try park(&core, o);
+    }
+    // The event of a byte that is gone by the time it is acted on.
+    core.poller.pushReadable(@intCast(pipe[0]));
+    var rescue: Rescue = .{ .fd = pipe[1] };
+    const thread = try std.Thread.spawn(.{}, Rescue.run, .{&rescue});
+    const polled = core.poll(.nowait, &completed);
+    rescue.finished.store(true, .release);
+    thread.join();
+    try polled;
+    try testing.expectEqual(@as(usize, 0), completed.count);
+    // The next is the first waiter's, and leaves nothing for the second.
+    try testing.expect(posix.system.write(pipe[1], "x", 1) == 1);
+    core.poller.pushReadable(@intCast(pipe[0]));
+    try core.poll(.nowait, &completed);
+    try testing.expectEqual(@as(usize, 1), completed.count);
+    try testing.expectEqual(@as(usize, 1), try (try reads[0].result.io).file_read_streaming);
+    try testing.expectEqual(@as(u8, 'x'), bytes[0][0]);
+    try testing.expect(posix.system.write(pipe[1], "y", 1) == 1);
+    core.poller.pushReadable(@intCast(pipe[0]));
+    try core.poll(.nowait, &completed);
+    try testing.expectEqual(@as(usize, 1), try (try reads[1].result.io).file_read_streaming);
+    try testing.expectEqual(@as(u8, 'y'), bytes[1][0]);
+}
+
 test "a clock's timer that fires with the changelist full loses none of the events taken with it" {
     if (comptime !has_poller) return error.SkipZigTest;
     var core = try readiness.Readiness(Scripted).init(testing.allocator, 4);

@@ -175,6 +175,15 @@ most operations never need.
 
 Sockets are called with `MSG_DONTWAIT`, which a send on Darwin ignores while the socket is in blocking mode: there the backend puts a socket in non-blocking mode before it writes to it (`socket.send_honors_dontwait`), where elsewhere every socket keeps the mode it was opened in.
 
+A pipe or a terminal opened in blocking mode has no such flag, and one readiness
+event wakes the loop of every processor with a read on it. On Linux the read
+itself is told not to wait (`RWF_NOWAIT`); where the system or the file has no
+such read, the process's loops take turns at the descriptor to look and read.
+What stays open there is a reader the loops cannot see, another process on the
+same pipe: it may take the bytes between the look and the read, which then
+holds its loop until more come. A program that shares a pipe so opens it in
+non-blocking mode.
+
 Readiness records retain terminal read edges through the final bytes and EOF.
 A short call says a socket is not ready only where nothing else cuts a call
 short: a write that sent less than its call handed over, and, where the poller

@@ -7,9 +7,9 @@
 //! except where a send ignores it (Darwin, `socket.send_honors_dontwait`):
 //! the backend puts a socket there in non-blocking mode before it writes.
 //! Other descriptors are called only once they are ready, in their own
-//! mode: one read takes what is there, and one write is kept within the
-//! room the kernel counted for it (`counts_room`), or else within what a
-//! pipe takes whole (a write may always be short).
+//! mode: one read takes what is there (`readReady`), and one write is kept
+//! within the room the kernel counted for it (`counts_room`), or else within
+//! what a pipe takes whole (a write may always be short).
 const builtin = @import("builtin");
 const std = @import("std");
 const aegis = @import("aegis");
@@ -76,18 +76,20 @@ pub fn howOf(operation: Io.Operation) How {
     };
 }
 
-/// `operation` made now. Null when it would wait: only a socket's call,
-/// which passes `MSG_DONTWAIT`; a file in non-blocking mode reports
-/// `WouldBlock`, as std's own `Io` does. `room`: the most a write to a
-/// descriptor in blocking mode moves (`atomic_write` where nothing counted
-/// its room).
-pub fn make(operation: Io.Operation, room: usize) ?Io.Operation.Result {
+/// `operation` made now. Null when it would wait: a socket's call, which
+/// passes `MSG_DONTWAIT`, or a read of a file in blocking mode that has
+/// nothing (`readReady`); a file in non-blocking mode reports `WouldBlock`,
+/// as std's own `Io` does. `room`: the most a write to a descriptor in
+/// blocking mode moves (`atomic_write` where nothing counted its room).
+/// `may_wait`: the descriptor can be waited on. A file that cannot (a
+/// regular one) is read as it is.
+pub fn make(operation: Io.Operation, room: usize, may_wait: bool) ?Io.Operation.Result {
     return switch (operation) {
         .net_read => |r| if (netRead(r)) |result| .{ .net_read = result } else null,
         .net_write => |w| if (netWrite(w)) |result| .{ .net_write = result } else null,
         .net_receive => |r| if (netReceive(r)) |result| .{ .net_receive = result } else null,
         .net_send => |s| if (netSend(s)) |result| .{ .net_send = result } else null,
-        .file_read_streaming => |r| .{ .file_read_streaming = fileRead(r) },
+        .file_read_streaming => |r| if (fileRead(r, may_wait)) |result| .{ .file_read_streaming = result } else null,
         .file_write_streaming => |w| .{ .file_write_streaming = fileWrite(w, room) },
         .device_io_control => unreachable, // unreachable: device control runs borrowed, never on a loop
     };
@@ -444,15 +446,14 @@ fn sendMany(fd: posix.fd_t, messages: []net.OutgoingMessage, flags: u32) (net.So
 
 // Files in streaming mode.
 
-fn fileRead(r: Io.Operation.FileReadStreaming) Io.Operation.FileReadStreaming.Error!usize {
+fn fileRead(r: Io.Operation.FileReadStreaming, may_wait: bool) ?Io.Operation.FileReadStreaming.Error!usize {
     var iovecs: [Threaded.max_iovecs_len]posix.iovec = undefined;
-    const count = gather(&iovecs, r.data);
-    if (count == 0) return 0;
-    while (true) {
-        const rc = posix.system.readv(r.file.handle, &iovecs, @intCast(count));
-        return switch (posix.errno(rc)) {
-            .SUCCESS => if (rc == 0) error.EndOfStream else @as(usize, @intCast(rc)),
-            .INTR => continue,
+    const pieces = iovecs[0..gather(&iovecs, r.data)];
+    if (pieces.len == 0) return 0;
+    const answer = if (may_wait and !r.file.flags.nonblocking) readReady(r.file.handle, pieces) orelse return null else read(r.file.handle, pieces);
+    return switch (answer) {
+        .moved => |n| if (n == 0) error.EndOfStream else n,
+        .failed => |e| switch (e) {
             .BADF => error.NotOpenForReading,
             .AGAIN => error.WouldBlock,
             .IO => error.InputOutput,
@@ -460,9 +461,62 @@ fn fileRead(r: Io.Operation.FileReadStreaming) Io.Operation.FileReadStreaming.Er
             .NOBUFS, .NOMEM => error.SystemResources,
             .NOTCONN => error.SocketUnconnected,
             .CONNRESET => error.ConnectionResetByPeer,
-            .INVAL, .FAULT => |e| bug(e),
-            else => |e| unexpected(e),
-        };
+            .INVAL, .FAULT => bug(e),
+            else => unexpected(e),
+        },
+    };
+}
+
+/// What a file's read answered.
+const Answer = union(enum) { moved: usize, failed: E };
+
+fn read(fd: posix.fd_t, pieces: []const posix.iovec) Answer {
+    while (true) {
+        const rc = posix.system.readv(fd, pieces.ptr, @intCast(pieces.len));
+        switch (posix.errno(rc)) {
+            .SUCCESS => return .{ .moved = @intCast(rc) },
+            .INTR => {},
+            else => |e| return .{ .failed = e },
+        }
+    }
+}
+
+/// A read of a file in blocking mode that does not wait: null when there is
+/// nothing. A readiness event is no promise of it: loops on several
+/// processors may wait on one pipe, one byte wakes them all, and one takes
+/// it. Linux tells the read itself not to wait (`RWF_NOWAIT`), whoever else
+/// reads. Where the system or the file has no such read, the loops of the
+/// process take turns at a number, to ask whether it is ready and read. A
+/// reader outside those turns (another process on the pipe, or another
+/// number for it) may still come in between, and the read then waits for the
+/// next writer, as it would on any `Io`, with the loop.
+fn readReady(fd: posix.fd_t, pieces: []const posix.iovec) ?Answer {
+    if (comptime builtin.target.os.tag == .linux) {
+        if (readNoWait(fd, pieces)) |answer| return answer else |err| switch (err) {
+            error.Unsupported => {},
+        }
+    }
+    var turn = turns[@as(u32, @bitCast(fd)) % turns.len].acquireScheduling();
+    defer turn.deinit();
+    return if (ready(fd, .read)) read(fd, pieces) else null;
+}
+
+/// A turn at each descriptor number, shared by the numbers so far apart.
+var turns: [64]aegis.Guarded(void) = @splat(.init({}));
+
+fn readNoWait(fd: posix.fd_t, pieces: []const posix.iovec) error{Unsupported}!?Answer {
+    const linux = std.os.linux;
+    while (true) {
+        const rc = linux.preadv2(fd, pieces.ptr, pieces.len, -1, linux.RWF.NOWAIT);
+        switch (linux.errno(rc)) {
+            .SUCCESS => return .{ .moved = rc },
+            .INTR => {},
+            .AGAIN => return null,
+            // A kernel, or a kind of file (a terminal, a pipe on an older
+            // kernel), that knows no such read.
+            .OPNOTSUPP, .NOSYS => return error.Unsupported,
+            else => |e| return .{ .failed = e },
+        }
     }
 }
 
