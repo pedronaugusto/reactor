@@ -246,6 +246,93 @@ test "a group awaited by a task that is canceled cancels its members, waited or 
     }
 }
 
+/// A task awaiting another as its own cancel comes.
+const Awaiter = struct {
+    io: Io,
+    /// What the awaited task ended with, and what the awaiter's next
+    /// cancelation point reports.
+    awaited: anyerror!void = error.TestUnexpectedResult,
+    after: Io.Cancelable!void = {},
+
+    fn ofCancelable(a: *Awaiter) void {
+        a.run(sleepLong);
+    }
+
+    fn ofProtected(a: *Awaiter) void {
+        a.run(sleepProtected);
+    }
+
+    fn run(a: *Awaiter, comptime function: fn (Io) Io.Cancelable!void) void {
+        var task = a.io.concurrent(function, .{a.io}) catch |err| {
+            a.awaited = err;
+            return;
+        };
+        a.awaited = task.await(a.io);
+        a.after = a.io.checkCancel();
+    }
+};
+
+fn sleepProtected(io: Io) Io.Cancelable!void {
+    const before = io.swapCancelProtection(.blocked);
+    defer _ = io.swapCancelProtection(before);
+    try io.sleep(.fromMilliseconds(5), .awake);
+}
+
+/// The cancel comes before the task runs, and while it awaits.
+fn cancelAwaiters(io: Io) !void {
+    for ([_]i64{ 0, 1 }) |ms| {
+        // The awaited task ends canceled, and that was the cancel.
+        var a: Awaiter = .{ .io = io };
+        var cancelable = try io.concurrent(Awaiter.ofCancelable, .{&a});
+        if (ms > 0) try io.sleep(.fromMilliseconds(ms), .awake);
+        cancelable.cancel(io);
+        try testing.expectError(error.Canceled, a.awaited);
+        try a.after;
+        // It never saw the cancel, which is the awaiter's still.
+        var b: Awaiter = .{ .io = io };
+        var protected = try io.concurrent(Awaiter.ofProtected, .{&b});
+        if (ms > 0) try io.sleep(.fromMilliseconds(ms), .awake);
+        protected.cancel(io);
+        try b.awaited;
+        try testing.expectError(error.Canceled, b.after);
+    }
+}
+
+test "a cancel of a task that awaits another reaches the one it awaits, as on Threaded" {
+    try cancelAwaiters(testing.io);
+    try skipWithoutFibers();
+    {
+        var d: Driver = undefined;
+        try d.init(testing.allocator, 5, small);
+        defer d.deinit();
+        try cancelAwaiters(d.io());
+        // No sleep the cancel should have ended ran on.
+        try testing.expect(d.elapsed() < std.time.ns_per_s);
+    }
+    var t: Threads = undefined;
+    try t.init(testing.allocator, .{ .workers = 3, .max_tasks = 64, .stack_size = .fromRaw(256 << 10) });
+    defer t.deinit();
+    for (0..50) |_| try cancelAwaiters(t.io());
+}
+
+fn awaitChain(io: Io, left: u32) anyerror!void {
+    if (left == 0) return sleepLong(io);
+    var next = try io.concurrent(awaitChain, .{ io, left - 1 });
+    return next.await(io);
+}
+
+test "a cancel goes down a chain of awaiting tasks to the last" {
+    try skipWithoutFibers();
+    var d: Driver = undefined;
+    try d.init(testing.allocator, 6, small);
+    defer d.deinit();
+    const io = d.io();
+    var chain = try io.concurrent(awaitChain, .{ io, 200 });
+    try io.sleep(.fromMilliseconds(1), .awake);
+    try testing.expectError(error.Canceled, chain.cancel(io));
+    try testing.expect(d.elapsed() < std.time.ns_per_s);
+}
+
 test "cancel ends a task's sleep at once" {
     try skipWithoutFibers();
     var d: Driver = undefined;

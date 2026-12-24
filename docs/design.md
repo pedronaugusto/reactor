@@ -149,7 +149,10 @@ results are preserved; a pending cancel is acknowledged at the next eligible
 point. A cancel from another thread reaches the processor holding the wait as a
 message in the wait's own record, in the waiting task's frame; the task does
 not leave the wait until the processor has served the message, so a message
-never names a record that has been released. Timeouts cancel and drain every operation before returning storage to
+never names a record that has been released. A cancel of a task that awaits a
+future or a group goes on to the future or the members, and the await still
+lasts until they end; an await of a future cannot report it, so a cancel the
+future did not acknowledge stays due for the awaiting task. Timeouts cancel and drain every operation before returning storage to
 the caller. SEND_ZC retains both primary and notification ownership, including
 notification-first delivery and the ordinary-send retry. Registered files and
 buffers are detached only after the kernel has relinquished their references.
@@ -448,8 +451,10 @@ which beside the code (`glint-ignore: A004 -- <reason>: docs/design.md#safety-ty
 ### Lock order
 
 Each lock is taken by itself, except these nestings, always in this order: a
-lane's queue before its launch workers, and a task's cancel bit before a futex bucket (a cancel
-hook runs under the bit and unlinks the waiter from its bucket). Every lock
+lane's queue before its launch workers, a task's cancel bit before a futex bucket (a cancel
+hook runs under the bit and unlinks the waiter from its bucket), a group's lock before a member's
+cancel bit, and a task's cancel bit before that of the future it awaits, hand over hand down a chain
+of them. Every lock
 here is taken uncancelable, since a cancel must not leave one half held, and
 aegis's ordered guards only take a lock that may return `Canceled`; the order
 is kept by this list and the tests rather than a checked rank.

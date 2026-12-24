@@ -45,6 +45,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On epoll and kqueue tasks on several processors may read one pipe or terminal opened in blocking mode: the one that finds another took the bytes waits again. It read all the same, and held its processor's thread in the kernel, out of its cancel's reach, until more came.
 - On Windows `Io.operateTimeout` on a runtime's `Io` keeps its timeout for a thread outside the runtime, which was refused with `ConcurrencyUnavailable`.
 - An operation under `net.Deadlines` from a thread outside the runtime ends at its deadline: on Windows it ran with none, and elsewhere a write could wait past it for a peer that had stopped reading.
+- A cancel of a task in `Future.await` cancels the future it awaits, as on `Io.Threaded`; it waited for the future to end by itself, without end where that one waited for a silent peer. One the future did not take is reported by the awaiting task's next cancelation point.
 - On Linux a `Runtime.init` refused for memory frees its processors when the table of its open files is what could not be allocated.
 
 ## [0.10.4] - 2026-12-22

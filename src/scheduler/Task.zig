@@ -126,6 +126,10 @@ pub const CancelMessages = aegis.units.Count(Hook, u32);
 /// with the task's lock held, from any thread.
 pub const Hook = struct {
     cancel: *const fn (hook: *Hook, task: *Task) void,
+    /// The future the task awaits: a cancel requested of the task goes on to
+    /// it (`requestCancel`). It lives until the task has left the wait and
+    /// its own lock has been free since.
+    awaited: ?*Task = null,
 };
 
 /// Work to do once a parked task is off its stack, kept in the record that
@@ -182,12 +186,25 @@ pub fn cancelRequested(t: *Task) bool {
 }
 
 /// Marks the cancel requested and runs the hook of the wait the task is
-/// parked in, if that wait is cancelable. Once per task.
-pub fn requestCancel(t: *Task) void {
+/// parked in, if that wait is cancelable. Once per task. From a task that
+/// awaits a future it goes on to that future, and from there to the one that
+/// awaits: a loop, since the tasks may be as many as the runtime has and the
+/// caller's stack is one. The next one's lock is taken before the last one's
+/// is let go, so no awaiter leaves its wait, and gives the future back, in
+/// between.
+pub fn requestCancel(first: *Task) void {
+    var t = first;
     t.lock();
-    defer t.unlock();
-    if (t.requested.raise(.acq_rel)) return;
-    if (t.wait) |hook| hook.cancel(hook, t);
+    while (true) {
+        if (t.requested.raise(.acq_rel)) break;
+        const hook = t.wait orelse break;
+        hook.cancel(hook, t);
+        const awaited = hook.awaited orelse break;
+        awaited.lock();
+        t.unlock();
+        t = awaited;
+    }
+    t.unlock();
 }
 
 /// A cancelation point that does not wait: true when it fires, and then

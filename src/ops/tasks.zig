@@ -119,33 +119,74 @@ fn registerAwaiter(after: *Scheduler.After, waiter: *Task) void {
 /// running and registering, where a test lets the future end.
 pub var window_for_test: aegis.Atomic(?*const fn (future: *Task) void) = .init(null);
 
+/// A task's wait for a future, whose cancel goes on to the future
+/// (`Task.requestCancel`).
+const FutureWait = struct {
+    hook: Task.Hook,
+    /// The task was canceled while it waited, and the future with it.
+    passed: bool = false,
+
+    fn cancelHook(hook: *Task.Hook, t: *Task) void {
+        _ = t;
+        const w: *FutureWait = @alignCast(@fieldParentPtr("hook", hook)); // safe: the field belongs to this record
+        w.passed = true;
+    }
+};
+
 /// Waits for `t`, one of `s`'s, to end, copies its result and gives its stack
 /// back. The caller may be a task of another runtime.
+///
+/// A cancel of a waiting task is passed to `t`, and the wait still lasts
+/// until `t` has ended, as std's `Io.Threaded` does. The await cannot report
+/// it: where `t` acknowledged the cancel its result says so, and else it is
+/// still the caller's, whose next cancelation point reports it.
 pub fn await(s: *Scheduler, t: *Task, result: []u8) void {
-    const finished = &s.finished;
-    if (t.awaiter.load(.acquire) != finished) {
-        if (Scheduler.current()) |waiter| {
-            if (builtin.is_test) if (window_for_test.load(.acquire)) |window| window(t);
-            var e: Enrolment = .{ .awaiting = .of(waiter, t), .finished = finished };
-            Scheduler.park(&e.after);
-        } else {
-            var w: Awaiting = .of(null, t);
-            const a = &w.awaiter;
-            const old = t.awaiter.swap(a, .acq_rel);
-            if (old != finished) {
-                const sys = Scheduler.system();
-                while (a.done.load(.acquire) == .waiting) a.done.waitUncancelable(sys, .waiting);
-            }
-        }
-    }
-    @memcpy(result, t.result_bytes[0..result.len]);
-    s.release(t);
+    awaitDone(s, t, true);
+    take(s, t, result);
 }
 
 /// Requests `t`'s cancel, then awaits it.
 pub fn cancel(s: *Scheduler, t: *Task, result: []u8) void {
     t.requestCancel();
-    await(s, t, result);
+    awaitDone(s, t, false);
+    take(s, t, result);
+}
+
+/// `t` is done: its result copied, its stack given back.
+fn take(s: *Scheduler, t: *Task, result: []u8) void {
+    @memcpy(result, t.result_bytes[0..result.len]);
+    s.release(t);
+}
+
+/// Waits until `t` is done; `passing`: a cancel of the caller goes on to it.
+fn awaitDone(s: *Scheduler, t: *Task, comptime passing: bool) void {
+    const finished = &s.finished;
+    if (t.awaiter.load(.acquire) == finished) return;
+    const waiter = Scheduler.current() orelse return awaitDoneThread(s, t);
+    if (builtin.is_test) if (window_for_test.load(.acquire)) |window| window(t);
+    var e: Enrolment = .{ .awaiting = .of(waiter, t), .finished = finished };
+    if (!passing) return Scheduler.park(&e.after);
+    var w: FutureWait = .{ .hook = .{ .cancel = FutureWait.cancelHook, .awaited = t } };
+    waiter.enterWait(&w.hook) catch {
+        // A cancel was already due.
+        w.passed = true;
+        t.requestCancel();
+    };
+    Scheduler.park(&e.after);
+    waiter.leaveWait();
+    if (!w.passed) return;
+    // Whoever passed the cancel on may still hold `t`'s lock.
+    t.lock();
+    t.unlock();
+    waiter.execution.protection.acknowledged = t.execution.protection.acknowledged;
+}
+
+fn awaitDoneThread(s: *Scheduler, t: *Task) void {
+    var w: Awaiting = .of(null, t);
+    const a = &w.awaiter;
+    if (t.awaiter.swap(a, .acq_rel) == &s.finished) return;
+    const sys = Scheduler.system();
+    while (a.done.load(.acquire) == .waiting) a.done.waitUncancelable(sys, .waiting);
 }
 
 fn processorOf(t: *Task) *Processor {
