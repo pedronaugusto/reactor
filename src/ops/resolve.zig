@@ -362,7 +362,13 @@ fn exchange(r: Request) Error!usize {
     }
 }
 
+/// The first usable answer, the servers asked in turn: one that names a
+/// failure of its own (SERVFAIL, REFUSED), answers with no DNS message, or
+/// says to ask over TCP and does not answer there, is passed over as one that
+/// does not answer is.
 fn exchangeOne(r: Request) Error!Answer {
+    // No server, on any attempt, gave an answer.
+    var failure: Error = error.NameServerFailure;
     var entropy: [4]u8 = undefined;
     r.io.random(&entropy);
     const start: usize = if (r.config.rotate) entropy[2] % r.config.server_count else 0;
@@ -392,12 +398,17 @@ fn exchangeOne(r: Request) Error!Answer {
                 break;
             };
             if (!message.from.eql(&server) or !matches(message.data, q)) continue;
-            if (message.data[2] & 2 != 0) return tcp(r, server, q, deadline);
-            return decode(message.data, r.name, r.rr, r.port, r.out);
+            const answer = if (message.data[2] & 2 != 0) tcp(r, server, q, deadline) else decode(message.data, r.name, r.rr, r.port, r.out);
+            return answer catch |err| switch (err) {
+                error.NameServerFailure, error.InvalidPacket => {
+                    failure = err;
+                    break;
+                },
+                else => |e| e,
+            };
         }
     };
-    // No server, on any attempt, gave an answer.
-    return error.NameServerFailure;
+    return failure;
 }
 
 fn sendQuery(io: Io, socket: net.Socket, server: *const net.IpAddress, packet: []const u8, deadline: Io.Timeout) Error!void {

@@ -295,6 +295,45 @@ test "DNS retries a truncated UDP answer over TCP" {
     try stream.await(io);
 }
 
+const Failure = enum { refused, servfail, malformed, truncated };
+
+/// Answers one query with a failure; `truncated` has nobody on its TCP port.
+fn serveFailure(io: Io, socket: Io.net.Socket, how: Failure) !void {
+    var query: [512]u8 = undefined;
+    const message = try socket.receive(io, &query);
+    var packet: [512]u8 = undefined;
+    const reply = response(&packet, message.data, 1);
+    switch (how) {
+        .refused => reply[3] = 0x85,
+        .servfail => reply[3] = 0x82,
+        .malformed => reply[message.data.len - 11] = 0x40, // a label encoding DNS keeps back
+        .truncated => reply[2] |= 2,
+    }
+    try socket.send(io, &message.from, reply);
+}
+
+test "DNS asks the next server when one answers with a failure" {
+    const io = testing.io;
+    for (std.enums.values(Failure)) |how| {
+        const failing = try (Io.net.IpAddress{ .ip4 = .loopback(0) }).bind(io, .{ .mode = .dgram });
+        defer failing.close(io);
+        const answering = try (Io.net.IpAddress{ .ip4 = .loopback(0) }).bind(io, .{ .mode = .dgram });
+        defer answering.close(io);
+        var config: stub.Config = .{};
+        config.servers[0] = failing.address;
+        config.servers[1] = answering.address;
+        config.server_count = 2;
+        var first = try io.concurrent(serveFailure, .{ io, failing, how });
+        defer first.cancel(io) catch {};
+        var second = try io.concurrent(serve, .{ io, answering });
+        defer second.cancel(io) catch {};
+        var addresses: [2]Io.net.IpAddress = undefined;
+        try testing.expectEqual(@as(usize, 2), try stub.query(io, "local.example", 80, .ip4, &addresses, &config));
+        try first.await(io);
+        try second.await(io);
+    }
+}
+
 test "DNS address selection honors usable routes matching scopes and precedence" {
     const order = @import("ops/resolve/order.zig");
     const v4: Io.net.IpAddress = .{ .ip4 = .loopback(80) };

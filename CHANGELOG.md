@@ -46,6 +46,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On Windows `Io.operateTimeout` on a runtime's `Io` keeps its timeout for a thread outside the runtime, which was refused with `ConcurrencyUnavailable`.
 - An operation under `net.Deadlines` from a thread outside the runtime ends at its deadline: on Windows it ran with none, and elsewhere a write could wait past it for a peer that had stopped reading.
 - A cancel of a task in `Future.await` cancels the future it awaits, as on `Io.Threaded`; it waited for the future to end by itself, without end where that one waited for a silent peer. One the future did not take is reported by the awaiting task's next cancelation point.
+- Where a runtime resolves names itself, without libc, a name server that answers with SERVFAIL, REFUSED or a malformed reply, or that truncates its answer and gives none over TCP, is passed over for the next one of `/etc/resolv.conf`; the lookup failed at the first.
 - On Linux a `Runtime.init` refused for memory frees its processors when the table of its open files is what could not be allocated.
 
 ## [0.10.4] - 2026-12-22
