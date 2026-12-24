@@ -157,7 +157,6 @@ pub fn Readiness(comptime Poller: type) type {
     return struct {
         const Self = @This();
         const Records = records_.Records(Waiter);
-        const List = records_.List(Waiter);
 
         /// A batch operation waiting, from a pool sized at `init` and
         /// written only as far as it is used (`slab.unwritten`).
@@ -201,7 +200,8 @@ pub fn Readiness(comptime Poller: type) type {
         free_entries: ?*Waiter = null,
         /// Completions made outside a poll, delivered by the next.
         done: Fifo = .{},
-        timers: [2]List = .{ .{}, .{} },
+        /// By clock.
+        timers: [2]Waiter.Timers = .{ .{}, .{} },
         /// The deadline each clock's kernel timer is armed for.
         armed: [2]?KernelTime = .{ null, null },
         /// A wake event taken by a pump outside `poll` (one that made room
@@ -335,7 +335,7 @@ pub fn Readiness(comptime Poller: type) type {
                     w.clock = clock;
                     w.deadline = kernel_time.of(deadline.raw);
                     w.place = .timer;
-                    self.timers[@backingInt(clock)].append(w);
+                    self.timers[@backingInt(clock)].add(w);
                     const armed = self.armed[@backingInt(clock)];
                     if (armed == null or w.deadline.compare(armed.?) == .lt) self.arm(clock, w.deadline) catch |err| {
                         self.timers[@backingInt(clock)].remove(w);
@@ -888,18 +888,14 @@ pub fn Readiness(comptime Poller: type) type {
                 .boot => .boot,
             };
             const time = kernel_time.now(io_clock, Io.Threaded.global_single_threaded.io());
-            const list = &self.timers[@backingInt(clock)];
-            var earliest: ?KernelTime = null;
-            var it = list.head;
-            while (it) |w| {
-                it = w.next;
-                if (w.deadline.compare(time) != .gt) {
-                    list.remove(w);
-                    _ = self.act(w, -1, .fired, 0);
-                    self.finish(w);
-                } else if (earliest == null or w.deadline.compare(earliest.?) == .lt) earliest = w.deadline;
+            const timers = &self.timers[@backingInt(clock)];
+            while (timers.first) |w| {
+                if (w.deadline.compare(time) == .gt) break;
+                timers.remove(w);
+                _ = self.act(w, -1, .fired, 0);
+                self.finish(w);
             }
-            self.arm(clock, earliest) catch {
+            self.arm(clock, if (timers.first) |w| w.deadline else null) catch {
                 // No room for the kernel timer now: the next poll's events
                 // bring another chance, as the clock fires again unarmed.
                 self.armed[@backingInt(clock)] = null;

@@ -6,8 +6,12 @@ const records = @import("records.zig");
 const KernelTime = @import("../kernel_time.zig").KernelTime;
 const Direction = records.Direction;
 
+/// Its neighbours in the queue it waits in, or among the timers
+/// (`Timers`).
 prev: ?*Waiter = null,
 next: ?*Waiter = null,
+/// A timer's: the first of those below it (`Timers`).
+child: ?*Waiter = null,
 /// Who holds this waiter: an operation (in its scratch, where the backend
 /// finds the operation again by the waiter's place in it), or a batch
 /// entry.
@@ -41,3 +45,70 @@ pub const How = enum(u2) {
     /// A connect under way: its outcome once the socket is writable.
     connect,
 };
+
+/// One clock's timers, the earliest found at once: a pairing heap threaded
+/// through the waiters themselves, so it needs no memory and one that is
+/// canceled leaves from wherever it is. Adding one is O(1); removing one is
+/// O(log n) over many. No timer is due before the one it hangs from.
+pub const Timers = struct {
+    /// The earliest.
+    first: ?*Waiter = null,
+
+    pub fn add(t: *Timers, w: *Waiter) void {
+        w.detach();
+        t.first = if (t.first) |f| meld(f, w) else w;
+    }
+
+    pub fn remove(t: *Timers, w: *Waiter) void {
+        const below = gather(w.child);
+        if (w.prev) |p| {
+            // The one before it is the timer it hangs from, or a sibling.
+            if (p.child == w) p.child = w.next else p.next = w.next;
+            if (w.next) |n| n.prev = p;
+            if (below) |b| t.first = meld(t.first.?, b);
+        } else t.first = below;
+        w.detach();
+    }
+
+    /// Two heaps as one, whose first it returns: the later hangs from the
+    /// earlier.
+    fn meld(a: *Waiter, b: *Waiter) *Waiter {
+        const earlier, const later = if (b.deadline.compare(a.deadline) == .lt) .{ b, a } else .{ a, b };
+        later.prev = earlier;
+        later.next = earlier.child;
+        if (earlier.child) |c| c.prev = later;
+        earlier.child = later;
+        return earlier;
+    }
+
+    /// `first` and its siblings, whose timer above them is gone, as one heap:
+    /// melded two by two, and the pairs then from the last to the first,
+    /// which is what keeps a removal O(log n).
+    fn gather(first: ?*Waiter) ?*Waiter {
+        var rest = first;
+        // The pairs, linked by `next`, the last made first.
+        var pairs: ?*Waiter = null;
+        while (rest) |a| {
+            const other = a.next;
+            rest = if (other) |b| b.next else null;
+            const pair = if (other) |b| meld(a, b) else a;
+            pair.prev = null;
+            pair.next = pairs;
+            pairs = pair;
+        }
+        var all: ?*Waiter = null;
+        while (pairs) |pair| {
+            pairs = pair.next;
+            pair.next = null;
+            all = if (all) |a| meld(a, pair) else pair;
+        }
+        return all;
+    }
+};
+
+/// In no queue and among no timers.
+fn detach(w: *Waiter) void {
+    w.prev = null;
+    w.next = null;
+    w.child = null;
+}

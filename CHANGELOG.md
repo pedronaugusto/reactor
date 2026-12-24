@@ -50,6 +50,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On Windows a child process no longer inherits a Unix socket that `net.connectUnix` or a runtime's `UnixAddress.connect` made; one that outlived the connection's close kept it open, and the peer never read its end.
 - On Linux a `Runtime.init` refused for memory frees its processors when the table of its open files is what could not be allocated.
 - On epoll and kqueue a host that waits by `Loop.backendHandle` and `Loop.nextTimeout` does not sleep past a `Loop.wake` that came as it submitted an operation: `Loop.nextTimeout` is zero until the next `run`. Submitting may take the poller's events, the wake among them, and the handle then no longer said so.
+- On epoll and kqueue a sleep or a deadline on the `real` or `boot` clock costs the same however many others wait on that clock: each one that passed looked at all of them, so 16,000 sleeps took some 130 million looks to end.
 
 ## [0.10.4] - 2026-12-22
 

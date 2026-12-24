@@ -250,6 +250,69 @@ test "a clock's timer that fires with the changelist full loses none of the even
     try readable.result.wait;
 }
 
+test "a clock's timers come out earliest first, however they were added and whichever were canceled" {
+    if (comptime !has_poller) return error.SkipZigTest;
+    var prng: std.Random.DefaultPrng = .init(1);
+    const random = prng.random();
+    var waiters: [300]readiness.Waiter = undefined;
+    var listed: [waiters.len]bool = undefined;
+    var timers: readiness.Waiter.Timers = .{};
+    for (0..20) |_| {
+        for (&waiters, &listed) |*w, *in| {
+            // Few enough deadlines that some are the same.
+            w.* = .{ .deadline = .fromRaw(random.uintLessThan(u64, 200)) };
+            timers.add(w);
+            in.* = true;
+        }
+        for (&waiters, &listed) |*w, *in| {
+            if (random.boolean()) continue;
+            timers.remove(w);
+            in.* = false;
+            if (random.boolean()) continue;
+            w.deadline = .fromRaw(random.uintLessThan(u64, 200));
+            timers.add(w);
+            in.* = true;
+        }
+        var last: u64 = 0;
+        while (timers.first) |w| {
+            try testing.expect(w.deadline.raw() >= last);
+            last = w.deadline.raw();
+            timers.remove(w);
+            const i = w - &waiters[0];
+            try testing.expect(listed[i]);
+            listed[i] = false;
+        }
+        for (listed) |in| try testing.expect(!in);
+    }
+}
+
+test "a clock's timers fire as they are due, and the kernel's is set for the next" {
+    if (comptime !has_poller) return error.SkipZigTest;
+    var core = try readiness.Readiness(Scripted).init(testing.allocator, 4);
+    defer core.deinit();
+    var completed: Completed = .{};
+    const due: Io.Clock.Timestamp = .{ .raw = .fromNanoseconds(1), .clock = .real };
+    const later: Io.Clock.Timestamp = .{ .raw = .fromNanoseconds(std.math.maxInt(i64)), .clock = .real };
+    const latest: Io.Clock.Timestamp = .{ .raw = .fromNanoseconds(std.math.maxInt(i64) + 1), .clock = .real };
+    var timers: [4]op.Op = undefined;
+    for (&timers, [_]Io.Clock.Timestamp{ latest, due, later, due }) |*o, at| {
+        o.* = .{ .kind = .{ .timer = at } };
+        try park(&core, o);
+    }
+    core.poller.push(.{ .clock = .real });
+    try core.poll(.nowait, &completed);
+    try testing.expectEqual(@as(usize, 2), completed.count);
+    try timers[1].result.timer;
+    try timers[3].result.timer;
+    const armed = core.armed[@backingInt(readiness.Clock.real)].?;
+    try testing.expectEqual(@as(u64, std.math.maxInt(i64)), armed.raw());
+    for ([_]usize{ 2, 0 }) |i| core.cancel(&timers[i]);
+    try core.poll(.nowait, &completed);
+    try testing.expectEqual(timers.len, completed.count);
+    try testing.expectError(error.Canceled, timers[0].result.timer);
+    try testing.expectError(error.Canceled, timers[2].result.timer);
+}
+
 test "a batch's read makes no call on a socket known to be empty" {
     if (comptime !has_poller) return error.SkipZigTest;
     var sockets: [2]posix.fd_t = undefined;
