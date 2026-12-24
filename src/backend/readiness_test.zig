@@ -160,6 +160,23 @@ test "a full table's idle record that goes as room is made for it to go leaves i
     try readable.result.wait;
 }
 
+test "a wake taken as a registration makes room is still due, and the next poll answers it" {
+    if (comptime !has_poller) return error.SkipZigTest;
+    var core = try readiness.Readiness(Scripted).init(testing.allocator, 4);
+    defer core.deinit();
+    var completed: Completed = .{};
+    core.poller.push(.wake);
+    core.poller.crowded = true;
+    var readable: op.Op = .{ .kind = .{ .wait = .{ .readable = 9 } } };
+    try park(&core, &readable);
+    // The poller has nothing left to say: only the core knows of it.
+    try testing.expectEqual(@as(usize, 0), core.poller.count);
+    try testing.expect(core.hasCompletions());
+    try core.poll(.forever, &completed);
+    try testing.expect(!core.hasCompletions());
+    try testing.expectEqual(@as(usize, 0), completed.count);
+}
+
 /// Writes to a pipe when a test has waited on it too long, so a read stuck in
 /// the kernel returns and the test can fail.
 const Rescue = struct {

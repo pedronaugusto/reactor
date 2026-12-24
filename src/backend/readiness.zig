@@ -550,14 +550,16 @@ pub fn Readiness(comptime Poller: type) type {
             return self.poller.handle();
         }
 
-        /// Completions waiting for the next poll.
+        /// The next poll returns without waiting: completions were made outside
+        /// one, or a wake was taken there, whose event no longer makes
+        /// `handle` readable.
         pub fn hasCompletions(self: *const Self) bool {
-            return self.done.head != null;
+            return self.done.head != null or self.woke;
         }
 
         /// Delivers completions to `sink`, waiting as `wait` allows.
         pub fn poll(self: *Self, wait: Wait, sink: anytype) PollError!void {
-            var timeout = if (self.done.head != null or self.woke) Wait.nowait else wait;
+            var timeout = if (self.hasCompletions()) Wait.nowait else wait;
             while (try self.pump(timeout) == Poller.max_events) timeout = .nowait;
             // A wake this poll took, or one taken before it, is answered by
             // its return.

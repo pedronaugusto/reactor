@@ -49,6 +49,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Where a runtime resolves names itself, without libc, a name server that answers with SERVFAIL, REFUSED or a malformed reply, or that truncates its answer and gives none over TCP, is passed over for the next one of `/etc/resolv.conf`; the lookup failed at the first.
 - On Windows a child process no longer inherits a Unix socket that `net.connectUnix` or a runtime's `UnixAddress.connect` made; one that outlived the connection's close kept it open, and the peer never read its end.
 - On Linux a `Runtime.init` refused for memory frees its processors when the table of its open files is what could not be allocated.
+- On epoll and kqueue a host that waits by `Loop.backendHandle` and `Loop.nextTimeout` does not sleep past a `Loop.wake` that came as it submitted an operation: `Loop.nextTimeout` is zero until the next `run`. Submitting may take the poller's events, the wake among them, and the handle then no longer said so.
 
 ## [0.10.4] - 2026-12-22
 

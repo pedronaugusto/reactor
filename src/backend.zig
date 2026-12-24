@@ -164,8 +164,8 @@ pub const Backend = union(enum) {
     }
 
     /// Completions made outside a poll (a readiness backend's, an accept
-    /// io_uring's listeners answered or let go), which the next poll
-    /// delivers without waiting.
+    /// io_uring's listeners answered or let go), or a wake taken outside one,
+    /// which the next poll delivers without waiting.
     pub fn hasCompletions(b: *const Backend) bool {
         return switch (b.*) {
             .epoll => |e| if (has_epoll) e.hasCompletions() else unreachable, // unreachable: no such backend here
