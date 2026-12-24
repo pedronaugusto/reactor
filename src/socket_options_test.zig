@@ -161,6 +161,17 @@ test "a fixed local port already connected to the peer is AddressUnavailable, on
     }
 }
 
+test "Windows' refusals of a connect have the names POSIX's have" {
+    const refused = @import("sys/dial.zig").refused;
+    try testing.expectEqual(error.Timeout, refused(.IO_TIMEOUT));
+    try testing.expectEqual(error.HostUnreachable, refused(.HOST_UNREACHABLE));
+    try testing.expectEqual(error.NetworkUnreachable, refused(.NETWORK_UNREACHABLE));
+    try testing.expectEqual(error.AddressUnavailable, refused(.ADDRESS_ALREADY_EXISTS));
+    try testing.expectEqual(error.ConnectionRefused, refused(.CONNECTION_REFUSED));
+    try testing.expectEqual(error.ConnectionResetByPeer, refused(.CONNECTION_RESET));
+    try testing.expectEqual(error.AccessDenied, refused(.ACCESS_DENIED));
+}
+
 test "on Apple's systems a socket given its options never raises SIGPIPE, which an accepted one does not inherit" {
     if (sys.no_sigpipe == null) return error.SkipZigTest;
     const io = testing.io;

@@ -11,6 +11,7 @@ const Threaded = Io.Threaded;
 
 const op = @import("../op.zig");
 const pending = @import("../pending.zig");
+const dial = @import("../../sys/dial.zig");
 
 /// Whether `status` says the kernel ended the call because it was
 /// cancelled or its handle closed, rather than finishing it.
@@ -246,17 +247,9 @@ pub fn send(status: Status) net.Socket.SendError {
 
 pub fn connect(status: Status) op.ConnectError {
     return switch (status) {
-        .INSUFFICIENT_RESOURCES, .NO_MEMORY => error.SystemResources,
-        .CONNECTION_REFUSED => error.ConnectionRefused,
-        .CONNECTION_RESET, .REMOTE_DISCONNECT => error.ConnectionResetByPeer,
-        .NETWORK_UNREACHABLE => error.NetworkUnreachable,
-        .HOST_UNREACHABLE, .PROTOCOL_UNREACHABLE, .PORT_UNREACHABLE => error.HostUnreachable,
-        .IO_TIMEOUT => error.Timeout,
-        .ADDRESS_ALREADY_ASSOCIATED, .ADDRESS_ALREADY_EXISTS => error.AddressUnavailable,
-        .INVALID_ADDRESS, .INVALID_ADDRESS_COMPONENT => error.AddressUnavailable,
-        .ACCESS_DENIED, .NETWORK_ACCESS_DENIED => error.AccessDenied,
+        // A Unix socket's path, which no address of the network has.
         .OBJECT_NAME_NOT_FOUND, .OBJECT_PATH_NOT_FOUND => error.FileNotFound,
-        else => unexpected(status),
+        else => dial.refused(status),
     };
 }
 
