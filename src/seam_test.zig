@@ -116,6 +116,8 @@ test "a Unix connect under a hooked Io is the simulation's, on Windows too: a li
             var s: seam_testing.Seam = undefined;
             s.init(base);
             const io = s.io();
+            // The socket's path is a file: its directory comes first.
+            try Io.Dir.cwd().createDirPath(base, "/run");
             const address = try Io.net.UnixAddress.init("/run/r.sock");
             var server = try address.listen(base, .{});
             defer server.deinit(base);
@@ -323,6 +325,7 @@ fn everyEntry(base: Io) !void {
 
     // A Unix socket.
     if (Io.net.has_unix_sockets) {
+        try Io.Dir.cwd().createDirPath(base, "/run");
         const unix = try Io.net.UnixAddress.init("/run/every.sock");
         var listener = try unix.listen(base, .{});
         defer listener.deinit(base);
