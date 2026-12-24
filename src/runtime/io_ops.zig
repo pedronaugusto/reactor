@@ -345,10 +345,10 @@ const Pin = struct {
 
 /// Closes `handle` through the loop, which first ends every operation this
 /// processor's kernel queue holds on it (and on epoll and kqueue lets go of
-/// its registration).
+/// its registration). A loop takes a close whatever else it holds.
 fn closeOnRing(handle: Io.File.Handle) void {
     var o: Loop.Op = .{ .backend = .{ .kind = .{ .close = handle } } };
-    perform.run(&o, .{ .cancelable = false }) catch socket.close(handle);
+    perform.run(&o, .{ .cancelable = false }) catch aegis.assert.never("a kernel's loop takes every close");
 }
 
 /// IOCP: ends every call on `handle`, from any thread of the process, and
@@ -424,7 +424,7 @@ const Abort = struct {
     fn start(e: *Scheduler.Errand, p: *Processor) void {
         const a: *Abort = @alignCast(@fieldParentPtr("errand", e)); // safe: the field belongs to this record
         a.op.completion = &a.completion;
-        p.loop.submit(&a.op) catch a.finish();
+        p.loop.submit(&a.op) catch aegis.assert.never("a kernel's loop takes every abort");
     }
 
     fn done(c: *Loop.Completion, l: *Loop, o: *Loop.Op) void {

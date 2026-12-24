@@ -58,6 +58,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On macOS and the BSDs `waitAny` on several processes reports one only once `waitpid` can reap it, also where two end together: it held back the first it was told of and reported the second a moment early.
 - On Windows `kernel.overlapped` under a hooked `Io` (`reactor.testing`) is `Unsupported` and makes no call, as every wait but a `Wake`'s is; it made the system's call and, where that went on, stopped the program.
 - A runtime's `Io.lockStderr` or `Io.tryLockStderr` that ends with `Canceled` holds nothing. A task canceled before the runtime's first use of standard error got the error with the lock taken, and every other task waited for it for good.
+- A file or socket closed by a task whose loop has no room for another operation is let go of by the loop as any other: on epoll and kqueue a read of the next descriptor of its number waited without end, and on io_uring that number could name the closed file still. `Loop.submit` takes a `close` or an `abort` past `Loop.Options.max_ops`.
 
 ## [0.10.4] - 2026-12-22
 

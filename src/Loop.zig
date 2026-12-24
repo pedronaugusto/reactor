@@ -39,9 +39,10 @@ pub const Backend = enum { auto, io_uring, epoll, kqueue, iocp };
 
 pub const Options = struct {
     backend: Backend = .auto,
-    /// Operations in flight at once, at most: one more is `QueueFull`. A
-    /// timer the loop keeps on its own wheel is not among them: only `real`
-    /// and `boot` timers are the kernel's. The tables this sizes are written
+    /// Operations in flight at once, at most: one more is `QueueFull`, but
+    /// for a `close` or an `abort`, which ends some. A timer the loop keeps
+    /// on its own wheel is not among them: only `real` and `boot` timers are
+    /// the kernel's. The tables this sizes are written
     /// only as far as they are used, so a bound seldom reached costs address
     /// space.
     max_ops: u32 = 1024,
@@ -299,7 +300,9 @@ pub fn kind(l: *const Loop) ?backends.Kind {
 
 /// Queued for the next `run`; never blocks. A timer goes on the loop's
 /// wheel, which has room for every one, or, on the `real` and `boot`
-/// clocks, the kernel's absolute timers. An operation that completes at once (a zero-length read or
+/// clocks, the kernel's absolute timers. A `close` or an `abort` is taken
+/// also where the loop has `max_ops` operations, as it ends some of them.
+/// An operation that completes at once (a zero-length read or
 /// write; on epoll and kqueue, a call the descriptor is ready for) is
 /// delivered by the next `run` like any other. A descriptor an operation names is the
 /// loop's until it is closed through a `close` operation or announced with
@@ -341,7 +344,11 @@ pub fn start(l: *Loop, o: *Op) SubmitError!bool {
         },
         else => {},
     }
-    if (l.full()) return error.QueueFull;
+    switch (o.backend.kind) {
+        // What ends operations is never refused for their number.
+        .close, .abort => {},
+        else => if (l.full()) return error.QueueFull,
+    }
     o.backend.state.storage = .{ .scratch = undefined };
     o.backend.state.move(.hand);
     const done = l.backend.submit(&o.backend) catch |err| {

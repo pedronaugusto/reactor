@@ -421,7 +421,24 @@ pub fn submit(u: *Uring, o: *op.Op) error{ SystemResources, Unexpected }!bool {
         o.result = .{ .io = result };
         return true;
     };
-    try u.queue(o);
+    u.queue(o) catch |err| {
+        // What ends operations needs no place in a table they fill: the
+        // ring makes it now, and its completion tells nobody.
+        switch (o.kind) {
+            .close => |fd| {
+                u.submitClose(fd, Key.ignored);
+                o.result = .{ .close = {} };
+            },
+            .abort => |fd| {
+                u.submitAbort(fd, Key.ignored);
+                o.result = .{ .abort = 0 };
+            },
+            else => return err,
+        }
+        // A refused submission stays queued for the ring's next poll.
+        u.enter(.nowait) catch return true;
+        return true;
+    };
     return false;
 }
 
@@ -501,13 +518,7 @@ fn queue(u: *Uring, o: *op.Op) error{SystemResources}!void {
             u.files.use(&u.ring, sqe);
         },
         .close => |fd| u.submitClose(fd, ud),
-        .abort => |fd| {
-            u.accepts.close(u, fd);
-            u.files.remove(u, fd);
-            const sqe = u.entry();
-            sqe.prep_cancel_fd(fd, linux.IORING_ASYNC_CANCEL_ALL);
-            sqe.user_data = ud;
-        },
+        .abort => |fd| u.submitAbort(fd, ud),
         .timer => |deadline| {
             o.state.storage.scratch = .{ .io_uring = .{ .timespec = undefined } };
             const ts = &o.state.storage.scratch.io_uring.timespec;
@@ -667,6 +678,15 @@ fn submitClose(u: *Uring, fd: linux.fd_t, ud: u64) void {
     }
     const sqe = u.entry();
     sqe.prep_close(fd);
+    sqe.user_data = ud;
+}
+
+/// Ends every operation this ring holds on `fd`, which stays open.
+fn submitAbort(u: *Uring, fd: linux.fd_t, ud: u64) void {
+    u.accepts.close(u, fd);
+    u.files.remove(u, fd);
+    const sqe = u.entry();
+    sqe.prep_cancel_fd(fd, linux.IORING_ASYNC_CANCEL_ALL);
     sqe.user_data = ud;
 }
 

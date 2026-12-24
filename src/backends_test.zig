@@ -320,6 +320,40 @@ fn pipeAt(numbers: [2]posix.fd_t) ![2]posix.fd_t {
     return numbers;
 }
 
+/// Reads the byte written to `ends` once the read waits for it.
+fn readSoon(io: Io, ends: [2]posix.fd_t) !void {
+    var writing = try io.concurrent(writeSoon, .{ io, ends[1] });
+    defer writing.cancel(io) catch {};
+    var byte: [1]u8 = undefined;
+    var data: [1][]u8 = .{&byte};
+    const file: Io.File = .{ .handle = ends[0], .flags = .{ .nonblocking = true } };
+    const result = try io.operateTimeout(.{ .file_read_streaming = .{ .file = file, .data = &data } }, .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } });
+    try testing.expectEqual(@as(usize, 1), try result.file_read_streaming);
+    try writing.await(io);
+}
+
+test "a descriptor closed on a loop with no room for another operation is let go of, on each backend" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    for (all) |backend| {
+        var r: Runtime = undefined;
+        try runtime(&r, backend, 0);
+        defer r.deinit();
+        const io = r.io();
+        const loop = &r.core.processors[0].loop;
+        const first = try Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
+        try readSoon(io, first);
+        {
+            const room = loop.max_ops;
+            loop.max_ops = 0;
+            defer loop.max_ops = room;
+            for (first) |fd| (Io.File{ .handle = fd, .flags = .{ .nonblocking = true } }).close(io);
+        }
+        const second = try pipeAt(first);
+        defer for (second) |fd| (Io.File{ .handle = fd, .flags = .{ .nonblocking = true } }).close(io);
+        try readSoon(io, second);
+    }
+}
+
 test "a descriptor closed behind the loop's back, its number taken by another, is still waited on, on each readiness backend" {
     for (readiness) |backend| {
         var r: Runtime = undefined;

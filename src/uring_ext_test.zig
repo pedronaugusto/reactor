@@ -783,6 +783,30 @@ test "a cancel of one of many operations the ring holds for a batch ends that on
     try testing.expectEqual(@as(u32, 0), ended.others);
 }
 
+test "a ring whose table is full closes a descriptor at once" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    const linux = std.os.linux;
+    const Loop = @import("Loop.zig");
+    var loop: Loop = undefined;
+    loop.init(testing.allocator, .{ .backend = .io_uring, .max_ops = 8 }) catch |err| switch (err) {
+        error.BackendUnavailable => return error.SkipZigTest,
+        else => |e| return e,
+    };
+    defer loop.deinit();
+    const fds = try pipe();
+    defer closeAll(fds[1..]);
+    const ring = loop.backend.io_uring;
+    const keys = try testing.allocator.alloc(u64, ring.targets.slots.len);
+    defer testing.allocator.free(keys);
+    var taken: usize = 0;
+    defer for (keys[0..taken]) |key| ring.release(key);
+    while (ring.register(.message, .{ .message = ring })) |key| : (taken += 1) keys[taken] = key;
+    var op: Loop.Op = .{ .backend = .{ .kind = .{ .close = fds[0] } } };
+    try testing.expect(try loop.start(&op));
+    try testing.expectEqual(linux.E.BADF, linux.errno(linux.fcntl(fds[0], linux.F.GETFD, 0)));
+    try testing.expectEqual(@as(u32, 0), loop.in_flight);
+}
+
 test "provided buffer pools register while the workers adopt their rings" {
     if (builtin.target.os.tag != .linux or !supported) return error.SkipZigTest;
     for (0..16) |_| {
