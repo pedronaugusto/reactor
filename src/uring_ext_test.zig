@@ -616,6 +616,60 @@ test "a receive says which of the group's buffers it took, and alone returns fro
     try testing.expectEqual(@as(u8, 'x'), bytes[0]);
 }
 
+test "a batch's receive canceled once its readiness is posted ends canceled, though another reader took the datagram" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    const linux = std.os.linux;
+    const Loop = @import("Loop.zig");
+    const loop_internal = @import("loop/internal.zig");
+    const pending = @import("backend/pending.zig");
+    const Taken = struct {
+        canceled: u32 = 0,
+        results: u32 = 0,
+        fn take(context: *anyopaque, _: pending.Token, outcome: pending.Outcome) void {
+            const taken: *@This() = @ptrCast(@alignCast(context)); // safe: the sink's own context
+            if (outcome == .canceled) taken.canceled += 1 else taken.results += 1;
+        }
+    };
+    // Without deferred completions the kernel posts them at any system call;
+    // with them, at one that asks. Either way the wait below asks.
+    for ([_]bool{ false, true }) |off| {
+        var loop: Loop = undefined;
+        loop.init(testing.allocator, .{ .backend = .io_uring, .max_ops = 8, .uring_off = .{ .defer_taskrun = off } }) catch |err| switch (err) {
+            error.BackendUnavailable => return error.SkipZigTest,
+            else => |e| return e,
+        };
+        defer loop.deinit();
+        var taken: Taken = .{};
+        loop_internal.setBatchSink(&loop, .{ .context = &taken, .complete = Taken.take });
+        var sockets: [2]posix.fd_t = undefined;
+        try testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.socketpair(linux.AF.UNIX, linux.SOCK.DGRAM | linux.SOCK.CLOEXEC, 0, &sockets)));
+        defer closeAll(&sockets);
+        var bytes: [8]u8 = undefined;
+        var messages: [1]Io.net.IncomingMessage = .{.init};
+        const receive: Io.Operation = .{ .net_receive = .{ .socket_handle = sockets[0], .message_buffer = &messages, .data_buffer = &bytes, .flags = .{} } };
+        var storage: [1]Io.Operation.Storage = undefined;
+        var batch: Io.Batch = .init(&storage);
+        storage[0] = .{ .pending = .{ .node = .{ .prev = .none, .next = .none }, .tag = .net_receive, .userdata = undefined } };
+        pending.pack(&storage[0].pending, receive);
+        const token: pending.Token = .of(&batch, 0);
+        try testing.expect(try loop_internal.submitPending(&loop, token, receive) == null);
+        _ = try loop.run(.nowait);
+        // The datagram comes, its readiness is posted and not taken, and
+        // another reader takes the datagram.
+        try testing.expectEqual(@as(usize, 1), linux.write(sockets[1], "x", 1));
+        const ring = &loop.backend.io_uring.ring;
+        try testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.syscall6(.io_uring_enter, @as(u32, @bitCast(ring.fd)), 0, 1, linux.IORING_ENTER_GETEVENTS, 0, 0)));
+        try testing.expect(ring.cq_ready() > 0);
+        var other: [8]u8 = undefined;
+        try testing.expectEqual(@as(usize, 1), linux.read(sockets[0], &other, other.len));
+        loop_internal.cancelPending(&loop, token);
+        for (0..4) |_| _ = try loop.run(.nowait);
+        try testing.expectEqual(@as(u32, 1), taken.canceled);
+        try testing.expectEqual(@as(u32, 0), taken.results);
+        try testing.expectEqual(@as(u32, 0), loop.in_flight);
+    }
+}
+
 test "provided buffer pools register while the workers adopt their rings" {
     if (builtin.target.os.tag != .linux or !supported) return error.SkipZigTest;
     for (0..16) |_| {

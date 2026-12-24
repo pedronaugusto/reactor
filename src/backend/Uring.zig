@@ -102,8 +102,14 @@ pub const Target = union(enum) {
     listener: *Accept.Slot,
     /// A message this ring sent to another: the ring it went to.
     message: *Uring,
+    batch: Batched,
+
     /// A batch's operation.
-    batch: pending.Token,
+    pub const Batched = struct {
+        token: pending.Token,
+        /// Its cancel was asked for: it is not submitted again.
+        canceled: bool = false,
+    };
 };
 
 const Targets = slab.Slab(Target, u29);
@@ -688,7 +694,7 @@ fn readinessOnly(operation: Io.Operation) ?u32 {
 
 pub fn submitPending(u: *Uring, token: pending.Token, operation: Io.Operation) error{ SystemResources, Unexpected }!void {
     const ready = readinessOnly(operation);
-    const data = u.register(if (ready == null) .batch else .batch_ready, .{ .batch = token }) orelse return error.SystemResources;
+    const data = u.register(if (ready == null) .batch else .batch_ready, .{ .batch = .{ .token = token } }) orelse return error.SystemResources;
     u.active += 1;
     const sqe = u.entry();
     if (ready) |events| {
@@ -710,8 +716,12 @@ pub fn submitPending(u: *Uring, token: pending.Token, operation: Io.Operation) e
     }
 }
 
+/// Asks the kernel to end `token`'s operation, and keeps that it was asked: a
+/// readiness completion posted already is past the kernel's reach, and the
+/// call it leads to may find nothing.
 pub fn cancelPending(u: *Uring, token: pending.Token) void {
     const data = u.keyOf(token) orelse return;
+    u.targets.at(Key.of(data).slot()).?.batch.canceled = true;
     const sqe = u.entry();
     sqe.prep_cancel(data, 0);
     sqe.flags |= linux.IOSQE_CQE_SKIP_SUCCESS;
@@ -851,17 +861,20 @@ pub fn complete(u: *Uring, cqe: linux.io_uring_cqe, sink: anytype) void {
             u.settle(o, sink);
         },
         .batch => {
-            const token = u.batchOf(ud) orelse return;
+            const token = (u.batchOf(ud) orelse return).token;
             u.active -= 1;
             sink.completePending(token, results.ofPending(token.pending().tag, cqe));
         },
         .batch_ready => {
-            const token = u.batchOf(ud) orelse return;
+            const batched = u.batchOf(ud) orelse return;
+            const token = batched.token;
             u.active -= 1;
             if (cqe.err() == .CANCELED) return sink.completePending(token, .canceled);
             const operation = pending.unpack(token.pending());
             if (results.attempt(operation)) |result| return sink.completePending(token, .{ .result = result });
-            // Readiness that the call found gone: wait again.
+            // Readiness that the call found gone: wait again, unless the
+            // cancel came too late to find the wait this one ended.
+            if (batched.canceled) return sink.completePending(token, .canceled);
             u.submitPending(token, operation) catch sink.completePending(token, .{ .result = results.failure(operation) });
         },
         .wake => {
@@ -893,7 +906,7 @@ pub fn complete(u: *Uring, cqe: linux.io_uring_cqe, sink: anytype) void {
 
 /// The batch operation `data` names, its one completion come: its entry is
 /// freed. Null when it names nothing now or something else.
-fn batchOf(u: *Uring, data: u64) ?pending.Token {
+fn batchOf(u: *Uring, data: u64) ?Target.Batched {
     const target = u.lookup(data) orelse return null;
     if (target != .batch) return null;
     u.release(data);
@@ -905,7 +918,7 @@ fn batchOf(u: *Uring, data: u64) ?pending.Token {
 fn keyOf(u: *Uring, token: pending.Token) ?u64 {
     const found = u.targets.find(token, struct {
         fn holds(wanted: pending.Token, target: Target) bool {
-            return target == .batch and target.batch.eql(wanted);
+            return target == .batch and target.batch.token.eql(wanted);
         }
     }.holds) orelse return null;
     const tag: Tag = if (readinessOnly(pending.unpack(token.pending())) == null) .batch else .batch_ready;

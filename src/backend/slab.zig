@@ -89,6 +89,13 @@ pub fn Slab(comptime T: type, comptime Generation: type) type {
             return slot.value orelse s.refuse();
         }
 
+        /// Where the table keeps what `key` names, to be changed there; null
+        /// when it names nothing now.
+        pub fn at(s: *Self, key: Key) ?*T {
+            _ = s.get(key) orelse return null;
+            return &s.slots[key.index].value.?;
+        }
+
         /// The slot `key` names freed: its generation moves on, so a later
         /// completion carrying the key is refused. False, counted as stale,
         /// when the key no longer names it.
