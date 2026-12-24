@@ -733,16 +733,41 @@ fn socketOf(operation: Io.Operation) linux.fd_t {
 // Completion.
 
 pub fn poll(u: *Uring, wait: Wait, sink: anytype) error{ SystemResources, Unexpected }!void {
+    const accepted = u.accepts.deliver(sink);
+    _ = try u.take(if (accepted) .nowait else wait, sink);
+    if (u.notify_fd) |fd| try u.quiet(fd, sink);
+}
+
+/// Leaves the host's eventfd readable only for what comes from now on. It is
+/// cleared before the ring is looked at, not after: a completion posted, or
+/// held back until asked for, between the two signals it again, and the look
+/// that finds nothing follows a clear.
+fn quiet(u: *Uring, fd: linux.fd_t, sink: anytype) error{ SystemResources, Unexpected }!void {
+    // What is left in the ring is still the host's to come back for.
+    errdefer {
+        const one: u64 = 1;
+        _ = linux.write(fd, std.mem.asBytes(&one), 8); // eight bytes, as an eventfd is written
+    }
+    while (true) {
+        var count: u64 = 0;
+        _ = linux.read(fd, std.mem.asBytes(&count), 8); // eight bytes, as an eventfd reads
+        if (!try u.take(.nowait, sink)) return;
+    }
+}
+
+/// Submits what is queued, waits as `wait` allows, and completes everything
+/// the ring has: whether that was anything.
+fn take(u: *Uring, wait: Wait, sink: anytype) error{ SystemResources, Unexpected }!bool {
     if (!u.wake_armed) u.armWake();
-    var delivered = u.accepts.deliver(sink);
+    var taken = false;
     while (u.deferred_count > 0) {
         const cqe = u.deferred[u.deferred_head];
         u.deferred_head = (u.deferred_head + 1) % u.deferred.len;
         u.deferred_count -= 1;
         u.complete(cqe, sink);
-        delivered = true;
+        taken = true;
     }
-    try u.enter(if (delivered) .nowait else wait);
+    try u.enter(if (taken) .nowait else wait);
     var cqes: [256]linux.io_uring_cqe = undefined;
     while (true) {
         const n = u.ring.copy_cqes(&cqes, 0) catch |err| switch (err) {
@@ -750,7 +775,8 @@ pub fn poll(u: *Uring, wait: Wait, sink: anytype) error{ SystemResources, Unexpe
             else => return error.Unexpected,
         };
         for (cqes[0..n]) |cqe| u.complete(cqe, sink);
-        if (n < cqes.len) break;
+        taken = taken or n > 0;
+        if (n < cqes.len) return taken;
     }
 }
 
@@ -935,7 +961,8 @@ pub fn wake(u: *Uring) void {
     _ = linux.write(u.wake_fd, std.mem.asBytes(&one), 8); // eight bytes, as an eventfd is written
 }
 
-/// An eventfd the kernel signals on every completion, for a host's poller.
+/// An eventfd the kernel signals on every completion and `poll` clears, for a
+/// host's poller.
 pub fn handle(u: *Uring) error{ SystemResources, Unexpected }!?linux.fd_t {
     if (u.notify_fd) |fd| return fd;
     const efd = linux.eventfd(0, linux.EFD.CLOEXEC | linux.EFD.NONBLOCK);

@@ -34,6 +34,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A wait takes an `Io.Timeout` of any span: one longer than the clock counts waits as `.none` does, and a negative one has passed, at every wait of reactor's and of a runtime's `Io`.
 - On epoll, kqueue and Windows an operation of an `Io.Batch` that ends while the batch's task runs its own code is added to the batch at the task's next await, never under a `Batch.next` or `Batch.add` in progress on another thread, which could lose an operation or return one twice.
+- On io_uring `Loop.backendHandle` and `Runtime.backendHandle` stop being readable once `run` has taken what the ring had, as on epoll and kqueue: they stayed readable from the first completion on, and a host that waited on one never slept again. A host that read the eventfd itself may stop.
 - On Linux a `Runtime.init` refused for memory frees its processors when the table of its open files is what could not be allocated.
 
 ## [0.10.4] - 2026-12-22

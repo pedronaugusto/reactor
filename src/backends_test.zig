@@ -913,6 +913,53 @@ test "the loop alone on each readiness backend: a timer, a wake, a read made at 
     }
 }
 
+fn handleReadable(handle: Io.File.Handle, wait_ms: i32) !bool {
+    var pfd = [1]posix.pollfd{.{ .fd = handle, .events = posix.POLL.IN, .revents = 0 }};
+    return try posix.poll(&pfd, wait_ms) != 0;
+}
+
+/// A host's own loop: waits on the handle and runs what is ready, for `n`
+/// completions.
+fn hostTakes(l: *Loop, handle: Io.File.Handle, n: u32) !void {
+    var taken: u32 = 0;
+    while (taken < n) {
+        try testing.expect(try handleReadable(handle, 5000));
+        taken += try l.run(.nowait);
+    }
+}
+
+test "the loop's handle is readable while a run has work, and not once it has taken it, on each backend" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    for (all) |backend| {
+        var l: Loop = undefined;
+        try loopOf(&l, backend);
+        defer l.deinit();
+        const handle = try l.backendHandle();
+        const fds = try std.Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
+        defer for (fds) |fd| {
+            _ = posix.system.close(fd);
+        };
+        var out: [4]*Loop.Op = undefined;
+        for (0..3) |_| {
+            var buffer: [8]u8 = undefined;
+            var data: [1][]u8 = .{&buffer};
+            var read: Loop.Op = .{ .backend = .{ .kind = .{ .io = .{ .file_read_streaming = .{ .file = .{ .handle = fds[0], .flags = .{ .nonblocking = true } }, .data = &data } } } } };
+            try l.submit(&read);
+            try testing.expectEqual(@as(u32, 0), try l.run(.nowait));
+            try testing.expect(!try handleReadable(handle, 0));
+            _ = posix.system.write(fds[1], "x", 1);
+            try hostTakes(&l, handle, 1);
+            try testing.expectEqual(@as(usize, 1), try (try l.reap(&out)[0].backend.result.io).file_read_streaming);
+            try testing.expect(!try handleReadable(handle, 0));
+            // A wake completes nothing, and is taken by one run as well.
+            l.wake();
+            try testing.expect(try handleReadable(handle, 5000));
+            _ = try l.run(.nowait);
+            try testing.expect(!try handleReadable(handle, 0));
+        }
+    }
+}
+
 test "a descriptor closed outside the loop and announced with closing is waited on afresh when its number comes back" {
     for (readiness) |backend| {
         var l: Loop = undefined;

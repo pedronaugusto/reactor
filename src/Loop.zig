@@ -434,9 +434,10 @@ pub fn reap(l: *Loop, out: []*Op) []*Op {
     return out[0..n];
 }
 
-/// Readable when `run(.nowait)` has work: io_uring an eventfd the ring
-/// signals, epoll and kqueue their own descriptor. For a host's epoll,
-/// GLib or CFRunLoop.
+/// Readable when `run(.nowait)` has work, and no longer once it has taken
+/// it: io_uring an eventfd the ring signals and `run` clears, epoll and
+/// kqueue their own descriptor. For a host's epoll, GLib or CFRunLoop, which
+/// only waits on it.
 pub fn backendHandle(l: *Loop) error{ Unsupported, SystemResources, Unexpected }!Io.File.Handle {
     return try l.backend.handle() orelse error.Unsupported;
 }

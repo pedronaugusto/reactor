@@ -375,8 +375,6 @@ test "a host waiting on the runtime's handle is woken when a lane call ends" {
         const wait_ms: i32 = if (r.nextTimeout()) |t| @intCast(@divTrunc(t.nanoseconds, std.time.ns_per_ms)) else 5000;
         var fds = [1]posix.pollfd{.{ .fd = handle, .events = posix.POLL.IN, .revents = 0 }};
         _ = try posix.poll(&fds, wait_ms);
-        var count: u64 = 0;
-        _ = posix.system.read(handle, @ptrCast(&count), 8);
         r.run(.nowait);
     }
     task.await(io);
