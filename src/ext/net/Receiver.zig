@@ -116,8 +116,10 @@ pub const Pool = struct {
     }
 };
 
-/// A receiver of `socket`'s datagrams. `socket` is the runtime's until it is
-/// closed through the `Io` (or announced with `Loop.closing`); closed any
+/// A receiver of the bytes of `socket`, a connected stream socket: a receive
+/// of none is the end of its stream, so a datagram socket, whose datagrams may
+/// be empty, is not for it. `socket` is the runtime's until it is closed
+/// through the `Io` (or announced with `Loop.closing`); closed any
 /// other way, a plain `close`, and its number taken by another, a receive on
 /// the new descriptor waits forever.
 pub fn init(io: Io, pool: *Pool, socket: Io.net.Socket.Handle) Receiver {
