@@ -114,13 +114,19 @@ fn controlAlone(io: Io) !void {
     try testing.expectEqual(@as(usize, 0), try message.send(io, ends[0], &.{}, control, ms(5_000)));
     try testing.expectEqual(@as(usize, 0), try message.send(io, ends[0], &.{""}, control, ms(5_000)));
     try testing.expectEqual(@as(usize, 1), try message.send(io, ends[0], &.{"x"}, &.{}, ms(5_000)));
-    var room: [64]u8 align(@alignOf(usize)) = undefined;
-    const got = try message.receive(io, ends[1], &.{}, &room, .{ .timeout = ms(5_000) });
+    var room: Rights align(@alignOf(usize)) = undefined;
+    const got = try message.receive(io, ends[1], &.{}, std.mem.asBytes(&room), .{ .timeout = ms(5_000) });
+    closeCarried(&room, got.control_len);
     try testing.expectEqual(@as(usize, 0), got.data_len);
 }
 
-/// std's stream write, on a runtime.
-fn writesControlAlone(io: Io) !void {
+/// Closes the descriptor that came in `room`, where the system carried one.
+fn closeCarried(room: *const Rights, control_len: usize) void {
+    if (control_len >= @offsetOf(Rights, "fd") + @sizeOf(posix.fd_t)) _ = posix.system.close(room.fd);
+}
+
+/// std's stream write and read, on a runtime.
+fn operatesControlAlone(io: Io) !void {
     const ends = try pair();
     defer closeAll(&ends);
     var rights: Rights = .{
@@ -130,6 +136,14 @@ fn writesControlAlone(io: Io) !void {
     const control = std.mem.asBytes(&rights)[0..rights.header.len];
     const wrote = try io.operate(.{ .net_write = .{ .socket_handle = ends[0], .data = &.{""}, .control = control } });
     try testing.expectEqual(@as(usize, 0), try wrote.net_write);
+
+    // A byte is there, which a read with room for control data alone leaves.
+    try testing.expectEqual(@as(usize, 1), try message.send(io, ends[0], &.{"x"}, &.{}, ms(5_000)));
+    var room: Rights align(@alignOf(usize)) = undefined;
+    var no_data: [1][]u8 = .{&.{}};
+    const got = try (try io.operateTimeout(.{ .net_read = .{ .socket_handle = ends[1], .data = &no_data, .control = std.mem.asBytes(&room) } }, ms(5_000))).net_read;
+    closeCarried(&room, got.control_len);
+    try testing.expectEqual(@as(usize, 0), got.data_len);
 }
 
 fn both(io: Io) !void {
@@ -147,8 +161,8 @@ test "messages carry data and control data, on Threaded and on a runtime" {
     defer r.deinit();
     var task = try r.io().concurrent(both, .{r.io()});
     try task.await(r.io());
-    var writing = try r.io().concurrent(writesControlAlone, .{r.io()});
-    try writing.await(r.io());
+    var operating = try r.io().concurrent(operatesControlAlone, .{r.io()});
+    try operating.await(r.io());
 }
 
 /// One byte and the descriptor sent with it, read as std's stream read

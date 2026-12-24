@@ -249,7 +249,13 @@ fn scatter(iovecs: []posix.iovec_const, splat_buffer: *[Threaded.splat_buffer_si
 
 fn netRead(r: Io.Operation.NetRead) ?Io.Operation.NetRead.Error!net.Stream.ReadResult {
     var iovecs: [Threaded.max_iovecs_len]posix.iovec = undefined;
-    const count = gather(&iovecs, r.data);
+    var nowhere: [1]u8 = undefined;
+    var count = gather(&iovecs, r.data);
+    if (count == 0) {
+        // Room for control data alone: Darwin takes no message without a piece.
+        iovecs[0] = .{ .base = &nowhere, .len = 0 };
+        count = 1;
+    }
     var msg: posix.msghdr = .{ .name = null, .namelen = 0, .iov = &iovecs, .iovlen = @intCast(count), .control = if (r.control.len == 0) null else r.control.ptr, .controllen = @intCast(r.control.len), .flags = 0 };
     const flags: u32 = posix.MSG.DONTWAIT | @as(u32, if (@hasDecl(posix.MSG, "CMSG_CLOEXEC")) posix.MSG.CMSG_CLOEXEC else 0);
     // One buffer and no control messages: `recv`, which costs less than
