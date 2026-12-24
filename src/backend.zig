@@ -175,6 +175,18 @@ pub const Backend = union(enum) {
         };
     }
 
+    /// Whether operations, or changes to what the kernel watches, are queued
+    /// here that only the next poll hands to the kernel: until then nothing
+    /// of theirs makes `handle` readable.
+    pub fn hasUnsent(b: *const Backend) bool {
+        return switch (b.*) {
+            .io_uring => |u| if (has_uring) u.ring.sq_ready() != 0 else unreachable, // unreachable: no such backend here
+            .kqueue => |k| if (has_kqueue) k.poller.hasUnsent() else unreachable, // unreachable: no such backend here
+            // Each submission reaches the kernel as it is made.
+            .epoll, .iocp, .custom => false,
+        };
+    }
+
     /// A descriptor that is readable when `poll` has work, for a host's own
     /// poller; null for a custom backend.
     pub fn handle(b: *Backend) error{ SystemResources, Unexpected }!?Io.File.Handle {

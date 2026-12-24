@@ -143,6 +143,11 @@ fn queue(k: *Kqueue, e: Event) void {
     k.change_count += 1;
 }
 
+/// Whether changes are queued that the next wait hands to the kernel.
+pub fn hasUnsent(k: *const Kqueue) bool {
+    return k.change_count != 0;
+}
+
 /// Whether the changelist lacks room for the changes one call may queue.
 pub fn full(k: *const Kqueue) bool {
     return k.change_count + 2 > max_changes;

@@ -1101,6 +1101,52 @@ test "the loop's handle is readable while a run has work, and not once it has ta
     }
 }
 
+test "a host's next run comes at once for what a callback submitted after the poll, on each backend" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    const Late = struct {
+        const Self = @This();
+        fired: usize = 0,
+        read: *Loop.Op,
+        completion: Loop.Completion = .{ .run = fire },
+
+        fn fire(c: *Loop.Completion, l: *Loop, o: *Loop.Op) void {
+            const late: *Self = @alignCast(@fieldParentPtr("completion", c)); // safe: the field belongs to this record
+            late.fired += 1;
+            // A run looks at its timers before it asks the kernel, and after:
+            // the second time the read is submitted.
+            l.submit(if (late.fired == 1) o else late.read) catch @panic("a loop has room for two operations");
+        }
+    };
+    for (all) |backend| {
+        var l: Loop = undefined;
+        try loopOf(&l, backend);
+        defer l.deinit();
+        const handle = try l.backendHandle();
+        const fds = try std.Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
+        defer for (fds) |fd| {
+            _ = posix.system.close(fd);
+        };
+        var buffer: [8]u8 = undefined;
+        var data: [1][]u8 = .{&buffer};
+        var read: Loop.Op = .{ .backend = .{ .kind = .{ .io = .{ .file_read_streaming = .{ .file = .{ .handle = fds[0], .flags = .{ .nonblocking = true } }, .data = &data } } } } };
+        var late: Late = .{ .read = &read };
+        var timer: Loop.Op = .{ .backend = .{ .kind = .{ .timer = .{ .raw = .zero, .clock = .awake } } }, .completion = &late.completion };
+        try l.submit(&timer);
+        try testing.expectEqual(@as(u32, 2), try l.run(.nowait));
+        try testing.expectEqual(@as(usize, 2), late.fired);
+        _ = posix.system.write(fds[1], "x", 1);
+        var taken: u32 = 0;
+        var slept: bool = false;
+        while (taken == 0) {
+            if (l.nextTimeout() == null and !try handleReadable(handle, 1000)) slept = true;
+            taken += try l.run(.nowait);
+        }
+        try testing.expect(!slept);
+        var out: [1]*Loop.Op = undefined;
+        try testing.expectEqual(@as(usize, 1), try (try l.reap(&out)[0].backend.result.io).file_read_streaming);
+    }
+}
+
 test "a descriptor closed outside the loop and announced with closing is waited on afresh when its number comes back" {
     for (readiness) |backend| {
         var l: Loop = undefined;

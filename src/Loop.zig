@@ -474,9 +474,12 @@ pub fn waiting(l: *const Loop) bool {
 }
 
 /// The longest a host may wait before calling `run(.nowait)`; null when
-/// no timer is armed and nothing is ready.
+/// no timer is armed and nothing is ready. Zero while the kernel has not
+/// been handed an operation submitted since the loop last asked it, as by a
+/// callback: only a `run` does that, and until then `backendHandle` says
+/// nothing of the operation.
 pub fn nextTimeout(l: *const Loop) ?Io.Duration {
-    if (l.ready.head != null or l.backend.hasCompletions()) return .zero;
+    if (l.ready.head != null or l.backend.hasCompletions() or l.backend.hasUnsent()) return .zero;
     const next = l.wheel.next() orelse return null;
     const left = l.clock.awake().durationTo(clocks.awakeAt(next)) catch return .zero; // a timer already due is zero away
     return left.toIoDuration();
