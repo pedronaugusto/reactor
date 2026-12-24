@@ -2,6 +2,7 @@
 //! own the prepared arguments, which remain pinned until completion.
 const builtin = @import("builtin");
 const std = @import("std");
+const seam = @import("seam");
 const Io = std.Io;
 const Loop = @import("../Loop.zig");
 const backend = @import("../backend.zig");
@@ -65,9 +66,13 @@ const aegis = @import("aegis");
 /// the status block through cancelation and completion; elsewhere the call
 /// is an `Overlapped`'s, waited on the calling thread. A call that the
 /// timeout or a cancel ends but that completed first is handed back as
-/// completed, so a read's bytes are never lost to its cancel.
+/// completed, so a read's bytes are never lost to its cancel. Under a hooked
+/// `Io` (`reactor.testing`), whose handles are not the system's,
+/// `Unsupported`: the call is not made.
 pub fn overlapped(io: Io, comptime start: anytype, handle: windows.HANDLE, context: anytype, timeout: Io.Timeout) Error!windows.IO_STATUS_BLOCK {
     if (!is_windows) return error.Unsupported;
+    // A hooked `Io`'s handles are not the system's.
+    if (seam.hookOf(io) != null) return error.Unsupported;
     if (native.runtimeOf(io)) |core| {
         const entered = native.enter();
         defer native.leave(entered);
@@ -106,7 +111,7 @@ pub fn overlapped(io: Io, comptime start: anytype, handle: windows.HANDLE, conte
         return switch (err) {
             error.Timeout => error.Timeout,
             error.Canceled => error.Canceled,
-            error.Unsupported => unreachable, // unreachable: an `Overlapped` is an event, which every wait takes
+            error.Unsupported => unreachable, // unreachable: an `Overlapped` is an event, which every wait of the system's takes
             error.Unexpected => error.SystemResources,
         };
     };

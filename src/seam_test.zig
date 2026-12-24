@@ -427,7 +427,18 @@ fn everyWait(base: Io) !void {
     try testing.expectError(error.Unsupported, reactor.Process.open(io, if (builtin.target.os.tag == .windows) std.os.windows.GetCurrentProcess() else 1));
     try testing.expectError(error.Unsupported, reactor.Signals.start(io, &.{.interrupt}));
     try testing.expectError(error.Unsupported, reactor.Job.attach(io, @ptrFromInt(8)));
-    if (builtin.target.os.tag == .windows) try testing.expectError(error.Unsupported, reactor.wait(io, .{ .object = @ptrFromInt(8) }, .none));
+    if (builtin.target.os.tag == .windows) {
+        try testing.expectError(error.Unsupported, reactor.wait(io, .{ .object = @ptrFromInt(8) }, .none));
+        var made = false;
+        try testing.expectError(error.Unsupported, reactor.kernel.overlapped(io, overlappedCall, @ptrFromInt(8), &made, .none));
+        try testing.expect(!made);
+    }
+}
+
+/// An overlapped call that says it was made, and that it goes on.
+fn overlappedCall(made: *bool, _: *std.os.windows.IO_STATUS_BLOCK, _: reactor.kernel.Completion) std.os.windows.NTSTATUS {
+    made.* = true;
+    return .PENDING;
 }
 
 test "every wait of reactor under a hooked Io is the Io's own, reaching no system call, on every target" {
