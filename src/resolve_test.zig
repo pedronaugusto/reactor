@@ -334,6 +334,38 @@ test "DNS asks the next server when one answers with a failure" {
     }
 }
 
+/// Answers `db.corp` with a failure of the server's and any other name with
+/// no such name, until canceled.
+fn serveSearch(io: Io, socket: Io.net.Socket) !void {
+    while (true) {
+        var query: [512]u8 = undefined;
+        const message = try socket.receive(io, &query);
+        var packet: [512]u8 = undefined;
+        const reply = response(&packet, message.data, 0);
+        reply[3] = if (std.mem.startsWith(u8, message.data[12..], "\x02db\x04corp")) 0x82 else 0x83;
+        try socket.send(io, &message.from, reply);
+    }
+}
+
+test "a search domain the server could not answer for is the lookup's failure, whether the bare name is asked first or last" {
+    const io = testing.io;
+    const socket = try (Io.net.IpAddress{ .ip4 = .loopback(0) }).bind(io, .{ .mode = .dgram });
+    defer socket.close(io);
+    var server = try io.concurrent(serveSearch, .{ io, socket });
+    defer server.cancel(io) catch {};
+    for ([_][]const u8{ "options ndots:1", "options ndots:0" }) |options| {
+        var config: stub.Config = .{};
+        config.servers[0] = socket.address;
+        config.server_count = 1;
+        config.line("search corp");
+        config.line(options);
+        var addresses: [2]Io.net.IpAddress = undefined;
+        var canonical: stub.Name = .{};
+        try testing.expectError(error.NameServerFailure, stub.search(io, try .init("db"), 80, .ip4, &addresses, &config, &canonical));
+        try testing.expectError(error.UnknownHostName, stub.search(io, try .init("other"), 80, .ip4, &addresses, &config, &canonical));
+    }
+}
+
 test "DNS address selection honors usable routes matching scopes and precedence" {
     const order = @import("ops/resolve/order.zig");
     const v4: Io.net.IpAddress = .{ .ip4 = .loopback(80) };

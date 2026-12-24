@@ -144,11 +144,18 @@ pub fn lookupNamed(io: Io, name: HostName, port: u16, family: ?net.IpAddress.Fam
         return n;
     }
     const config = try Config.read(io);
+    return search(io, name, port, family, out, &config, canonical);
+}
+
+/// Asks the name servers for `name` as `config` says: as given, and in each
+/// of its search domains where it is not absolute. One that finds none
+/// reports the failure a caller acts on (`worse`), whichever name it was of.
+pub fn search(io: Io, name: HostName, port: u16, family: ?net.IpAddress.Family, out: []net.IpAddress, config: *const Config, canonical: *Name) Error!usize {
     const bare = std.mem.trimEnd(u8, name.bytes, ".");
     const absolute = name.bytes.len != bare.len;
     const first = absolute or reaches(std.mem.countScalar(u8, bare, '.'), config.ndots);
-    var failure: Error = error.UnknownHostName;
-    if (first) if (queryNamed(io, bare, port, family, out, &config, canonical)) |n| return n else |err| {
+    var failure: ?Error = null;
+    if (first) if (queryNamed(io, bare, port, family, out, config, canonical)) |n| return n else |err| {
         if (err == error.Canceled) return error.Canceled;
         failure = err;
     };
@@ -157,14 +164,17 @@ pub fn lookupNamed(io: Io, name: HostName, port: u16, family: ?net.IpAddress.Fam
         var candidate: [HostName.max_len]u8 = undefined;
         while (domains.next()) |domain| {
             const full = candidateIn(&candidate, bare, domain) orelse continue;
-            if (queryNamed(io, full, port, family, out, &config, canonical)) |n| return n else |err| {
+            if (queryNamed(io, full, port, family, out, config, canonical)) |n| return n else |err| {
                 if (err == error.Canceled) return error.Canceled;
-                failure = worse(failure, err);
+                failure = if (failure) |f| worse(f, err) else err;
             }
         }
     }
-    if (!first) return queryNamed(io, bare, port, family, out, &config, canonical);
-    return failure;
+    if (!first) if (queryNamed(io, bare, port, family, out, config, canonical)) |n| return n else |err| {
+        if (err == error.Canceled) return error.Canceled;
+        failure = if (failure) |f| worse(f, err) else err;
+    };
+    return failure.?; // safe: the bare name was asked, first or last
 }
 
 /// Of two failures, the one a caller acts on: a server that gave no usable
