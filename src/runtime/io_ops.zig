@@ -490,6 +490,13 @@ fn narrow(comptime E: type, err: anytype) E {
     }
 }
 
+/// How long a connect to a Unix socket whose backlog is full waits before it
+/// is made again: at first, and at most, doubling between.
+const backlog_retry = struct {
+    const first: Io.Duration = .fromMicroseconds(100);
+    const last: Io.Duration = .fromMilliseconds(10);
+};
+
 pub fn netConnectUnix(userdata: ?*anyopaque, address: *const net.UnixAddress) net.UnixAddress.ConnectError!net.Socket.Handle {
     const r = Core.of(userdata);
     // Before either way: std's own call would overrun its address with a
@@ -515,13 +522,24 @@ pub fn netConnectUnix(userdata: ?*anyopaque, address: *const net.UnixAddress) ne
         Loop.closing(fd);
         socket.close(fd);
     }
-    var o: Loop.Op = .{ .backend = .{ .kind = .{ .connect = .{ .socket = fd, .address = .{ .unix = address }, .nonblocking = start == .nonblocking } } } };
-    run(r, &o, .{}) catch |err| return switch (err) {
-        error.Canceled => error.Canceled,
-        error.SystemResources => error.SystemResources,
-        error.Timeout => unreachable, // unreachable: no deadline given
-    };
-    o.backend.result.connect catch |err| return narrow(net.UnixAddress.ConnectError, err);
+    var pause = backlog_retry.first;
+    while (true) {
+        var o: Loop.Op = .{ .backend = .{ .kind = .{ .connect = .{ .socket = fd, .address = .{ .unix = address }, .nonblocking = start == .nonblocking } } } };
+        run(r, &o, .{}) catch |err| return switch (err) {
+            error.Canceled => error.Canceled,
+            error.SystemResources => error.SystemResources,
+            error.Timeout => unreachable, // unreachable: no deadline given
+        };
+        if (o.backend.result.connect) |_| break else |err| {
+            if (err != error.WouldBlock or start != .nonblocking) return narrow(net.UnixAddress.ConnectError, err);
+        }
+        // Linux: the listener's backlog is full. A blocking connect waits in
+        // the kernel for the next accept, which no event tells a
+        // non-blocking one of.
+        const p = Scheduler.processor().?; // a thread outside the runtime took std's blocking connect above
+        try perform.sleep(perform.deadline(p, .{ .duration = .{ .raw = pause, .clock = .awake } }).?);
+        pause = .fromNanoseconds(@min(2 * pause.nanoseconds, backlog_retry.last.nanoseconds));
+    }
     if (start == .nonblocking and socket.send_honors_dontwait) socket.setBlocking(fd) catch |err| return narrow(net.UnixAddress.ConnectError, err);
     return fd;
 }

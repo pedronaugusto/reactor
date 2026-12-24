@@ -73,7 +73,9 @@ pub const Connect = struct {
     pub const Address = union(enum) {
         ip: Io.net.IpAddress,
         /// A path that fits a socket address (`sys/socket.zig`'s
-        /// `unixPathFits`), which `openUnix` checked.
+        /// `unixPathFits`), which `openUnix` checked. On epoll a connect to
+        /// a listener whose backlog is full ends in `WouldBlock`, to be made
+        /// again after a while; io_uring waits for room.
         unix: *const Io.net.UnixAddress,
     };
 };

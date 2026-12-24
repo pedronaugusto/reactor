@@ -578,6 +578,9 @@ pub const ConnectError = op.ConnectError;
 
 /// Starts a connect on a socket in non-blocking mode; null while it is
 /// under way, which ends when the socket is writable (`connected`).
+/// `WouldBlock` for a Unix socket whose listener has a full backlog, on
+/// Linux: nothing is under way and the socket reports nothing, so its caller
+/// connects again.
 pub fn connect(fd: posix.fd_t, address: op.Connect.Address) ?ConnectError!void {
     var storage: extern union { ip: Threaded.PosixAddress, unix: posix.sockaddr.un } = undefined;
     const len: posix.socklen_t = switch (address) {
@@ -589,7 +592,7 @@ pub fn connect(fd: posix.fd_t, address: op.Connect.Address) ?ConnectError!void {
         .SUCCESS => {},
         // Interrupted, a connect goes on by itself.
         .INPROGRESS, .INTR => null,
-        else => |e| connectError(e),
+        else => |e| if (e == .AGAIN and address == .unix) error.WouldBlock else connectError(e),
     };
 }
 

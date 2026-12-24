@@ -29,7 +29,9 @@ pub fn of(o: *op.Op, cqe: linux.io_uring_cqe) op.Result {
         .raw => .{ .raw = if (ours) error.Canceled else .{ .uring = cqe.res } },
         .io => |operation| .{ .io = if (ours) error.Canceled else io(o, operation, cqe) },
         .accept => .{ .accept = if (ours) error.Canceled else if (canceled) error.SocketNotListening else accept(o, cqe) },
-        .connect => .{ .connect = if (ours) error.Canceled else if (canceled) error.ConnectionResetByPeer else if (e == .SUCCESS) {} else connect(e) },
+        // A cancel interrupts a connect that waits in a kernel worker: one to
+        // a Unix socket whose listener has a full backlog.
+        .connect => .{ .connect = if (ours or (e == .INTR and o.state.canceled)) error.Canceled else if (canceled) error.ConnectionResetByPeer else if (e == .SUCCESS) {} else connect(e) },
         .read_at => .{ .read_at = if (ours) error.Canceled else if (e == .SUCCESS) @intCast(cqe.res) else readAt(e) },
         .write_at => .{ .write_at = if (ours) error.Canceled else if (e == .SUCCESS) @intCast(cqe.res) else writeAt(e) },
         .sync => .{ .sync = if (ours) error.Canceled else if (e == .SUCCESS) {} else sync(e) },

@@ -930,6 +930,42 @@ test "a Unix path past a socket address's room is not found on each backend, nev
     }
 }
 
+fn connectClose(io: Io, address: net.UnixAddress) !void {
+    const stream = try address.connect(io);
+    stream.close(io);
+}
+
+test "connects past a Unix listener's backlog wait for its accepts, or for their cancel, on each backend" {
+    // Elsewhere the system refuses a connect past the backlog.
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [net.UnixAddress.max_len]u8 = undefined;
+    // From the working directory, where tmpDir made it, so it is short.
+    const address = try net.UnixAddress.init(try std.mem.print(&path_buffer, ".zig-cache/tmp/{s}/full", .{&tmp.sub_path}));
+    for (all) |backend| {
+        var r: Runtime = undefined;
+        try runtime(&r, backend, 0);
+        defer r.deinit();
+        const io = r.io();
+        tmp.dir.deleteFile(io, "full") catch |err| if (err != error.FileNotFound) return err;
+        var listener = try address.listen(io, .{ .kernel_backlog = 1 });
+        defer listener.deinit(io);
+        var connects: [8]Io.Future(@typeInfo(@TypeOf(connectClose)).@"fn".return_type.?) = undefined;
+        for (&connects) |*connect| connect.* = try io.concurrent(connectClose, .{ io, address });
+        try io.sleep(.fromMilliseconds(5), .awake);
+        // One more, behind them all, does not wait past its cancel.
+        var canceled = try io.concurrent(connectClose, .{ io, address });
+        try io.sleep(.fromMilliseconds(1), .awake);
+        try testing.expectError(error.Canceled, canceled.cancel(io));
+        for (0..connects.len) |_| {
+            const stream = try listener.accept(io);
+            stream.close(io);
+        }
+        for (&connects) |*connect| try connect.await(io);
+    }
+}
+
 // The loop alone.
 
 fn loopOf(l: *Loop, backend: Loop.Backend) !void {

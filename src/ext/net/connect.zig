@@ -136,7 +136,8 @@ pub const UnixError = net.UnixAddress.ConnectError || error{NameTooLong};
 /// std 0.17's `Io.Threaded` drives AFD itself and the system refuses it.
 /// Under a hooked `Io` (`reactor.testing`) it is the `Io`'s connect on
 /// Windows too: a simulation's sockets are not Winsock's.
-/// The connect does not wait: a Unix socket is answered at once. A path
+/// A Unix socket answers at once, but on Linux one whose listener has a
+/// full backlog, which the connect waits for, cancelably. A path
 /// that does not fit the system's socket address is `NameTooLong`, before
 /// any socket is made: std 0.17's `Io.Threaded` copies one past the room.
 pub fn connectUnix(io: Io, address: *const net.UnixAddress) UnixError!owned.Stream {

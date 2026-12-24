@@ -41,6 +41,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A sleep never ends early and a deadline is never reported before it has passed on a loop with no room for its timer; `Io.sleep` returned at once there, and an operation, a futex wait or a batch as timed out or woken.
 - On io_uring a timed or canceled `Batch.awaitConcurrent` always returns: where a datagram another reader took had made one of its receives ready just before the cancel, the receive waited again and the await with it, until the next datagram.
 - On epoll a wait on a descriptor waited on before and closed with a plain `close` is ready, as on every other backend, where its number is nobody's or a regular file's by then: it stopped the program in a safe build.
+- On epoll a connect to a Unix socket whose listener has a full backlog waits for room, cancelably, as on io_uring and `Io.Threaded`; it failed with `Unexpected`. A `Loop`'s own `connect` operation there ends in `WouldBlock`.
 - On Linux a `Runtime.init` refused for memory frees its processors when the table of its open files is what could not be allocated.
 
 ## [0.10.4] - 2026-12-22
