@@ -433,7 +433,8 @@ test "a sleep and a deadline last as long as asked on a loop with no room for th
 }
 
 const PerCoreReads = struct {
-    /// Past the share of `max_tasks` each of four loops would take.
+    /// More than a loop has room for where four of them share out twice
+    /// `max_tasks`.
     const count = 400;
     const max_tasks = 512;
 
