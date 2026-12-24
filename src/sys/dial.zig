@@ -83,7 +83,9 @@ pub fn finish(socket: net.Socket.Handle) Error!void {
 
 fn map(err: posix.E) Error {
     return switch (err) {
-        .ADDRNOTAVAIL => error.AddressUnavailable,
+        // A fixed local port already connected to this peer: `ADDRINUSE` on
+        // Darwin and the BSDs, `ADDRNOTAVAIL` on Linux.
+        .ADDRINUSE, .ADDRNOTAVAIL => error.AddressUnavailable,
         .AFNOSUPPORT => error.AddressFamilyUnsupported,
         .ALREADY => error.ConnectionPending,
         .CONNREFUSED => error.ConnectionRefused,
@@ -93,6 +95,7 @@ fn map(err: posix.E) Error {
         .TIMEDOUT => error.Timeout,
         .ACCES, .PERM => error.AccessDenied,
         .NETDOWN => error.NetworkDown,
+        .NOBUFS, .NOMEM => error.SystemResources,
         else => error.Unexpected,
     };
 }

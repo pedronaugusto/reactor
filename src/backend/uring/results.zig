@@ -157,7 +157,9 @@ fn accept(o: *op.Op, cqe: linux.io_uring_cqe) net.Server.AcceptError!net.Socket 
 
 fn connect(e: E) op.ConnectError {
     return switch (e) {
-        .ADDRNOTAVAIL => error.AddressUnavailable,
+        // A fixed local port already connected to this peer: `ADDRINUSE` on
+        // Darwin and the BSDs, `ADDRNOTAVAIL` on Linux.
+        .ADDRINUSE, .ADDRNOTAVAIL => error.AddressUnavailable,
         .AFNOSUPPORT => error.AddressFamilyUnsupported,
         .ALREADY => error.ConnectionPending,
         .CONNREFUSED => error.ConnectionRefused,
@@ -167,6 +169,7 @@ fn connect(e: E) op.ConnectError {
         .TIMEDOUT => error.Timeout,
         .ACCES => error.AccessDenied,
         .NETDOWN => error.NetworkDown,
+        .NOBUFS, .NOMEM => error.SystemResources,
         .LOOP => error.SymLinkLoop,
         .NOENT => error.FileNotFound,
         .NOTDIR => error.NotDir,

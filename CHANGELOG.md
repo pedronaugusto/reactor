@@ -64,6 +64,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A lookup over DNS of a name asked for as given only after the search domains reports `NameServerFailure` where a server had no usable answer for one of those: it said `UnknownHostName`, as if a retry could find nothing.
 - On Windows, a lookup whose canonical name is longer than `canonical_name_buffer` gives its addresses with no canonical name; the name was written past the buffer's end.
 - On macOS, `reactor.net.message.send` takes control data with no data beside it, and `receive` a call with no room for data, as documented; both were `MessageTooBig`. A stream write of control data alone on kqueue was `Unexpected` in the same way.
+- A `reactor.net.connect` from a fixed `local_address` already connected to the same peer is `AddressUnavailable` on macOS and the BSDs, as on Linux; it was `Unexpected`. A connect the system has no memory for is `SystemResources`.
 
 ## [0.10.4] - 2026-12-22
 

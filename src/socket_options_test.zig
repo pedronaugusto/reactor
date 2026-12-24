@@ -134,6 +134,33 @@ test "a fixed local port binds twice with reuse_address, and is AddressUnavailab
     try testing.expectError(error.AddressUnavailable, net.connect(io, &second_server.socket.address, .{ .local_address = local }));
 }
 
+/// A second connection between one port and one peer.
+fn connectsTwice(io: Io) !void {
+    var server = try (IpAddress{ .ip4 = .loopback(0) }).listen(io, .{});
+    defer server.deinit(io);
+    var first = try net.connect(io, &server.socket.address, .{ .local_address = .{ .ip4 = .loopback(0) }, .reuse_address = true });
+    defer first.stream.deinit(io);
+    const local: IpAddress = .{ .ip4 = .loopback(first.stream.borrow().socket.address.getPort()) };
+    try testing.expectError(error.AddressUnavailable, net.connect(io, &server.socket.address, .{ .local_address = local, .reuse_address = true }));
+}
+
+test "a fixed local port already connected to the peer is AddressUnavailable, on Threaded and on a runtime" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest; // Windows refuses the bind itself
+    try connectsTwice(testing.io);
+    for (backends) |backend| {
+        var runtime: reactor.Runtime = undefined;
+        var options = small;
+        options.backend = backend;
+        runtime.init(testing.allocator, options) catch |err| switch (err) {
+            error.BackendUnavailable => continue,
+            else => |e| return e,
+        };
+        defer runtime.deinit();
+        var task = try runtime.io().concurrent(connectsTwice, .{runtime.io()});
+        try task.await(runtime.io());
+    }
+}
+
 test "on Apple's systems a socket given its options never raises SIGPIPE, which an accepted one does not inherit" {
     if (sys.no_sigpipe == null) return error.SkipZigTest;
     const io = testing.io;
