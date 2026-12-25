@@ -285,16 +285,19 @@ test "a group awaited by a task that is canceled cancels its members, waited or 
 const Awaiter = struct {
     io: Io,
     /// What the awaited task ended with, and what the awaiter's next
-    /// cancelation point reports.
+    /// cancelation point reports: a look for a cancel, or a wait for one,
+    /// which may come after the awaited task has ended.
     awaited: anyerror!void = error.TestUnexpectedResult,
     after: Io.Cancelable!void = {},
 
     fn ofCancelable(a: *Awaiter) void {
         a.run(sleepLong);
+        a.after = a.io.checkCancel();
     }
 
     fn ofProtected(a: *Awaiter) void {
         a.run(sleepProtected);
+        a.after = a.io.sleep(.fromSeconds(10), .awake);
     }
 
     fn run(a: *Awaiter, comptime function: fn (Io) Io.Cancelable!void) void {
@@ -303,7 +306,6 @@ const Awaiter = struct {
             return;
         };
         a.awaited = task.await(a.io);
-        a.after = a.io.checkCancel();
     }
 };
 
