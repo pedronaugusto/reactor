@@ -63,7 +63,7 @@ const Held = union(enum) {
     fn keep(held: Held, batch: *Io.Batch) void {
         batch.userdata = switch (held) {
             .waiter => |w| w,
-            .returned => |index| @ptrFromInt(@as(usize, @backingInt(index)) << 1 | 1),
+            .returned => |index| @ptrFromInt((@as(usize, @backingInt(index)) << 1) | 1),
         };
     }
 };
