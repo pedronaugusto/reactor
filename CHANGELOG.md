@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-25
+
 ### Breaking
 
 - `Runtime.start`, `Runtime.stop` and `Runtime.StartError` are gone: `Runtime.init` starts the runtime, so its `io()` works when `init` returns, `Runtime.deinit` stops and joins its threads, and `Runtime.InitError` names every failure. A failed `init` undoes itself and leaves nothing to `deinit`. Delete the `start` after `init`, and the `stop` before `deinit`.
@@ -23,6 +25,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Pins aegis 0.6.0 and shuttle 0.7.0.
 - A timer on a loop's own wheel, any but one on the `real` or `boot` clock, no longer counts against `Loop.Options.max_ops`: `Loop.submit` always takes it.
 - On io_uring a file write sends every piece it is given in one operation, positioned or streamed: what a `File.Writer` had buffered with the slice after it, and a repeated byte 4 KiB at a time positioned and 512 bytes streamed. The buffered bytes went alone, and `splatByteAll` past the buffer wrote one byte an operation. A socket write of a repeated byte sends 512 bytes a call there, where it sent 64.
 - On io_uring a positional file read fills every buffer it is given, so small reads through a `File.Reader` fill its buffer; each was a call of its own.

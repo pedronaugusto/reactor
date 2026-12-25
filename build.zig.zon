@@ -1,29 +1,29 @@
 .{
     .name = .reactor,
-    .version = "0.10.4",
+    .version = "0.11.0",
     .minimum_zig_version = "0.17.1",
     .fingerprint = 0x3cf52171583e3432,
     .paths = .{ "build.zig", "build.zig.zon", "src", "docs", "README.md", "CHANGELOG.md", "LICENSE" },
     .dependencies = .{
         .aegis = .{
-            .url = "git+https://github.com/pedronaugusto/aegis?ref=v0.5.1#1114a8af2ebaa48bee6aa21ba89f077ed6ea65a0",
-            .hash = "aegis-0.5.1-rsxourZqDgA5PtZgqxWGXDk3Pi5lhNR_x5RuATjKxETM",
+            .url = "git+https://github.com/pedronaugusto/aegis?ref=v0.6.0#4316d55f13214f2c2ede08677e947c0dd57b1993",
+            .hash = "aegis-0.6.0-rsxouhplDwC0BU9owGD90dg7gLVM0sOEkevGPTkI4kAM",
         },
 
         .shuttle = .{
-            .url = "git+https://github.com/pedronaugusto/shuttle?ref=v0.6.1#1e2d6ffcb5822ce60f31b36a68b20e766e047f7d",
-            .hash = "shuttle-0.6.1-0xOo5p02BACkr8Flc3EIdPXc_Vm0ltVKXbRN-aH4reSq",
+            .url = "git+https://github.com/pedronaugusto/shuttle?ref=v0.7.0#4c1dd30a59d51ac9d5a845b26bb0df882cd2e974",
+            .hash = "shuttle-0.7.0-0xOo5tuNBABEizZVzLnW51RR__9Chh1g1GVFqf9TwoeA",
         },
     },
     .dev_dependencies = .{
         .shakedown = .{
-            .url = "git+https://github.com/pedronaugusto/shakedown?ref=v0.8.3#6f72708d7d75a810dc9b33bd6d8ebba476647ab9",
-            .hash = "shakedown-0.8.3-BR8U4zqoIADizT7FXO9_DKEk-XIkExhQkcpBoZRGcwCO",
+            .url = "git+https://github.com/pedronaugusto/shakedown?ref=v0.10.0#d137824dd090c7e01769463bc2db44d0ca7431eb",
+            .hash = "shakedown-0.10.0-BR8U43U2JAAJ67hJ1SHjx5Cg4-jT3CyqMGTdqTLFIVUM",
         },
 
         .airlock = .{
-            .url = "git+https://github.com/pedronaugusto/airlock?ref=v0.8.3#9fc2f78632fb7374a4034e292daf77fdf2b23d36",
-            .hash = "airlock-0.8.3-rfvu6I63CQAyylCrDn9Opi31YVYujQNa6VEod2_eoiSQ",
+            .url = "git+https://github.com/pedronaugusto/airlock?ref=v0.9.0#6a0baea58fe3d6323495536fa51c86e8f6c671d9",
+            .hash = "airlock-0.9.0-rfvu6JoxDAC8n0oqBiDjZTfDhPCSf5pcJ57uXaWyNmqE",
         },
     },
     .tools = .{
