@@ -477,7 +477,8 @@ pub fn waiting(l: *const Loop) bool {
 /// no timer is armed and nothing is ready. Zero while the kernel has not
 /// been handed an operation submitted since the loop last asked it, as by a
 /// callback: only a `run` does that, and until then `backendHandle` says
-/// nothing of the operation.
+/// nothing of the operation. Zero as well before io_uring's first `run`, which
+/// has the ring listen for a `wake`.
 pub fn nextTimeout(l: *const Loop) ?Io.Duration {
     if (l.ready.head != null or l.backend.hasCompletions() or l.backend.hasUnsent()) return .zero;
     const next = l.wheel.next() orelse return null;

@@ -1069,12 +1069,25 @@ fn hostTakes(l: *Loop, handle: Io.File.Handle, n: u32) !void {
     }
 }
 
+/// Another thread, once a host has gone to sleep on the loop's handle.
+fn signalLater(fd: posix.fd_t) void {
+    Io.Threaded.global_single_threaded.io().sleep(.fromMilliseconds(5), .awake) catch return;
+    const one: u64 = 1;
+    _ = posix.system.write(fd, std.mem.asBytes(&one), 8); // eight bytes, as an eventfd is written
+}
+
+fn wakeLater(l: *Loop) void {
+    Io.Threaded.global_single_threaded.io().sleep(.fromMilliseconds(5), .awake) catch return;
+    l.wake();
+}
+
 test "the loop's handle is readable while a run has work, and not once it has taken it, on each backend" {
     if (builtin.target.os.tag == .windows) return error.SkipZigTest;
     for (all) |backend| {
         var l: Loop = undefined;
         try loopOf(&l, backend);
         defer l.deinit();
+        errdefer std.debug.print("on {t}\n", .{backend});
         const handle = try l.backendHandle();
         const fds = try std.Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
         defer for (fds) |fd| {
@@ -1097,6 +1110,62 @@ test "the loop's handle is readable while a run has work, and not once it has ta
             try testing.expect(try handleReadable(handle, 5000));
             _ = try l.run(.nowait);
             try testing.expect(!try handleReadable(handle, 0));
+            // And it wakes a host already asleep.
+            const other = try std.Thread.spawn(.{}, wakeLater, .{&l});
+            const woken = handleReadable(handle, 5000);
+            other.join();
+            try testing.expect(try woken);
+            _ = try l.run(.nowait);
+            try testing.expect(!try handleReadable(handle, 0));
+        }
+    }
+}
+
+test "a wake before the loop's first run reaches a host that waits as the loop says, on each backend" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    for (all) |backend| {
+        var l: Loop = undefined;
+        try loopOf(&l, backend);
+        defer l.deinit();
+        errdefer std.debug.print("on {t}\n", .{backend});
+        const handle = try l.backendHandle();
+        if (l.nextTimeout() != null) _ = try l.run(.nowait);
+        try testing.expectEqual(@as(?Io.Duration, null), l.nextTimeout());
+        const other = try std.Thread.spawn(.{}, wakeLater, .{&l});
+        const woken = handleReadable(handle, 5000);
+        other.join();
+        try testing.expect(try woken);
+    }
+}
+
+test "an eventfd an operation waits on wakes a host asleep on the loop's handle, every time, on each backend" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    const linux = std.os.linux;
+    for (all) |backend| {
+        var l: Loop = undefined;
+        try loopOf(&l, backend);
+        defer l.deinit();
+        errdefer std.debug.print("on {t}\n", .{backend});
+        const handle = try l.backendHandle();
+        const made = linux.eventfd(0, linux.EFD.CLOEXEC | linux.EFD.NONBLOCK);
+        try testing.expectEqual(linux.E.SUCCESS, linux.errno(made));
+        const fd: linux.fd_t = @intCast(made);
+        defer _ = linux.close(fd);
+        var out: [1]*Loop.Op = undefined;
+        for (0..4) |round| {
+            var count: u64 = 0;
+            var o: Loop.Op = .{ .backend = .{ .kind = .{ .wait = .{ .readable = fd } } } };
+            try l.submit(&o);
+            try testing.expectEqual(@as(u32, 0), try l.run(.nowait));
+            const other = try std.Thread.spawn(.{}, signalLater, .{fd});
+            const woken = handleReadable(handle, 5000);
+            other.join();
+            try testing.expect(try woken);
+            // A host may read io_uring's own eventfd, as it once had to.
+            if (backend == .io_uring and round == 1) _ = linux.read(handle, std.mem.asBytes(&count), 8); // eight bytes, as an eventfd reads
+            try testing.expectEqual(@as(u32, 1), try l.run(.nowait));
+            _ = try l.reap(&out)[0].backend.result.wait;
+            _ = linux.read(fd, std.mem.asBytes(&count), 8); // eight bytes, as an eventfd reads
         }
     }
 }

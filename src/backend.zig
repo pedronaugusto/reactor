@@ -180,7 +180,7 @@ pub const Backend = union(enum) {
     /// of theirs makes `handle` readable.
     pub fn hasUnsent(b: *const Backend) bool {
         return switch (b.*) {
-            .io_uring => |u| if (has_uring) u.ring.sq_ready() != 0 else unreachable, // unreachable: no such backend here
+            .io_uring => |u| if (has_uring) u.ring.sq_ready() != 0 or !u.wake_armed else unreachable, // unreachable: no such backend here
             .kqueue => |k| if (has_kqueue) k.poller.hasUnsent() else unreachable, // unreachable: no such backend here
             // Each submission reaches the kernel as it is made.
             .epoll, .iocp, .custom => false,

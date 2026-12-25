@@ -768,8 +768,8 @@ fn socketOf(operation: Io.Operation) linux.fd_t {
 
 pub fn poll(u: *Uring, wait: Wait, sink: anytype) error{ SystemResources, Unexpected }!void {
     const accepted = u.accepts.deliver(sink);
-    _ = try u.take(if (accepted) .nowait else wait, sink);
-    if (u.notify_fd) |fd| try u.quiet(fd, sink);
+    const taken = try u.take(if (accepted) .nowait else wait, sink);
+    if (u.notify_fd) |fd| try u.quiet(fd, taken, sink);
 }
 
 /// The most looks one poll takes at the ring after it cleared the host's
@@ -782,14 +782,49 @@ const max_looks = 4;
 /// that finds nothing follows a clear. Where every look finds more, as with a
 /// callback that submits what completes at once, the eventfd is left readable
 /// and the poll returns: the host comes back for the rest.
-fn quiet(u: *Uring, fd: linux.fd_t, sink: anytype) error{ SystemResources, Unexpected }!void {
+///
+/// After a signal the eventfd is registered afresh, where a registration
+/// signals only once for some completions (`signalsOnce`). What comes while
+/// none is registered signals nobody, and the look after finds it. `taken`,
+/// that this poll completed something, stands for a signal the host has read
+/// itself.
+fn quiet(u: *Uring, fd: linux.fd_t, taken: bool, sink: anytype) error{ SystemResources, Unexpected }!void {
     errdefer signal(fd);
+    var signaled = taken;
     for (0..max_looks) |_| {
         var count: u64 = 0;
         _ = linux.read(fd, std.mem.asBytes(&count), 8); // eight bytes, as an eventfd reads
+        signaled = signaled or count != 0;
+        if (signaled and u.signalsOnce() and !u.registerAgain(fd)) break;
         if (!try u.take(.nowait, sink)) return;
+        signaled = true;
     }
     signal(fd);
+}
+
+/// Whether a registered eventfd is signaled once, and never again, for what a
+/// write to another eventfd completes: a `wake`, or an eventfd a task waits
+/// on. The kernel puts such a signal off, as one eventfd may not signal
+/// another from inside a write, and from Linux 6.11 to 7.0 at the least never
+/// clears the bit that says one is put off. Only completions held back for
+/// the ring's thread signal from there. The kernel's version shows by the
+/// operation that came with it. The ring's own descriptor is no way out:
+/// from Linux 6.3 on such a completion does not wake a host already asleep
+/// on it.
+fn signalsOnce(u: *const Uring) bool {
+    return u.features.defer_taskrun and u.has(.BIND);
+}
+
+/// Registers the host's eventfd anew, on the ring's thread; false when the
+/// kernel refused, as for want of memory, and the next poll tries again.
+fn registerAgain(u: *Uring, fd: linux.fd_t) bool {
+    u.ring.unregister_eventfd() catch |err| switch (err) {
+        // None is registered: the last time was refused.
+        error.RingShuttingDownOrAlreadyRegisteringFiles => {},
+        else => return false,
+    };
+    u.ring.register_eventfd(fd) catch return false;
+    return true;
 }
 
 /// Makes the eventfd `fd` readable.
