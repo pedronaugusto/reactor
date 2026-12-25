@@ -95,7 +95,7 @@ pub const Options = struct {
 
 /// Sets `options` on `socket`, a socket of `socket.address`'s family. On
 /// a connected or accepted socket the buffer sizes no longer change the
-/// window scale, which its first segment fixed. On Apple's systems the
+/// window scale, which its first segment fixed. On Darwin and the BSDs the
 /// socket is also made never to raise `SIGPIPE`, as every socket reactor
 /// makes is. Under an `Io` whose sockets are not the system's (a test's
 /// hook, `reactor.testing`) no raw call runs: the hook is told the options.

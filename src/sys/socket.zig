@@ -46,8 +46,9 @@ const nonblock_flag: usize = 1 << @bitOffsetOf(posix.O, "NONBLOCK");
 /// non-blocking mode, and a socket it connects stays in it.
 pub const send_honors_dontwait = !builtin.target.os.tag.isDarwin();
 
-/// A socket of `family`, close-on-exec; on Darwin, where a send has no
-/// `MSG_NOSIGNAL` on every path, one that never raises `SIGPIPE`.
+/// A socket of `family`, close-on-exec, and on Darwin and the BSDs one that
+/// never raises `SIGPIPE`, whichever call writes to it: Darwin's sends have
+/// no `MSG_NOSIGNAL`.
 pub fn open(family: posix.sa_family_t, mode: net.Socket.Mode, protocol: ?net.Protocol, start: Start) OpenError!Handle {
     if (is_windows) return openWindows(family, mode, protocol);
     const kind, const proto = Threaded.posixSocketModeProtocol(family, mode, protocol) catch |err| return switch (err) {
@@ -63,15 +64,13 @@ pub fn open(family: posix.sa_family_t, mode: net.Socket.Mode, protocol: ?net.Pro
         switch (posix.errno(rc)) {
             .SUCCESS => {
                 const fd: posix.socket_t = @intCast(rc);
-                if (Threaded.socket_flags_unsupported) {
-                    errdefer close(fd);
-                    try setCloexec(fd);
-                    if (@hasDecl(posix.SO, "NOSIGPIPE")) {
-                        const on: c_int = 1;
-                        if (posix.errno(posix.system.setsockopt(fd, posix.SOL.SOCKET, posix.SO.NOSIGPIPE, std.mem.asBytes(&on), @sizeOf(c_int))) != .SUCCESS) return error.Unexpected; // the option is an int, its length given
-                    }
-                    if (start == .nonblocking) try setStatusFlags(fd, nonblock_flag);
+                errdefer close(fd);
+                if (Threaded.socket_flags_unsupported) try setCloexec(fd);
+                if (@hasDecl(posix.SO, "NOSIGPIPE")) {
+                    const on: c_int = 1;
+                    if (posix.errno(posix.system.setsockopt(fd, posix.SOL.SOCKET, posix.SO.NOSIGPIPE, std.mem.asBytes(&on), @sizeOf(c_int))) != .SUCCESS) return error.Unexpected; // the option is an int, its length given
                 }
+                if (Threaded.socket_flags_unsupported and start == .nonblocking) try setStatusFlags(fd, nonblock_flag);
                 return fd;
             },
             .INTR => continue,

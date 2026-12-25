@@ -68,18 +68,32 @@ test "a connect that signals interrupt on Threaded connects" {
     const io = testing.io;
     var listener = try (try IpAddress.parse("127.0.0.1", 0)).listen(io, .{});
     defer listener.deinit(io);
-    // The signal `Io.Threaded` cancels a task with, sent as fast as it can
-    // be to the thread that connects.
+    // The signal `Io.Threaded` cancels a task with, once a connect, each a
+    // little later after its start than the last, so that some land inside
+    // it. One a connect: a thread sent them without end may never run.
     const Signals = struct {
-        fn send(to: std.c.pthread_t, done: *const std.atomic.Value(bool)) void {
-            while (!done.load(.acquire)) _ = std.c.pthread_kill(to, .IO);
+        const over = std.math.maxInt(u32);
+        fn send(to: std.c.pthread_t, started: *const std.atomic.Value(u32)) void {
+            var last: u32 = 0;
+            while (true) {
+                const round = started.load(.acquire);
+                if (round == over) return;
+                if (round == last) {
+                    std.atomic.spinLoopHint();
+                    continue;
+                }
+                last = round;
+                for (0..(round % 100) * 50) |_| std.atomic.spinLoopHint();
+                _ = std.c.pthread_kill(to, .IO);
+            }
         }
     };
-    var done: std.atomic.Value(bool) = .init(false);
-    const sender = try std.Thread.spawn(.{}, Signals.send, .{ std.c.pthread_self(), &done });
+    var started: std.atomic.Value(u32) = .init(0);
+    const sender = try std.Thread.spawn(.{}, Signals.send, .{ std.c.pthread_self(), &started });
     defer sender.join();
-    defer done.store(true, .release);
-    for (0..500) |round| {
+    defer started.store(Signals.over, .release);
+    for (1..1001) |round| {
+        started.store(@intCast(round), .release);
         var connected = try net.connect(io, &listener.socket.address, .{ .timeout = if (round % 2 == 0) .none else ms(5000) });
         defer connected.stream.deinit(io);
         const accepted = try listener.accept(io);

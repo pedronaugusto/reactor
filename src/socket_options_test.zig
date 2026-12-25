@@ -172,7 +172,7 @@ test "Windows' refusals of a connect have the names POSIX's have" {
     try testing.expectEqual(error.AccessDenied, refused(.ACCESS_DENIED));
 }
 
-test "on Apple's systems a socket given its options never raises SIGPIPE, which an accepted one does not inherit" {
+test "on Darwin and the BSDs a socket given its options never raises SIGPIPE, an accepted one once it is given them" {
     if (sys.no_sigpipe == null) return error.SkipZigTest;
     const io = testing.io;
     var server = try (IpAddress{ .ip4 = .loopback(0) }).listen(io, .{});
