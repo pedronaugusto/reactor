@@ -318,6 +318,8 @@ fn stop(c: *Core) void {
     // Spares, and workers waiting as spares, see the stop.
     if (c.scheduler.monitor != null) c.scheduler.spares.stop();
     for (c.processors[1..]) |*p| if (p.thread) |t| t.join();
+    // A thread of none of them may have woken the last task.
+    c.scheduler.awaitVisits();
 }
 
 /// From the home thread, once every task has ended.

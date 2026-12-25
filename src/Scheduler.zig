@@ -399,6 +399,8 @@ pub const Processor = struct {
 
     /// From any thread: `t` runs on this processor next time it looks.
     pub fn pushRemote(p: *Processor, t: *Task) void {
+        const visit: Visit = .begin(p.scheduler);
+        defer visit.end();
         p.scheduler.records.publish(t, p.index, .ready);
         _ = p.remote.inbox.push(t);
         p.wakeIfIdle();
@@ -406,6 +408,8 @@ pub const Processor = struct {
 
     /// From any thread: `e` runs on this processor's thread.
     pub fn send(p: *Processor, e: *Errand) void {
+        const visit: Visit = .begin(p.scheduler);
+        defer visit.end();
         _ = p.remote.errands.push(e);
         p.wakeIfIdle();
     }
@@ -467,6 +471,8 @@ pub const Processor = struct {
     pub fn pushCancel(p: *Processor, m: *CancelMessage) void {
         if (m.queued) return;
         m.queued = true;
+        const visit: Visit = .begin(p.scheduler);
+        defer visit.end();
         _ = m.task.cancel_messages.fetchAddWrapping(.fromRaw(1), .release);
         _ = p.remote.cancels.push(m);
         p.wakeIfIdle();
@@ -908,6 +914,8 @@ const Passes = Monitor.Passes;
 const Tasks = aegis.units.Count(Task, u32);
 /// A number of processors.
 const Processors = aegis.units.Count(Processor, u32);
+/// A number of visits under way.
+const Visits = aegis.units.Count(Visit, u32);
 /// A number of things that happened to tasks, over the runtime's life.
 const TaskEvents = aegis.units.Count(Task, u64);
 
@@ -937,6 +945,35 @@ const Turn = enum(u32) {
     }
 };
 
+/// One hand-over of a task or a message to a scheduler, from before it is
+/// published to the last look at the scheduler after it. What is handed over
+/// may be the last thing the runtime's end waits for, and the thread still has
+/// a processor to wake: the scheduler's own are joined before anything is
+/// freed, and any other, another runtime's processor among them, is counted
+/// here, which `awaitVisits` waits out.
+pub const Visit = struct {
+    /// Null for a thread that holds one of the scheduler's own processors.
+    to: ?*Scheduler,
+
+    pub fn begin(s: *Scheduler) Visit {
+        if (heldNow()) |p| if (p.scheduler == s) return .{ .to = null };
+        // Seen by the runtime's end through what is published next.
+        _ = s.shared.visits.fetchAddWrapping(.fromRaw(1), .monotonic);
+        return .{ .to = s };
+    }
+
+    pub fn end(v: Visit) void {
+        const s = v.to orelse return;
+        _ = s.shared.visits.fetchSubWrapping(.fromRaw(1), .release);
+    }
+};
+
+/// From the runtime's end, once every task has ended: no thread looks at this
+/// scheduler any more when it returns.
+pub fn awaitVisits(s: *const Scheduler) void {
+    while (!s.shared.visits.load(.acquire).eql(.fromRaw(0))) std.atomic.spinLoopHint();
+}
+
 pub const Shared = struct {
     inject: aegis.BlockingGuarded(Injected) = .init(.{}),
     /// How many tasks the global queue holds, readable without its lock.
@@ -946,6 +983,9 @@ pub const Shared = struct {
     /// Processors looking for work: spinning before they wait, or woken to
     /// look (`wakeIdle`) and not yet out of their kernel.
     searching: aegis.Atomic(Processors) = .init(.fromRaw(0)),
+    /// Hand-overs under way from threads that hold none of this scheduler's
+    /// processors (`Visit`).
+    visits: aegis.Atomic(Visits) = .init(.fromRaw(0)),
     /// Stacks given back to the system in part (`Trims`).
     stack_trims: aegis.Atomic(Trims.Count) = .init(.fromRaw(0)),
     /// Round robin for tasks started outside a processor under `per_core`.
@@ -1213,6 +1253,8 @@ pub fn injectMany(s: *Scheduler, tasks: []const *Task) void {
 }
 
 fn injectChain(s: *Scheduler, first: *Task, last: *Task, count: u32) void {
+    const visit: Visit = .begin(s);
+    defer visit.end();
     var heads: [2]?*Task = .{ null, null };
     var tails: [2]?*Task = .{ null, null };
     var task = first;

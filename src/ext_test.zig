@@ -320,7 +320,10 @@ test "starting a listener with no descriptor to be had takes no listener's place
         var none = limits;
         none.cur = 0;
         try posix.setrlimit(.NOFILE, none);
-        defer posix.setrlimit(.NOFILE, limits) catch @panic("the descriptor limit cannot be put back");
+        // FreeBSD lowers the hard limit to the system's own as it is set, and
+        // raising it again takes root: the soft one alone is put back.
+        const lowered = try posix.getrlimit(.NOFILE);
+        defer posix.setrlimit(.NOFILE, .{ .cur = @min(limits.cur, lowered.max), .max = lowered.max }) catch @panic("the descriptor limit cannot be put back");
         for (0..reactor.Signals.max_listeners) |_| try testing.expectError(error.SystemResources, reactor.Signals.start(io, &.{.user1}));
     }
     var s = try reactor.Signals.start(io, &.{.user1});

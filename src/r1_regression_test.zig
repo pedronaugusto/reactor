@@ -6,6 +6,7 @@ const Io = std.Io;
 const reactor = @import("reactor.zig");
 const Runtime = @import("Runtime.zig");
 const Scheduler = @import("Scheduler.zig");
+const Raised = @import("sync/Raised.zig");
 const Task = @import("scheduler/Task.zig");
 const tasks = @import("ops/tasks.zig");
 const Driver = @import("testing/Driver.zig");
@@ -410,6 +411,35 @@ test "a task that waits through another runtime's Io resumes on its own runtime,
         try testing.expectEqual(@as(u32, 0), r.stats().tasks);
     }
     try testing.expectEqual(@as(u32, 0), foreign.left);
+}
+
+/// A thread that hands a scheduler something and is slow to look away.
+const SlowVisit = struct {
+    scheduler: *Scheduler,
+    begun: Io.Event = .unset,
+    over: Raised = .{},
+
+    fn run(v: *SlowVisit) void {
+        const visit: Scheduler.Visit = .begin(v.scheduler);
+        v.begun.set(testing.io);
+        testing.io.sleep(.fromMilliseconds(20), .awake) catch @panic("nothing cancels this sleep");
+        _ = v.over.raise(.release);
+        visit.end();
+    }
+};
+
+test "a runtime's end waits for a thread of another that is still waking one of its processors" {
+    var r: Runtime = undefined;
+    try init(&r);
+    var slow: SlowVisit = .{ .scheduler = &r.core.scheduler };
+    const thread = std.Thread.spawn(.{}, SlowVisit.run, .{&slow}) catch |err| {
+        r.deinit();
+        return err;
+    };
+    defer thread.join();
+    slow.begun.waitUncancelable(testing.io);
+    r.deinit();
+    try testing.expect(slow.over.raised(.acquire));
 }
 
 test "a task that asks another runtime's Io for random bytes leaves that runtime's generators alone" {
