@@ -1270,8 +1270,7 @@ pub fn takeInjected(s: *Scheduler, p: *Processor) ?*Task {
     t.next = null;
     var taken: u32 = 1;
     if (!latency and queue.latency_head == null and s.scheduling == .stealing) {
-        const waiting: u32 = s.shared.inject_len.load(.monotonic).raw();
-        const share = waiting / @as(u32, @intCast(s.processors.len)) + 1;
+        const share = s.injectedLen() / @as(u32, @intCast(s.processors.len)) + 1;
         const room = run_queue.capacity - p.local.len();
         const most = @min(share, room + 1, run_queue.capacity / 2);
         while (taken < most) : (taken += 1) {
