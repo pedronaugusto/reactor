@@ -95,6 +95,7 @@ pub fn use(f: *Files, ring: *linux.IoUring, sqe: *linux.io_uring_sqe) void {
     seen.left = retry;
     const index = vacant orelse return;
     if (!regular(fd)) return;
+    // glint-ignore: Z026 -- one the kernel refuses goes by its number, as a file with no room does
     ring.register_files_update(index, &.{fd}) catch return;
     seen.* = .{};
     f.slots[index].store(.of(fd), .release);

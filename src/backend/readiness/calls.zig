@@ -503,6 +503,7 @@ fn read(fd: posix.fd_t, pieces: []const posix.iovec) Answer {
 /// next writer, as it would on any `Io`, with the loop.
 fn readReady(fd: posix.fd_t, pieces: []const posix.iovec) ?Answer {
     if (comptime builtin.target.os.tag == .linux) {
+        // glint-ignore: Z026 -- a file with no such read takes its turn below
         if (readNoWait(fd, pieces)) |answer| return answer else |err| switch (err) {
             error.Unsupported => {},
         }
