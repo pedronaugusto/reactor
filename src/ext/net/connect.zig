@@ -128,6 +128,15 @@ fn connectOwned(address: *const net.IpAddress, io: Io, options: net.IpAddress.Co
 
 pub const UnixError = net.UnixAddress.ConnectError || error{NameTooLong};
 
+/// Whether a Unix socket's `path` fits the system's socket address, the
+/// zero that ends it included: `connectUnix` refuses one that does not, and
+/// std's `UnixAddress.listen` must not be given one. std's own limit,
+/// `UnixAddress.max_len`, is Linux's 108 on every POSIX system, where macOS
+/// and the BSDs hold 104, and it copies a path between the two past the
+/// address. On Windows every path fits, where the system takes the path
+/// itself.
+pub const unixPathFits = system.unixPathFits;
+
 /// A Unix stream socket connected to `address` on any `Io`, its errors
 /// std's names for them everywhere: `ConnectionRefused` where nothing
 /// listens at the path, `FileNotFound` where there is none. A runtime, and

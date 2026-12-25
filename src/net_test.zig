@@ -808,6 +808,15 @@ test "a Unix socket connect on the runtime reaches its listener and carries byte
     try testing.expectEqualStrings("hello", &got);
 }
 
+test "unixPathFits takes the longest path a socket address holds with the zero that ends it, and no byte more" {
+    if (!Io.net.has_unix_sockets) return error.SkipZigTest;
+    const room = @typeInfo(@FieldType(std.posix.sockaddr.un, "path")).array.len;
+    const path: [room]u8 = @splat('a');
+    try testing.expect(net.unixPathFits(path[0 .. room - 1]));
+    // Windows is given the path itself, and no address to fit.
+    try testing.expectEqual(builtin.target.os.tag == .windows, net.unixPathFits(&path));
+}
+
 test "connectUnix names a path past the system's socket address NameTooLong before std copies it, on Threaded too" {
     if (!Io.net.has_unix_sockets or builtin.target.os.tag == .windows) return error.SkipZigTest;
     const io = testing.io;

@@ -18,6 +18,7 @@ pub const ConnectError = connect_file.Error;
 pub const connect = connect_file.connect;
 pub const ConnectUnixError = connect_file.UnixError;
 pub const connectUnix = connect_file.connectUnix;
+pub const unixPathFits = connect_file.unixPathFits;
 
 pub const SocketOptions = options_file.Options;
 pub const Keepalive = options_file.Keepalive;

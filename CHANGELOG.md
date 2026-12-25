@@ -19,6 +19,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `net.reset(io, socket)` ends a TCP connection with a reset and closes it: the peer's read fails, and never reports a clean end. macOS may lose the reset while the peer has yet to acknowledge what was written; the peer is then told at its next write.
 - `Loop.Options.usual_ops`: the operations an io_uring loop's queues are sized for, where that is fewer than `max_ops`.
+- `net.unixPathFits(path)`: whether a Unix socket's path fits the system's socket address, 104 bytes on macOS and the BSDs where std takes up to 108 and copies past it. Ask before std's `UnixAddress.listen`; `net.connectUnix` asks itself.
 
 ### Changed
 
