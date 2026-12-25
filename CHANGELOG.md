@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-12-25
+
 ### Fixed
 
 - On io_uring a cancel ends its operation though the kernel was moving it between two of its queues when asked: the kernel then finds nothing to cancel, and reactor asks again until the operation ends. The task that canceled, or the deadline, waited for the operation itself, for ever where nothing else ended it. A connect to a Unix socket whose listener has a full backlog, on a slow machine, is where it was seen.
