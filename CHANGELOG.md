@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-25
+
+### Fixed
+
+- On macOS and FreeBSD `net.connect` through `Io.Threaded` connects when a signal interrupts it. std calls `connect` again on a socket the system goes on connecting, and takes the answer for a bug of the program: a panic in Debug, `error.Unexpected` otherwise. `Io.Threaded` cancels a task with a signal, so a program that cancels others could meet it. The connect now runs on a socket reactor makes, and its timeout needs no task there.
+- On FreeBSD a socket `net.connect` makes itself never raises `SIGPIPE`, whichever call writes to it, as on macOS and as `net.setOptions` leaves one.
+
 ## [0.11.0] - 2026-12-25
 
 ### Breaking
