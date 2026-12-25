@@ -3,7 +3,9 @@
 //! other `Io` races the connect, as a task of its own, against a sleep,
 //! and cancels the loser; with no task to spare the connect is refused
 //! before it starts, as `ConcurrencyUnavailable`. (`Io.Threaded` cannot be
-//! given the timeout itself: Zig 0.17's panics on one.)
+//! given the timeout itself: Zig 0.17's panics on one.) On Darwin and the
+//! BSDs `Io.Threaded` connects a socket reactor makes (`connectsTwice`),
+//! its timeout kept by the wait and no task needed.
 const std = @import("std");
 const aegis = @import("aegis");
 const builtin = @import("builtin");
@@ -36,7 +38,7 @@ pub const Options = struct {
     /// connect, on a socket reactor makes, so the window scale and the
     /// class its first segment carries are the ones asked; `nodelay` and
     /// keepalive, which take effect from the first write, are set just
-    /// after `io`'s own connect, so a wrapping `Io` keeps its connect. A
+    /// after the connect, so a wrapping `Io` keeps its own. A
     /// refused one fails the connect, named, the socket closed.
     socket: options_file.Options = .{},
 };
@@ -61,7 +63,7 @@ fn onTask(core: *Core) bool {
 pub fn connect(io: Io, address: *const net.IpAddress, asked: Options) Error!Connected {
     var options = asked;
     options.timeout = aegis.units.clampTimeout(asked.timeout);
-    const own_socket = options.local_address != null or !options.interface.isNone() or options.reuse_address or options.socket.beforeConnect();
+    const own_socket = connectsTwice(io) or options.local_address != null or !options.interface.isNone() or options.reuse_address or options.socket.beforeConnect();
     var connected = if (own_socket) try made(io, address, options) else try throughIo(io, address, options);
     // The options are set on the stream before its owner is handed back:
     // an owner once borrowed is not copied.
@@ -72,6 +74,18 @@ pub fn connect(io: Io, address: *const net.IpAddress, asked: Options) Error!Conn
         if (options.socket.connected().any()) try options_file.applyThrough(io, stream.socket.handle, address.*, options.socket.connected());
     } else if (options.socket.any()) try options_file.setOptions(io, stream.socket, options.socket);
     return .{ .stream = .init(stream) };
+}
+
+/// Whether `io`'s own connect is one that a signal breaks: std 0.17's
+/// `Io.Threaded` calls `connect` again after `EINTR`, but on Darwin and the
+/// BSDs the first call goes on by itself, so the second finds the socket
+/// connected or connecting, which std takes for a bug of the program. The
+/// signal is `Io.Threaded`'s own, sent to cancel a task, and can reach the
+/// thread once it runs another. An `Io` that wraps one keeps its connect.
+fn connectsTwice(io: Io) bool {
+    if (comptime !builtin.target.os.tag.isBSD()) return false; // Darwin is one of them
+    if (system.of(io) == null) return false;
+    return io.vtable.netConnectIp == Io.Threaded.global_single_threaded.io().vtable.netConnectIp;
 }
 
 /// A connection made by `io`'s own connect, with `options.timeout` kept: in

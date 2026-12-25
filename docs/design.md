@@ -270,6 +270,7 @@ promise on a platform, the extension makes the call itself through
 
 | Extension | std's gap | What the extension does |
 | --- | --- | --- |
+| `net.connect` | `Io.Threaded`'s POSIX connect (Zig 0.17) calls `connect` again after a signal. On Darwin and the BSDs the first call goes on by itself, so the second finds the socket connected, which std takes for a bug of the program: a panic in Debug, `Unexpected` otherwise. `Io.Threaded`'s own cancel is such a signal. | There, over `Io.Threaded`, it connects a non-blocking socket it makes and waits for it (`connectsTwice`). An `Io` that wraps `Io.Threaded` keeps its connect. |
 | `net.connectUnix` | `Io.Threaded`'s Windows unix connect (Zig 0.17) drives AFD itself, and the system refuses it: the AF_UNIX endpoint will not open in a process that has not used AF_UNIX through Winsock, its unnamed bind fails once a listener is at the path (`INVALID_PARAMETER`), and every status but resources is `Unexpected`. | On Windows over any `Io` but a runtime, it connects through Winsock (`sys/unix_windows.zig`: `WSASocketW` and `connect` with the path as given, the handle one no child process inherits), as Git for Windows and every Winsock program do; Winsock is started once for the process and left running. `WSAECONNREFUSED` (nothing listening, or no socket at the path) is `ConnectionRefused`, `WSAENETDOWN` (a directory missing on the way) `FileNotFound`. The handle is a socket std's streams read, write and close. A runtime, and every other system, connects by `UnixAddress.connect`. |
 
 ### Waits on another Io

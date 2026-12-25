@@ -63,6 +63,30 @@ test "connect with a timeout and no task to spare is refused before it starts, n
     plain.stream.deinit(io);
 }
 
+test "a connect that signals interrupt on Threaded connects" {
+    if (comptime !builtin.target.os.tag.isBSD()) return error.SkipZigTest;
+    const io = testing.io;
+    var listener = try (try IpAddress.parse("127.0.0.1", 0)).listen(io, .{});
+    defer listener.deinit(io);
+    // The signal `Io.Threaded` cancels a task with, sent as fast as it can
+    // be to the thread that connects.
+    const Signals = struct {
+        fn send(to: std.c.pthread_t, done: *const std.atomic.Value(bool)) void {
+            while (!done.load(.acquire)) _ = std.c.pthread_kill(to, .IO);
+        }
+    };
+    var done: std.atomic.Value(bool) = .init(false);
+    const sender = try std.Thread.spawn(.{}, Signals.send, .{ std.c.pthread_self(), &done });
+    defer sender.join();
+    defer done.store(true, .release);
+    for (0..500) |round| {
+        var connected = try net.connect(io, &listener.socket.address, .{ .timeout = if (round % 2 == 0) .none else ms(5000) });
+        defer connected.stream.deinit(io);
+        const accepted = try listener.accept(io);
+        accepted.close(io);
+    }
+}
+
 test "a connect that hangs ends at its deadline, and the attempt is cancelled" {
     const Hang = struct {
         var connecting: Io.Event = .unset;
