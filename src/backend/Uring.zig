@@ -89,7 +89,8 @@ pub const Tag = enum(u3) {
     batch_ready = 2,
     /// The wake eventfd's poll.
     wake = 3,
-    /// A completion nobody waits for (a cancel's, a close's first step).
+    /// A completion nobody waits for: a close's first step, and a cancel's
+    /// answer, which names what it was to end.
     ignore = 4,
     listener = 5,
     /// A message to another ring: that it was taken, or that it failed.
@@ -121,7 +122,7 @@ pub const Key = packed struct(u64) {
     generation: u29 = 0,
     index: u32 = 0,
 
-    /// A completion that names nothing: a cancel's acknowledgement.
+    /// A completion that names nothing.
     pub const ignored: u64 = @bitCast(Key{ .tag = .ignore });
     /// The completion a message from another ring arrives as.
     pub const message_received: u64 = @bitCast(Key{ .tag = .auxiliary });
@@ -692,10 +693,34 @@ fn submitAbort(u: *Uring, fd: linux.fd_t, ud: u64) void {
 
 pub fn cancel(u: *Uring, o: *op.Op) void {
     if (o.kind == .accept and u.accepts.cancel(o)) return;
+    u.requestCancel(o.state.uring.key);
+}
+
+/// Asks the kernel to end what `data` names. Its answer names the same, for
+/// `cancelAnswered`, and comes only when the kernel did not end it.
+pub fn requestCancel(u: *Uring, data: u64) void {
     const sqe = u.entry();
-    sqe.prep_cancel(o.state.uring.key, 0);
+    sqe.prep_cancel(data, 0);
     sqe.flags |= linux.IOSQE_CQE_SKIP_SUCCESS;
-    sqe.user_data = Key.ignored;
+    sqe.user_data = Key.retagged(data, .ignore);
+}
+
+/// The kernel did not end what `data` names. `ALREADY`: it is at work, and
+/// was interrupted there. `NOENT`: it is ended, its completion come, or it is
+/// on its way between two of the kernel's queues (from the ring to a worker,
+/// say), where a cancel does not look: that one is asked for again, or
+/// nothing would ever end it.
+fn cancelAnswered(u: *Uring, data: u64, answer: linux.E) void {
+    if (answer != .NOENT) return;
+    const target = u.targets.peek(Key.of(data).slot()) orelse return;
+    switch (target) {
+        // The kernel is done with one whose own completion has come: what
+        // is left of it, a notification or a timeout, ends by itself.
+        .op => |o| if (!o.state.uring.primary_done) u.requestCancel(o.state.uring.key),
+        .batch => |batched| u.requestCancel(pending.backendWord(batched.token.pending()).*),
+        .listener => |slot| u.requestCancel(slot.key),
+        .message => {},
+    }
 }
 
 // Batches.
@@ -746,10 +771,7 @@ pub fn cancelPending(u: *Uring, token: pending.Token) void {
     const held = u.targets.at(Key.of(data).slot()) orelse aegis.assert.never("the ring holds an operation that is canceled");
     assert(held.batch.token.eql(token), "held.batch.token.eql(token)");
     held.batch.canceled = true;
-    const sqe = u.entry();
-    sqe.prep_cancel(data, 0);
-    sqe.flags |= linux.IOSQE_CQE_SKIP_SUCCESS;
-    sqe.user_data = Key.ignored;
+    u.requestCancel(data);
 }
 
 fn socketOf(operation: Io.Operation) linux.fd_t {
@@ -925,7 +947,13 @@ pub fn complete(u: *Uring, cqe: linux.io_uring_cqe, sink: anytype) void {
             }
             const o = u.opOf(ud) orelse return;
             o.state.uring.timeout_pending = false;
-            if (cqe.err() == .TIME) o.state.uring.timed_out = true;
+            // The deadline came. The kernel's own cancel at it answers in
+            // the timeout's place when it did not end the operation.
+            switch (cqe.err()) {
+                .TIME, .NOENT, .ALREADY => o.state.uring.timed_out = true,
+                else => {},
+            }
+            u.cancelAnswered(ud, cqe.err());
             u.settle(o, sink);
         },
         .batch => {
@@ -957,7 +985,7 @@ pub fn complete(u: *Uring, cqe: linux.io_uring_cqe, sink: anytype) void {
             u.release(ud);
             u.accepts.complete(u, target.listener, cqe, sink);
         },
-        .ignore => {},
+        .ignore => u.cancelAnswered(ud, cqe.err()),
         .message => {
             // Its one completion. One that failed leaves the other ring to
             // be woken by its eventfd.
@@ -1010,7 +1038,8 @@ fn settle(u: *Uring, o: *op.Op, sink: anytype) void {
         }
     }
     u.active -= 1;
-    if (ownership.timed_out and primary.err() == .CANCELED) o.state.canceled = true;
+    // A connect interrupted in a kernel worker says so (`results.of`).
+    if (ownership.timed_out and (primary.err() == .CANCELED or (o.kind == .connect and primary.err() == .INTR))) o.state.canceled = true;
     o.result = results.of(o, primary);
     sink.complete(o);
 }

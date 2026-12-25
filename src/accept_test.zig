@@ -19,6 +19,9 @@ const Harness = struct {
         h.submissions += 1;
         return &h.sqe;
     }
+    pub fn requestCancel(h: *Harness, data: u64) void {
+        h.entry().prep_cancel(data, 0);
+    }
     pub fn submitSingleAccept(h: *Harness, _: *op.Op) void {
         h.submissions += 1;
     }
@@ -145,6 +148,10 @@ const Pressed = struct {
             p.table.complete(p, slot, .{ .user_data = 0, .res = 1000, .flags = 0 }, &p.ring);
         }
         return p.ring.entry();
+    }
+
+    pub fn requestCancel(p: *Pressed, data: u64) void {
+        p.entry().prep_cancel(data, 0);
     }
 
     pub fn register(p: *Pressed, tag: Uring.Tag, target: Uring.Target) ?u64 {

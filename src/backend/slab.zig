@@ -89,6 +89,13 @@ pub fn Slab(comptime T: type, comptime Generation: type) type {
             return slot.value orelse s.refuse();
         }
 
+        /// As `get`, for a key that may well be past: nothing is counted.
+        pub fn peek(s: *const Self, key: Key) ?T {
+            if (key.index >= s.used) return null;
+            const slot = &s.slots[key.index];
+            return if (slot.generation == key.generation) slot.value else null;
+        }
+
         /// Where the table keeps what `key` names, to be changed there; null
         /// when it names nothing now.
         pub fn at(s: *Self, key: Key) ?*T {
@@ -152,6 +159,8 @@ test "a key no slot has, or a slot never filled, is refused and counted" {
     // A key of zeros names no slot, whatever the table holds.
     _ = s.put(5).?;
     try testing.expect(s.get(.{ .index = 0, .generation = 0 }) == null);
+    try testing.expect(s.peek(.{ .index = 9, .generation = 1 }) == null);
+    try testing.expect(s.peek(.{ .index = 0, .generation = 0 }) == null);
     try testing.expectEqual(@as(u64, 3), s.stale);
     try testing.expectEqual(@as(u32, 1), s.count());
 }

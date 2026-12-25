@@ -266,10 +266,7 @@ pub fn close(a: *Accept, u: anytype, fd: linux.fd_t) void {
 /// its waiters.
 fn stop(u: anytype, r: *Record) void {
     for (&r.slots) |*slot| {
-        if (!slot.active) continue;
-        const sqe = u.entry();
-        sqe.prep_cancel(slot.key, 0);
-        sqe.user_data = @TypeOf(u.*).Key.ignored;
+        if (slot.active) u.requestCancel(slot.key);
     }
 }
 

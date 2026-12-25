@@ -863,3 +863,107 @@ test "a completion whose key names nothing of the ring's is refused, counted, an
     for (forged) |key| ring.complete(.{ .user_data = @bitCast(key), .res = 0, .flags = 0 }, Unreached{});
     try testing.expectEqual(before + forged.len, ring.targets.stale);
 }
+
+/// A loop on io_uring by itself, and the answer the kernel gives a cancel
+/// that finds nothing, handed to the ring as the kernel would.
+const Unfound = struct {
+    const Loop = @import("Loop.zig");
+    const Uring = @import("backend/Uring.zig");
+    const op = @import("backend/op.zig");
+
+    const Refused = struct {
+        pub fn complete(_: @This(), _: *op.Op) void {
+            @panic("a cancel's answer ended an operation the kernel holds");
+        }
+        pub fn completePending(_: @This(), _: anytype, _: anytype) void {
+            @panic("a cancel's answer ended a batch's operation");
+        }
+        pub fn notified(_: @This()) void {
+            @panic("a cancel's answer woke the loop");
+        }
+    };
+
+    fn start(loop: *Loop) !void {
+        loop.init(testing.allocator, .{ .backend = .io_uring, .max_ops = 8 }) catch |err| switch (err) {
+            error.BackendUnavailable => return error.SkipZigTest,
+            else => |e| return e,
+        };
+    }
+
+    fn answer(loop: *Loop, data: u64, tag: Uring.Tag) void {
+        var key: Uring.Key = @bitCast(data);
+        key.tag = tag;
+        loop.backend.io_uring.complete(.{ .user_data = @bitCast(key), .res = -@as(i32, @backingInt(std.os.linux.E.NOENT)), .flags = 0 }, Refused{});
+    }
+
+    /// Runs the loop until one operation completes, for ten seconds at most.
+    fn one(loop: *Loop) !*Loop.Op {
+        const until = Io.Clock.Timestamp.now(Io.Threaded.global_single_threaded.io(), .awake).addDuration(.{ .raw = .fromSeconds(10), .clock = .awake });
+        while (try loop.run(.{ .within = until }) == 0) {
+            if (Io.Clock.Timestamp.now(Io.Threaded.global_single_threaded.io(), .awake).raw.nanoseconds >= until.raw.nanoseconds) return error.NothingCompleted;
+        }
+        var out: [1]*Loop.Op = undefined;
+        return loop.reap(&out)[0];
+    }
+};
+
+test "a cancel the kernel finds nothing for is asked for again while its operation goes on, and never after" {
+    if (builtin.target.os.tag != .linux or !supported) return error.SkipZigTest;
+    var loop: Unfound.Loop = undefined;
+    try Unfound.start(&loop);
+    defer loop.deinit();
+    const fds = try pipe();
+    defer closeAll(&fds);
+    var byte: [1]u8 = undefined;
+    var data: [1][]u8 = .{&byte};
+    var read: Unfound.Loop.Op = .{ .backend = .{ .kind = .{ .io = .{ .file_read_streaming = .{ .file = .{ .handle = fds[0], .flags = .{ .nonblocking = false } }, .data = &data } } } } };
+    try loop.submit(&read);
+    try testing.expectEqual(@as(u32, 0), try loop.run(.nowait));
+    // As a cancel leaves it whose request the kernel answered with nothing found.
+    read.backend.state.canceled = true;
+    const asked = read.backend.state.uring.key;
+    Unfound.answer(&loop, asked, .ignore);
+    try testing.expectEqual(&read, try Unfound.one(&loop));
+    try testing.expectError(error.Canceled, read.backend.result.io);
+
+    // The operation is over: the same answer names nothing, asks for nothing, and is no stray completion.
+    const ring = loop.backend.io_uring;
+    const stale = ring.targets.stale;
+    const queued = ring.ring.sq_ready();
+    Unfound.answer(&loop, asked, .ignore);
+    try testing.expectEqual(queued, ring.ring.sq_ready());
+    try testing.expectEqual(stale, ring.targets.stale);
+}
+
+test "a connect whose deadline the kernel found nothing to end at ends all the same" {
+    if (builtin.target.os.tag != .linux or !supported) return error.SkipZigTest;
+    const sys = Io.Threaded.global_single_threaded.io();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [Io.net.UnixAddress.max_len]u8 = undefined;
+    const address = try Io.net.UnixAddress.init(try std.mem.print(&path_buffer, ".zig-cache/tmp/{s}/full", .{&tmp.sub_path}));
+    var listener = try address.listen(sys, .{ .kernel_backlog = 1 });
+    defer listener.deinit(sys);
+    // The two connections its backlog holds: the next connect waits.
+    var held: [2]Io.net.Stream = undefined;
+    var n: usize = 0;
+    defer for (held[0..n]) |stream| stream.close(sys);
+    while (n < held.len) : (n += 1) held[n] = try address.connect(sys);
+
+    var loop: Unfound.Loop = undefined;
+    try Unfound.start(&loop);
+    defer loop.deinit();
+    if (!loop.backend.io_uring.features.linked_timeout) return error.SkipZigTest;
+    const socket = std.os.linux.socket(std.os.linux.AF.UNIX, std.os.linux.SOCK.STREAM | std.os.linux.SOCK.CLOEXEC, 0);
+    try testing.expectEqual(std.os.linux.E.SUCCESS, std.os.linux.errno(socket));
+    const fd: posix.fd_t = @intCast(socket);
+    defer closeAll(&.{fd});
+    var connect: Unfound.Loop.Op = .{ .backend = .{ .kind = .{ .connect = .{ .socket = fd, .address = .{ .unix = &address } } } } };
+    connect.backend.linked = .of(Io.Clock.Timestamp.now(sys, .awake).addDuration(.{ .raw = .fromSeconds(3600), .clock = .awake }));
+    try loop.submit(&connect);
+    try testing.expectEqual(@as(u32, 0), try loop.run(.nowait));
+    Unfound.answer(&loop, connect.backend.state.uring.key, .auxiliary);
+    try testing.expectEqual(&connect, try Unfound.one(&loop));
+    try testing.expectError(error.Canceled, connect.backend.result.connect);
+    try testing.expect(connect.backend.state.uring.timed_out);
+}
