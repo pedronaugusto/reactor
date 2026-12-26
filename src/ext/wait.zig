@@ -196,6 +196,7 @@ pub const Waitable = union(enum) {
     pub const Error = error{ Unsupported, Unexpected };
 };
 
+/// What a wait can fail with. `Timeout`: the time passed with nothing ready.
 pub const WaitError = Waitable.Error || error{Timeout} || Io.Cancelable;
 
 /// Waits until `what` is ready, or `timeout` passes.
