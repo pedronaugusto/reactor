@@ -1,23 +1,12 @@
 {
   "site": {"description": "The evented std.Io for Zig: io_uring, epoll, kqueue and IOCP, embeddable", "category": "system", "license": "MIT"},
   "policy": "family",
-  "sources": [
-    "src"
-  ],
-  "test_roots": [
-    "src/tests.zig"
-  ],
-  "test_support": [
-    "src/testing/**",
-    "src/testing.zig"
-  ],
   "test_dependencies": [
     "shakedown",
     "airlock",
     "preflight_order",
     "preflight_runner_options"
   ],
-  "function_exceptions": {},
   "layout_exceptions": {},
   "docs": {
     "zig build docs -- usage": {
@@ -28,30 +17,7 @@
       ]
     }
   },
-  "extra_checks": [
-    [
-      "zig",
-      "build",
-      "check-consumer"
-    ]
-  ],
   "shipped": {
     "docs": "Design and lifetime contracts referenced by README for consumers integrating an embedded loop."
-  },
-  "glint": {
-    "rules": [{"id": "P003", "level": "gate"}, 
-      {
-        "id": "A001",
-        "level": "gate"
-      },
-      {
-        "id": "A004",
-        "level": "gate"
-      },
-      {
-        "id": "Z026",
-        "level": "gate"
-      }
-    ]
   }
 }

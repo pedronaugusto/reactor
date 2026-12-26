@@ -1,4 +1,9 @@
 {
+  "profile": "strict",
+  "rules": [
+    {"id": "A004", "level": "gate"},
+    {"id": "P003", "level": "gate"}
+  ],
   "seams": [
     { "module": "src/sys/", "rules": ["A007", "A009", "A011", "A015", "P007"], "reason": "the system calls reactor's std.Io runs on, one binding per OS facility" },
     { "module": "src/backend/", "rules": ["A007", "A009", "A011", "A015", "P007"], "reason": "the kernel I/O backends (io_uring, IOCP, readiness) reactor's std.Io runs on" },
@@ -15,5 +20,6 @@
     { "file": "src/ext/wait.zig", "rules": ["A009"], "reason": "waits for a handle's readiness through a read of no bytes, which takes nothing in" },
     { "module": "src/ext/", "rules": ["P007"], "reason": "reactor's OS extensions (jobs, signals, processes, pipes, receive groups), each a binding to its OS" }
   ],
-  "test_inputs": [{ "module": "bench/" }]
+  "test_inputs": [{ "module": "bench/" }],
+  "test_support": ["src/testing/**", "src/testing.zig"]
 }

@@ -237,10 +237,11 @@ off every runtime's task counted by `reactor.fallbacks()`.
 Linux (io_uring 5.19+, epoll where io_uring is older, missing or refused),
 macOS, FreeBSD and NetBSD (kqueue), and Windows 8+ (IOCP). The kqueue code
 names OpenBSD and DragonFly BSD too, but no build of it for them is checked.
-On other systems `init` returns `BackendUnavailable`. A descriptor the runtime
-does I/O on must be closed through the `Io` (or announced with
-`Loop.closing`); one only waited on may be closed as its holder likes.
-The extensions also work over any `Io`. HTTP, TLS, durability policy, process
+On other systems `init` returns `BackendUnavailable`. No 32-bit targets: a
+task's switch is shuttle's, and shuttle has none for 32-bit x86. A descriptor
+the runtime does I/O on must be closed through the `Io` (or announced with
+`Loop.closing`); one only waited on may be closed as its holder likes. The
+extensions also work over any `Io`. HTTP, TLS, durability policy, process
 spawning policy and file-watch semantics belong to their libraries.
 
 ## Platforms

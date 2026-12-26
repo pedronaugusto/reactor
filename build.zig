@@ -86,6 +86,9 @@ pub fn dev(b: *std.Build, tools: type) void {
     // airlock's device flushes through `syncLane`, the executor reactor
     // supplies for its `Blocking`.
     test_module.addImport("airlock", b.dependency("airlock", .{ .target = target, .optimize = optimize }).module("airlock"));
+    // A project that depends on reactor by path, with no packages to
+    // fetch: the build a consumer gets.
+    tools.preflight.addConsumerCheck(b, p, .{ .package = "reactor", .program = p.path("ci/consumer.zig") });
     tools.preflight.addCi(b, p, .{
         .tests = test_step,
         // The release tier fuzzes the scheduler's properties and runs the
@@ -99,9 +102,6 @@ pub fn dev(b: *std.Build, tools: type) void {
             .optimize = optimize,
         },
     });
-    // A project that depends on reactor by path, with no packages to
-    // fetch: the build a consumer gets.
-    tools.preflight.addConsumerCheck(b, p, .{ .package = "reactor", .program = p.path("ci/consumer.zig") });
 }
 
 /// reactor again, in the mode a benchmark builds in: an imported module keeps
