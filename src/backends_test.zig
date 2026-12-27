@@ -114,6 +114,20 @@ fn tcpPair(io: Io) ![2]net.Stream {
     return .{ accepted, connected };
 }
 
+test "a connected TCP socket is told from a connected Unix one" {
+    if (comptime readiness.len == 0) return error.SkipZigTest; // the readiness backends alone ask it
+    const io = testing.io;
+    const tcp = try tcpPair(io);
+    defer closePair(io, tcp);
+    var ends: [2]posix.fd_t = undefined;
+    try testing.expectEqual(posix.E.SUCCESS, posix.errno(posix.system.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &ends)));
+    defer for (ends) |fd| {
+        _ = posix.system.close(fd);
+    };
+    try testing.expect(calls.isTcp(tcp[0].socket.handle));
+    try testing.expect(!calls.isTcp(ends[0]));
+}
+
 fn readOne(io: Io, socket: net.Socket.Handle, buffer: []u8) (Io.Cancelable || Io.Operation.NetRead.Error)!usize {
     var data: [1][]u8 = .{buffer};
     const result = try io.operate(.{ .net_read = .{ .socket_handle = socket, .data = &data } });

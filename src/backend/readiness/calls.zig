@@ -151,9 +151,12 @@ fn writeTotal(data: []const []const u8, splat: usize) usize {
 /// Whether `fd` is a TCP socket, the one whose short read means it is
 /// drained: a read of any other may stop at the end of a message with the
 /// next one queued (a datagram, a sequenced packet, what a Unix stream
-/// socket was sent with control data). Only TCP has a `TCP_NODELAY` to ask.
+/// socket was sent with control data). Only TCP has a `TCP_NODELAY` to ask,
+/// but on Darwin a connected Unix socket answers it too: there the level is
+/// not looked at, and the number is `LOCAL_PEERCRED`'s. No Unix option has
+/// `TCP_KEEPALIVE`'s.
 pub fn isTcp(fd: posix.fd_t) bool {
-    const option = sys_options.nodelay orelse return false;
+    const option = (if (comptime builtin.target.os.tag.isDarwin()) sys_options.keep_idle else sys_options.nodelay) orelse return false;
     var value: i32 = 0;
     var len: posix.socklen_t = @sizeOf(i32);
     const rc = posix.system.getsockopt(fd, option.level, option.name, std.mem.asBytes(&value), &len); // the option is an int, its length given
