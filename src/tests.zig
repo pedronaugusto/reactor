@@ -25,6 +25,7 @@ test {
     _ = @import("backend/readiness/records_test.zig");
     _ = @import("backend/readiness_test.zig");
     _ = @import("iocp_test.zig");
+    _ = @import("iocp_unix_test.zig");
     _ = @import("threaded_test.zig");
     _ = @import("ext_test.zig");
     _ = @import("offload_test.zig");
@@ -45,6 +46,7 @@ test {
     _ = @import("backend/uring/Kept.zig");
     _ = @import("backend/uring/vectors.zig");
     _ = @import("backend/slab.zig");
+    _ = @import("sys/windows.zig");
     _ = @import("sync/FreeList.zig");
     _ = @import("uring_ext_test.zig");
 }

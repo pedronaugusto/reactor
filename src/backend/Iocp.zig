@@ -17,6 +17,8 @@
 //!   (a datagram too long), queues one. Requests leave AFD its fast path on
 //!   (std's turn it off): a call served there completed at once, and the
 //!   path is worth 7-11% on a loopback echo.
+//! - **A Unix socket's reads never wait in the receive** (`readUnix`): one
+//!   left pending as the other end shuts or closes can miss that for ever.
 //! - **Precise waits**: a wait with a deadline arms a high-resolution
 //!   waitable timer whose wait packet wakes the port; the port's own
 //!   timeout has the system tick's resolution (15.6 ms by default).
@@ -95,13 +97,15 @@ pub const Slot = struct {
     owner: *Iocp,
     token: pending.Token = undefined,
     target: Handle = undefined,
+    stage: scratch.Stage = .main,
+    canceled: bool = false,
     next: ?*Slot = null,
     request: SlotRequest = .{ .none = {} },
 };
 
 pub const SlotRequest = union {
     none: void,
-    receive: struct { info: windows.AFD.RECV_INFO, buffer: [1]windows.AFD.WSABUF(.@"var") },
+    receive: scratch.Receive(1),
     send: struct { info: windows.AFD.SEND_INFO, buffer: [1]windows.AFD.WSABUF(.@"const") },
     datagram_in: DatagramIn,
     datagram_out: DatagramOut,
@@ -292,10 +296,17 @@ fn submitIo(b: *Iocp, o: *op.Op, operation: *const Io.Operation, context: ?*anyo
         .net_read => |r| {
             if (!b.bindHandle(r.socket_handle)) return b.refuse(o);
             s.target = r.socket_handle;
-            s.request = .{ .receive = .{ .info = undefined, .buffers = undefined } };
+            s.request = .{ .receive = .{ .info = undefined, .buffers = undefined, .poll = undefined } };
             const q = &s.request.receive;
             var n: u32 = 0;
             for (r.data) |d| addBuffer(.@"var", &q.buffers, &n, d);
+            n = atLeastOne(.@"var", &q.buffers, n);
+            if (sys.readsRefused(r.socket_handle)) {
+                q.info = refusedReceive(&q.buffers, n);
+                s.stage = firstStage(&q.buffers[0]);
+                const end = readUnix(q, r.socket_handle, &s.stage, &s.status.iosb, context, false, null) orelse return false;
+                return b.advance(o, end.status, end.information);
+            }
             q.info = .{ .BufferArray = &q.buffers, .BufferCount = n, .AfdFlags = .{ .OVERLAPPED = true }, .TdiFlags = .{ .NORMAL = true } };
             return b.settle(o, windows.ntdll.NtDeviceIoControlFile(r.socket_handle, null, null, context, &s.status.iosb, windows.IOCTL.AFD.RECEIVE, &q.info, @sizeOf(windows.AFD.RECV_INFO), null, 0));
         },
@@ -414,6 +425,11 @@ fn advance(b: *Iocp, o: *op.Op, first_status: Status, first_information: usize) 
             o.result = results.of(o, status, information);
             return true;
         },
+        .take, .ready => {
+            const end = readUnix(&s.request.receive, s.target, &s.stage, &s.status.iosb, context, o.state.canceled, .{ .status = status, .information = information }) orelse return false;
+            o.result = results.of(o, end.status, end.information);
+            return true;
+        },
         .packet => {
             const p = s.request.packet;
             sys.close(p.packet);
@@ -483,6 +499,63 @@ fn advance(b: *Iocp, o: *op.Op, first_status: Status, first_information: usize) 
     };
 }
 
+/// How one of an operation's requests ended.
+const Ended = struct { status: Status, information: usize = 0 };
+
+/// A Unix socket's read, from `last`, how its request under way ended (null:
+/// none was made yet), to its end; null when an entry follows. A receive
+/// left pending can miss the other end's end, so it takes what is there or is
+/// refused, and one AFD poll, which does not miss it, waits for the next.
+/// Whatever the poll said, bytes another reader took leave nothing to
+/// take, and it is asked anew.
+fn readUnix(q: anytype, socket: Handle, stage: *scratch.Stage, iosb: *windows.IO_STATUS_BLOCK, context: ?*anyopaque, canceled: bool, last: ?Ended) ?Ended {
+    // A socket closed under its read ends it alike, whether the poll saw that
+    // or the receive after it.
+    const closed: Ended = .{ .status = .HANDLES_CLOSED };
+    var polled = last != null;
+    var ended = last;
+    while (true) {
+        if (ended) |e| switch (stage.*) {
+            .take => {
+                if (polled and e.status == .INVALID_HANDLE) return closed;
+                if (e.status != .DEVICE_NOT_READY) return e;
+                // A cancel that came between the two found no request.
+                if (canceled) return .{ .status = .CANCELLED };
+                stage.* = .ready;
+            },
+            .ready => {
+                if (e.status != .SUCCESS) return e;
+                if (q.poll.count > 0 and q.poll.handles[0].events & afd.events.local_close != 0) return closed;
+                polled = true;
+                stage.* = .take;
+            },
+            else => aegis.assert.never("a Unix socket's read is in one of its two stages"),
+        };
+        const status = switch (stage.*) {
+            .take => windows.ntdll.NtDeviceIoControlFile(socket, null, null, context, iosb, windows.IOCTL.AFD.RECEIVE, &q.info, @sizeOf(windows.AFD.RECV_INFO), null, 0),
+            else => status: {
+                q.poll = .{ .timeout = std.math.maxInt(i64), .count = 1, .exclusive = 0, .handles = .{.{ .handle = socket, .events = afd.events.readable, .status = .SUCCESS }} };
+                break :status windows.ntdll.NtDeviceIoControlFile(socket, null, null, context, iosb, windows.IOCTL.AFD.POLL, &q.poll, @sizeOf(afd.PollInfo), &q.poll, @sizeOf(afd.PollInfo));
+            },
+        };
+        if (results.entryFollows(status)) return null;
+        ended = .{ .status = status, .information = if (status == .SUCCESS) iosb.Information else 0 };
+    }
+}
+
+/// Where a Unix socket's read whose first buffer is `buffer` begins: with no
+/// room in it at the wait, as a receive of no bytes need not be refused
+/// where nothing is there.
+fn firstStage(buffer: *const windows.AFD.WSABUF(.@"var")) scratch.Stage {
+    return if (buffer.len == 0) .ready else .take;
+}
+
+/// A receive that is refused where it would wait: not overlapped, on a
+/// socket that is non-blocking (`sys.readsRefused`).
+fn refusedReceive(buffers: [*]windows.AFD.WSABUF(.@"var"), count: u32) windows.AFD.RECV_INFO {
+    return .{ .BufferArray = buffers, .BufferCount = count, .AfdFlags = .{ .NO_FAST_IO = true }, .TdiFlags = .{ .NORMAL = true } };
+}
+
 /// A multi-message send whose current message ended with `status`: what
 /// went is kept. A cancel that ended it before any went is the
 /// cancelation point's; after some went, the send reports them and the
@@ -544,9 +617,17 @@ pub fn submitPending(b: *Iocp, token: pending.Token, operation: Io.Operation) er
     const context: *anyopaque = &slot.status;
     const status = switch (operation) {
         .net_read => |r| status: {
-            slot.request = .{ .receive = .{ .info = undefined, .buffer = .{toBuffer(.@"var", firstBuffer(r.data))} } };
+            slot.request = .{ .receive = .{ .info = undefined, .buffers = .{toBuffer(.@"var", firstBuffer(r.data))}, .poll = undefined } };
             const q = &slot.request.receive;
-            q.info = .{ .BufferArray = &q.buffer, .BufferCount = 1, .AfdFlags = .{ .OVERLAPPED = true }, .TdiFlags = .{ .NORMAL = true } };
+            if (sys.readsRefused(handle)) {
+                q.info = refusedReceive(&q.buffers, 1);
+                slot.stage = firstStage(&q.buffers[0]);
+                const end = readUnix(q, handle, &slot.stage, &slot.status.iosb, context, false, null) orelse return null;
+                const done = outcome(slot, operation, end.status, end.information);
+                b.release(slot);
+                return done;
+            }
+            q.info = .{ .BufferArray = &q.buffers, .BufferCount = 1, .AfdFlags = .{ .OVERLAPPED = true }, .TdiFlags = .{ .NORMAL = true } };
             break :status windows.ntdll.NtDeviceIoControlFile(handle, null, null, context, &slot.status.iosb, windows.IOCTL.AFD.RECEIVE, &q.info, @sizeOf(windows.AFD.RECV_INFO), null, 0);
         },
         .net_write => |w| status: {
@@ -588,6 +669,7 @@ pub fn submitPending(b: *Iocp, token: pending.Token, operation: Io.Operation) er
 
 pub fn cancelPending(b: *Iocp, token: pending.Token) void {
     const slot = &b.slots[pending.backendWord(token.pending()).*];
+    slot.canceled = true;
     sys.cancel(slot.target, &slot.status.iosb);
 }
 
@@ -720,7 +802,9 @@ fn dispatch(b: *Iocp, e: sys.Entry, sink: anytype) void {
             const slot: *Slot = @alignCast(@fieldParentPtr("status", status));
             if (slot.owner != b) return forward(slot.owner.port, e);
             const token = slot.token;
-            const result = outcome(slot, pending.unpack(token.pending()), e.iosb.u.Status, e.iosb.Information);
+            var end: Ended = .{ .status = e.iosb.u.Status, .information = e.iosb.Information };
+            if (slot.stage != .main) end = readUnix(&slot.request.receive, slot.target, &slot.stage, &slot.status.iosb, &slot.status, slot.canceled, end) orelse return;
+            const result = outcome(slot, pending.unpack(token.pending()), end.status, end.information);
             b.release(slot);
             sink.completePending(token, result);
         },
@@ -796,8 +880,18 @@ fn addBuffer(comptime mutability: windows.AFD.Mutability, buffers: []windows.AFD
     n.* += 1;
 }
 
+/// The count of `buffers`, whose first `n` are set, with one that is empty
+/// where none is: the driver refuses a receive without a buffer
+/// (`INVALID_PARAMETER`). Into an empty one it waits and takes nothing.
+fn atLeastOne(comptime mutability: windows.AFD.Mutability, buffers: []windows.AFD.WSABUF(mutability), n: u32) u32 {
+    if (n > 0) return n;
+    buffers[0] = toBuffer(mutability, &.{});
+    return 1;
+}
+
 /// A write's buffers as `Threaded` lays them out: the header, the data,
-/// and the splat (a one-byte pattern expanded through `splat_buffer`).
+/// and the splat (a one-byte pattern expanded through `splat_buffer`); one
+/// that is empty for a write of nothing.
 fn gatherWrite(buffers: []windows.AFD.WSABUF(.@"const"), splat_buffer: *[Threaded.splat_buffer_size]u8, header: []const u8, data: []const []const u8, splat: usize) u32 {
     var n: u32 = 0;
     addBuffer(.@"const", buffers, &n, header);
@@ -817,7 +911,7 @@ fn gatherWrite(buffers: []windows.AFD.WSABUF(.@"const"), splat_buffer: *[Threade
             }
         } else for (0..@min(splat, buffers.len)) |_| addBuffer(.@"const", buffers, &n, pattern),
     }
-    return n;
+    return atLeastOne(.@"const", buffers, n);
 }
 
 fn firstBuffer(data: []const []u8) []u8 {

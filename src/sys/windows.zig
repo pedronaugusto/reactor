@@ -7,6 +7,7 @@
 const builtin = @import("builtin");
 const std = @import("std");
 const aegis = @import("aegis");
+const afd = @import("afd.zig");
 const windows = std.os.windows;
 const Handle = windows.HANDLE;
 const Status = windows.NTSTATUS;
@@ -146,6 +147,8 @@ pub fn close(handle: Handle) void {
 /// again, and finds itself bound already. An entry goes when reactor
 /// closes the handle (`close`, `forget`); a handle reactor bound must be
 /// closed through reactor, or its number, reused, would look bound.
+/// An entry says in the number's two low bits, which no handle uses, how the
+/// socket's receives are made, once a read has asked.
 var bound: [1 << 14]aegis.Atomic(HandleNumber) = @splat(.init(.none));
 
 /// A handle's number, as the cache keeps it: zero, no handle.
@@ -153,10 +156,44 @@ const HandleNumber = enum(usize) {
     none = 0,
     _,
 
+    const receives_mask: usize = 0b11;
+
     fn of(handle: Handle) HandleNumber {
         return @fromBackingInt(@intFromPtr(handle)); // safe: a handle's number, compared and hashed
     }
+
+    /// Whether this is `other`'s handle, whatever its receives.
+    fn sameAs(n: HandleNumber, other: HandleNumber) bool {
+        return @backingInt(n) & ~receives_mask == @backingInt(other) & ~receives_mask;
+    }
+
+    fn receives(n: HandleNumber) Receives {
+        return @fromBackingInt(@as(u2, @truncate(@backingInt(n))));
+    }
+
+    fn with(n: HandleNumber, r: Receives) HandleNumber {
+        return @fromBackingInt((@backingInt(n) & ~receives_mask) | @backingInt(r));
+    }
 };
+
+/// How a socket's receives are made.
+const Receives = enum(u2) {
+    /// No read has asked yet.
+    unasked = 0,
+    /// Overlapped, left with the driver until something comes.
+    pending = 1,
+    /// A Unix socket's, whose pending receive can miss the other end's end:
+    /// refused where it would wait, the wait a poll's. The socket is
+    /// non-blocking.
+    refused = 2,
+    _,
+};
+
+/// Whether two handles have one place in the table, where the later bound
+/// displaces the other.
+pub fn sharePlace(a: Handle, b: Handle) bool {
+    return a != b and slotOf(a) == slotOf(b);
+}
 
 fn slotOf(handle: Handle) *aegis.Atomic(HandleNumber) {
     return &bound[(@backingInt(HandleNumber.of(handle)) >> 2) & (bound.len - 1)];
@@ -167,7 +204,7 @@ fn slotOf(handle: Handle) *aegis.Atomic(HandleNumber) {
 pub fn bindOnce(handle: Handle, port: Handle, key: usize) bool {
     const slot = slotOf(handle);
     const value: HandleNumber = .of(handle);
-    if (slot.load(.acquire) == value) return true;
+    if (slot.load(.acquire).sameAs(value)) return true;
     switch (bind(handle, port, key)) {
         .bound, .already => {
             slot.store(value, .release);
@@ -177,9 +214,54 @@ pub fn bindOnce(handle: Handle, port: Handle, key: usize) bool {
     }
 }
 
-/// `handle` is going away: drops what reactor knew of its binding.
+/// Whether the bound socket `handle` must be read as a Unix socket is: by
+/// receives that are refused where they would wait (`Receives.refused`). The
+/// driver is asked once a socket, and again after another handle displaced
+/// its entry. A socket whose family it does not say is read so too, and
+/// asked about again at its next read; only one it cannot make non-blocking,
+/// where such a receive would hold the thread, is read as any other.
+pub fn readsRefused(handle: Handle) bool {
+    const slot = slotOf(handle);
+    const known = slot.load(.acquire);
+    if (known.sameAs(.of(handle))) switch (known.receives()) {
+        .pending => return false,
+        .refused => return true,
+        .unasked, _ => {},
+    };
+    const family = afd.familyOf(handle);
+    const receives: Receives = if (family == null or family == windows.ws2_32.AF.UNIX) .refused else .pending;
+    if (receives == .refused and !afd.neverBlock(handle)) return false;
+    // Kept only beside the binding it was asked under: a handle closed
+    // meanwhile has no entry to say it in.
+    const unasked: HandleNumber = .of(handle);
+    if (family != null) _ = slot.cmpxchgStrong(unasked, unasked.with(receives), .acq_rel, .monotonic);
+    return receives == .refused;
+}
+
+/// `handle` is going away: drops what reactor knew of it, its receives too.
 pub fn forget(handle: Handle) void {
-    _ = slotOf(handle).cmpxchgStrong(.of(handle), .none, .acq_rel, .monotonic);
+    const slot = slotOf(handle);
+    var known = slot.load(.acquire);
+    while (known.sameAs(.of(handle))) known = slot.cmpxchgWeak(known, .none, .acq_rel, .acquire) orelse return;
+}
+
+test "what is known of a socket's receives goes with its handle, whose number starts unasked again" {
+    const handle: Handle = @ptrFromInt(0xfff0); // safe: a number no test's handle has, never given to the system
+    const slot = slotOf(handle);
+    const number: HandleNumber = .of(handle);
+    slot.store(number, .release);
+    for ([_]Receives{ .unasked, .pending, .refused }) |receives| {
+        slot.store(number.with(receives), .release);
+        try std.testing.expect(slot.load(.acquire).sameAs(number));
+        try std.testing.expectEqual(receives, slot.load(.acquire).receives());
+        // A neighbour in the same slot is another handle, and forgets nothing here.
+        const other: Handle = @ptrFromInt(0xfff0 + (bound.len << 2)); // safe: as above
+        try std.testing.expectEqual(slot, slotOf(other));
+        forget(other);
+        try std.testing.expectEqual(number.with(receives), slot.load(.acquire));
+        forget(handle);
+        try std.testing.expectEqual(HandleNumber.none, slot.load(.acquire));
+    }
 }
 
 // Wait completion packets.

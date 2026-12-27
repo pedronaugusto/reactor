@@ -288,6 +288,18 @@ event, a process with no watch descriptor, a Windows object), an `Io` without co
 What a library over these waits still looks at between sleeps is what no kernel object announces (a process
 group's emptiness).
 
+### A Unix socket's reads on IOCP
+
+A receive left pending on a Unix socket just as the other end shuts or closes can miss that for ever; the socket is
+readable all the while. It is the driver's fault (OpenJDK's JDK-8279916) and std's read has it too. An AFD poll
+was never seen to miss it. So on IOCP a Unix socket's receive is one the driver refuses where it would wait
+(`DEVICE_NOT_READY`: not overlapped, on a socket set non-blocking), and one poll waits, with no timer and no wake.
+Bytes that wait are taken by one call, as on any socket. After the poll the receive is made again; where another
+reader took the bytes first, the poll is asked anew. TCP keeps its pending receive: how a socket is read stands in
+the entry its binding to the port has already (`sys/windows.zig`), asked of the driver once, at its first read. A
+socket whose family the driver does not say is read as a Unix one. A caller that closes a socket under its own read
+breaks the contract; the read then ends as a closed socket's, unless the number was another Unix socket's again by then.
+
 ## Named pipes
 
 A named pipe is Windows' door to a local daemon, as a Unix socket is

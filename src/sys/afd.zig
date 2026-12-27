@@ -145,6 +145,27 @@ pub fn getInformation(handle: Handle, kind: windows.AFD.INFORMATION.TYPE, value:
     return status;
 }
 
+/// The family of the socket's own address (`ws2_32.AF`); null when the
+/// driver does not say, as of a socket bound to no address.
+pub fn familyOf(handle: Handle) ?ws2_32.ADDRESS_FAMILY {
+    // Room for a whole Unix address: with less the driver answers
+    // `BUFFER_TOO_SMALL` and no family.
+    var address: extern union { family: ws2_32.ADDRESS_FAMILY, storage: ws2_32.sockaddr.storage } = undefined;
+    const answer = answered(handle, windows.IOCTL.AFD.GET_ADDRESS, &.{}, std.mem.asBytes(&address));
+    if (answer.status != .SUCCESS or answer.len < @sizeOf(ws2_32.ADDRESS_FAMILY)) return null;
+    return address.family;
+}
+
+/// Makes the socket non-blocking, as `ioctlsocket` does with `FIONBIO`: a
+/// call that is not overlapped is refused where it would wait
+/// (`DEVICE_NOT_READY`). An overlapped one does not heed it. False when the
+/// driver does not take it.
+pub fn neverBlock(handle: Handle) bool {
+    var info: windows.AFD.INFORMATION = .{ .InformationType = .NONBLOCKING_MODE, .Information = .{ .LargeInteger = 0 } };
+    info.Information.Boolean = .TRUE;
+    return control(handle, windows.IOCTL.AFD.SET_INFORMATION, std.mem.asBytes(&info), &.{}) == .SUCCESS;
+}
+
 /// How a bind shares its port with later binds: the first word of AFD's
 /// bind, which std 0.17 calls a mode (its `Passive` is `reuse`, its
 /// `Active` `wildcard`). A later bind of a port held `reuse` is let

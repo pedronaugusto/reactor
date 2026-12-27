@@ -10,6 +10,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Every name a module exports has a doc comment.
 
+### Fixed
+
+- On Windows a runtime's read of a Unix socket hears the other end's end. One that began to wait just as the other end shut or closed could miss that and wait for ever, as the system's own waiting receive does. A Unix socket is now read by a receive that never waits, and one poll in the driver waits for what comes; the socket is non-blocking from its first read on. TCP reads are made as before.
+- On Windows a runtime's read of a stream socket with no room for a byte waits for what comes and takes nothing. It failed with `error.Unexpected`. A write of nothing is handed to the system the same way, as one empty buffer.
+
 ## [0.11.2] - 2026-12-25
 
 ### Fixed

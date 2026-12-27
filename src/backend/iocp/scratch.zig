@@ -46,12 +46,16 @@ pub const Stage = enum(u8) {
     packet,
     /// Readiness of a socket.
     poll,
+    /// A Unix socket's receive, which does not wait.
+    take,
+    /// A Unix socket's wait for the next `take`.
+    ready,
 };
 
 /// The memory a request is read from or written to after the call.
 pub const Request = union {
     none: void,
-    receive: struct { info: windows.AFD.RECV_INFO, buffers: [Threaded.max_iovecs_len]windows.AFD.WSABUF(.@"var") },
+    receive: Receive(Threaded.max_iovecs_len),
     send: struct { info: windows.AFD.SEND_INFO, buffers: [Threaded.max_iovecs_len]windows.AFD.WSABUF(.@"const"), splat: [Threaded.splat_buffer_size]u8 },
     datagram_in: DatagramIn,
     datagram_out: DatagramOut,
@@ -61,6 +65,12 @@ pub const Request = union {
     offset: i64,
     packet: struct { packet: Handle, timer: ?Handle },
 };
+
+/// A stream's receive into `room` buffers at most, and the poll that waits
+/// for a Unix socket's.
+pub fn Receive(comptime room: usize) type {
+    return struct { info: windows.AFD.RECV_INFO, buffers: [room]windows.AFD.WSABUF(.@"var"), poll: afd.PollInfo };
+}
 
 pub const DatagramIn = struct {
     info: windows.AFD.RECV_DATAGRAM_INFO,

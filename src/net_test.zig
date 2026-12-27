@@ -360,6 +360,27 @@ test "a datagram send with no task to run it in and no bound of the Io's own is 
     try testing.expectError(error.Timeout, net.Deadlines.operate(base, &into, receive, .{ .clock = .awake, .raw = Io.Clock.awake.now(base).addDuration(.fromMilliseconds(50)) }));
 }
 
+test "a datagram of no bytes is sent on a runtime, and arrives as one of its own" {
+    if (!@import("Scheduler.zig").supported) return error.SkipZigTest;
+    var r: reactor.Runtime = undefined;
+    r.init(testing.allocator, .{ .max_tasks = 64, .stack_size = .fromRaw(256 << 10) }) catch |err| switch (err) {
+        error.BackendUnavailable => return error.SkipZigTest,
+        else => |e| return e,
+    };
+    defer r.deinit();
+    const io = r.io();
+    const sender = try (IpAddress{ .ip4 = .loopback(0) }).bind(io, .{ .mode = .dgram });
+    defer sender.close(io);
+    const receiver = try (IpAddress{ .ip4 = .loopback(0) }).bind(io, .{ .mode = .dgram });
+    defer receiver.close(io);
+    for ([_][]const u8{ "", "after" }) |bytes| {
+        try sender.send(io, &receiver.address, bytes);
+        var buffer: [16]u8 = undefined;
+        const got = try receiver.receiveTimeout(io, &buffer, .{ .duration = .{ .raw = .fromSeconds(30), .clock = .awake } });
+        try testing.expectEqualStrings(bytes, got.data);
+    }
+}
+
 fn streamRead(base: Io, io: Io) !void {
     var listener = try (IpAddress{ .ip4 = .loopback(0) }).listen(base, .{});
     defer listener.deinit(base);
