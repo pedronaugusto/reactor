@@ -31,6 +31,7 @@ test {
     _ = @import("offload_test.zig");
     _ = @import("airlock_test.zig");
     _ = @import("net_test.zig");
+    _ = @import("unix_test.zig");
     _ = @import("pipe_test.zig");
     _ = @import("socket_options_test.zig");
     _ = @import("seam_test.zig");

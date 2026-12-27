@@ -19,6 +19,10 @@ pub const connect = connect_file.connect;
 pub const ConnectUnixError = connect_file.UnixError;
 pub const connectUnix = connect_file.connectUnix;
 pub const unixPathFits = connect_file.unixPathFits;
+/// A Unix socket's reads that hear the other end's end, where the system's
+/// own waiting read can miss it.
+pub const readUnix = @import("net/unix.zig").readUnix;
+pub const unixReader = @import("net/unix.zig").unixReader;
 
 pub const SocketOptions = options_file.Options;
 pub const Keepalive = options_file.Keepalive;

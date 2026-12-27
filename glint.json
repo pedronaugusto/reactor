@@ -17,6 +17,7 @@
     { "file": "src/ext/net/Receiver.zig", "rules": ["A009"], "reason": "a receive group runs the Io's socket reads for its caller, who takes the bytes in through its own seam" },
     { "file": "src/ext/net/message.zig", "rules": ["A009"], "reason": "a message's read runs the Io's read for its caller, data and control, who takes the bytes in through its own seam" },
     { "file": "src/ext/net/pipe.zig", "rules": ["A009"], "reason": "a pipe's timed read runs the Io's read for its caller, who takes the bytes in through its own seam" },
+    { "file": "src/ext/net/unix.zig", "rules": ["A009"], "reason": "a Unix socket's read runs the Io's read for its caller, who takes the bytes in through its own seam" },
     { "file": "src/ext/wait.zig", "rules": ["A009"], "reason": "waits for a handle's readiness through a read of no bytes, which takes nothing in" },
     { "module": "src/ext/", "rules": ["P007"], "reason": "reactor's OS extensions (jobs, signals, processes, pipes, receive groups), each a binding to its OS" }
   ],

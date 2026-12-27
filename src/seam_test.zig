@@ -332,7 +332,13 @@ fn everyEntry(base: Io) !void {
         var stream = try net.connectUnix(io, &unix);
         defer stream.deinit(io);
         const accepted = try listener.accept(base);
+        try send(base, accepted.socket.handle, "unix");
         accepted.close(base);
+        // Read by the `Io` itself, whose sockets are not the system's.
+        const got = try net.readUnix(io, stream.borrow().*, &buffer);
+        try testing.expectEqualStrings("unix", buffer[0..got]);
+        var rest = net.unixReader(stream.borrow().*, io, &buffer);
+        try testing.expectError(error.EndOfStream, rest.interface.takeByte());
     }
 
     // Named pipes: the simulation has none.
