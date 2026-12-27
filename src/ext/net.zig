@@ -19,6 +19,8 @@ pub const connect = connect_file.connect;
 pub const ConnectUnixError = connect_file.UnixError;
 pub const connectUnix = connect_file.connectUnix;
 pub const unixPathFits = connect_file.unixPathFits;
+/// Why a `readUnix` brought nothing.
+pub const ReadUnixError = @import("net/unix.zig").ReadUnixError;
 /// A Unix socket's reads that hear the other end's end, where the system's
 /// own waiting read can miss it.
 pub const readUnix = @import("net/unix.zig").readUnix;

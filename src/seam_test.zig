@@ -335,7 +335,7 @@ fn everyEntry(base: Io) !void {
         try send(base, accepted.socket.handle, "unix");
         accepted.close(base);
         // Read by the `Io` itself, whose sockets are not the system's.
-        const got = try net.readUnix(io, stream.borrow().*, &buffer);
+        const got = try net.readUnix(io, stream.borrow().*, &buffer, .none);
         try testing.expectEqualStrings("unix", buffer[0..got]);
         var rest = net.unixReader(stream.borrow().*, io, &buffer);
         try testing.expectError(error.EndOfStream, rest.interface.takeByte());

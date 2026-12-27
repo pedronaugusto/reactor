@@ -9,6 +9,7 @@ const Io = std.Io;
 const net = Io.net;
 const windows = std.os.windows;
 
+const clock = @import("../../clock.zig");
 const native = @import("../native.zig");
 const system = @import("system.zig");
 const peek = @import("peek.zig").peek;
@@ -21,11 +22,17 @@ pub const misses_end = builtin.target.os.tag == .windows or builtin.target.os.ta
 /// How long one wait for readiness lasts before the socket is looked at
 /// again. On Windows until it is ready: AFD's poll was never seen to miss the
 /// end. On macOS the wait can miss it as a read can.
-const again: Io.Timeout = if (builtin.target.os.tag == .windows) .none else .{ .duration = .{ .raw = aegis.units.Duration(.millisecond, u32).literal("100ms").toIoDuration(), .clock = .awake } };
+const again: ?clock.Span = if (builtin.target.os.tag == .windows) null else .literal("100ms");
+
+/// Why a `readUnix` brought nothing. `Timeout`: the whole time went by and
+/// nothing came, nothing was taken, and the socket is as it was. `ConcurrencyUnavailable`:
+/// this `Io` cannot bound a read, and none was begun; only with a time.
+pub const ReadUnixError = net.Stream.Reader.Error || Io.Timeout.Error || Io.ConcurrentError;
 
 /// Reads what `stream`, a connected Unix socket only this caller reads, has
-/// for `buffer`, waiting for the first of it; 0 is the other end's end. Over
-/// any `Io`.
+/// for `buffer`, waiting up to `timeout` for the first of it; 0 is the other
+/// end's end. Over any `Io`. What comes just as the time ends is given now or
+/// by the next read; a time already past looks once.
 ///
 /// On Windows and macOS a read of std's that begins to wait just as the
 /// other end shuts its sending side can miss that, and wait for good; on
@@ -36,14 +43,17 @@ const again: Io.Timeout = if (builtin.target.os.tag == .windows) .none else .{ .
 /// reads and writes of it, all overlapped, do not heed. A runtime, whose own
 /// reads hear the end, a hooked `Io` (`reactor.testing`) and every other
 /// system read by the `Io` itself.
-pub fn readUnix(io: Io, stream: net.Stream, buffer: []u8) net.Stream.Reader.Error!usize {
+pub fn readUnix(io: Io, stream: net.Stream, buffer: []u8, timeout: Io.Timeout) ReadUnixError!usize {
     aegis.assert.invariant(buffer.len > 0, "a read has room for a byte");
-    if (!misses_end or native.runtimeOf(io) != null) return readStream(io, stream, buffer);
-    const sys = system.of(io) orelse return readStream(io, stream, buffer);
+    if (!misses_end or native.runtimeOf(io) != null) return readWithin(io, stream, buffer, timeout);
+    const sys = system.of(io) orelse return readWithin(io, stream, buffer, timeout);
+    const deadline = aegis.units.clampTimeout(timeout).toDeadline(io);
     if (builtin.target.os.tag == .windows) try neverBlock(io, stream);
     while (true) {
         if (try readNow(io, stream, buffer)) |n| return n;
-        sys.call(.wait, .{ io, system.Waitable{ .readable = stream.socket.handle }, again }) catch |err| switch (err) {
+        // The wait's end, by the time too, is followed by a look.
+        if (deadline.toDurationFromNow(io)) |left| if (clock.spent(left.raw)) return error.Timeout;
+        sys.call(.wait, .{ io, system.Waitable{ .readable = stream.socket.handle }, nextWait(io, deadline) }) catch |err| switch (err) {
             error.Timeout => {},
             error.Canceled => return error.Canceled,
             error.Unsupported, error.Unexpected => return error.Unexpected,
@@ -51,8 +61,16 @@ pub fn readUnix(io: Io, stream: net.Stream, buffer: []u8) net.Stream.Reader.Erro
     }
 }
 
+/// How long the next wait lasts: to `deadline`, or to the next look.
+fn nextWait(io: Io, deadline: Io.Timeout) Io.Timeout {
+    const look = again orelse return deadline;
+    const left = deadline.toDurationFromNow(io) orelse return .{ .duration = .{ .raw = look.toIoDuration(), .clock = .awake } };
+    return .{ .duration = .{ .raw = if (clock.spanOf(left.raw).compare(look) == .lt) left.raw else look.toIoDuration(), .clock = left.clock } };
+}
+
 /// A reader over `stream`, a connected Unix socket only it reads, whose
-/// every read is `readUnix`'s. As std's, it keeps why a read failed in `err`.
+/// every read is `readUnix`'s, for as long as it takes. As std's, it keeps why
+/// a read failed in `err`.
 pub fn unixReader(stream: net.Stream, io: Io, buffer: []u8) net.Stream.Reader {
     var r = stream.reader(io, buffer);
     r.interface.vtable = &.{ .stream = streamUnix, .readVec = readVecUnix };
@@ -71,8 +89,11 @@ fn readVecUnix(r: *Io.Reader, data: [][]u8) Io.Reader.Error!usize {
     var rooms: [8][]u8 = undefined;
     const count, const asked = try r.writableVector(&rooms, data);
     aegis.assert.invariant(count > 0, "a read has somewhere to go");
-    const n = readUnix(s.io, s.stream, rooms[0]) catch |err| {
-        s.err = err;
+    const n = readUnix(s.io, s.stream, rooms[0], .none) catch |err| {
+        s.err = switch (err) {
+            error.Timeout, error.ConcurrencyUnavailable => unreachable, // unreachable: a read with no time to keep has neither
+            else => |e| e,
+        };
         return error.ReadFailed;
     };
     if (n == 0) return error.EndOfStream;
@@ -80,6 +101,27 @@ fn readVecUnix(r: *Io.Reader, data: [][]u8) Io.Reader.Error!usize {
     // Into the reader's own buffer, as nothing else was asked for.
     r.end += n - asked;
     return asked;
+}
+
+/// The `Io`'s own read, within `timeout`, all of it: `Io.Threaded` waits in
+/// whole milliseconds, the part of one that is left cut off, so its
+/// `Timeout` can come before the time has. What is left is slept, and
+/// followed by a look.
+fn readWithin(io: Io, stream: net.Stream, buffer: []u8, timeout: Io.Timeout) ReadUnixError!usize {
+    if (timeout == .none) return readStream(io, stream, buffer);
+    const deadline = aegis.units.clampTimeout(timeout).toDeadline(io);
+    var data: [1][]u8 = .{buffer};
+    while (true) {
+        const result = io.operateTimeout(.{ .net_read = .{ .socket_handle = stream.socket.handle, .data = &data } }, deadline) catch |err| switch (err) {
+            error.Timeout => {
+                if (deadline.toDurationFromNow(io)) |left| if (clock.spent(left.raw)) return error.Timeout;
+                try deadline.sleep(io);
+                continue;
+            },
+            else => |e| return e,
+        };
+        return (try result.net_read).data_len;
+    }
 }
 
 fn readStream(io: Io, stream: net.Stream, buffer: []u8) net.Stream.Reader.Error!usize {

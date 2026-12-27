@@ -4,6 +4,7 @@
 //! fault is Unix sockets', the way round it any socket's.
 const builtin = @import("builtin");
 const std = @import("std");
+const seam = @import("seam");
 const shakedown = @import("shakedown");
 const testing = std.testing;
 const Io = std.Io;
@@ -87,7 +88,7 @@ test "readUnix has a socket's bytes and its end, however late they come, and no 
     var bytes: [16]u8 = undefined;
     var len: usize = 0;
     while (true) {
-        const n = try net.readUnix(layer.io(), stream, bytes[len..]);
+        const n = try net.readUnix(layer.io(), stream, bytes[len..], .none);
         if (n == 0) break;
         len += n;
     }
@@ -140,7 +141,7 @@ test "a cancel ends a readUnix with nothing to read" {
     defer stream.close(io);
     var room: [16]u8 = undefined;
     var layer: EarlyReads = .init(io, .{});
-    var waiting = try io.concurrent(net.readUnix, .{ layer.io(), stream, &room });
+    var waiting = try io.concurrent(net.readUnix, .{ layer.io(), stream, &room, .none });
     untilEmpty(&layer, io) catch |err| {
         _ = waiting.cancel(io) catch 0; // the wait's failure is the one told
         return err;
@@ -176,7 +177,7 @@ fn answerAfterRead(listener: *Io.net.Server, io: Io, answer: []const u8) anyerro
     const stream = try listener.accept(io);
     defer stream.close(io);
     var asked: [16]u8 = undefined;
-    _ = try net.readUnix(io, stream, &asked);
+    _ = try net.readUnix(io, stream, &asked, .none);
     var w = stream.writer(io, &.{});
     try w.interface.writeAll(answer);
 }
@@ -208,4 +209,117 @@ test "readUnix on a runtime has a socket's bytes and its end" {
     const said = try reader.interface.allocRemaining(testing.allocator, .limited(64));
     defer testing.allocator.free(said);
     try testing.expectEqualStrings("said\n", said);
+}
+
+/// `count` bytes, each its place in the row, sent one at a time about
+/// `apart` after the last, some before it and some after.
+fn sendInTurn(listener: *Io.net.Server, io: Io, count: u8, apart: Io.Duration) anyerror!void {
+    const client = try listener.accept(io);
+    defer client.close(io);
+    var w = client.writer(io, &.{});
+    for (0..count) |i| {
+        const off: i96 = @as(i96, @intCast(i % 9)) - 4;
+        try io.sleep(.fromNanoseconds(apart.nanoseconds + off * @divTrunc(apart.nanoseconds, 40)), .awake);
+        try w.interface.writeAll(&.{@intCast(i)});
+    }
+}
+
+/// Reads that give up about when each byte comes have every byte once, in its
+/// turn, and then the end.
+fn losesNothing(io: Io) !void {
+    var listener = try (Io.net.IpAddress{ .ip4 = .loopback(0) }).listen(io, .{});
+    defer listener.deinit(io);
+    const stream = try listener.socket.address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+    const count = 200;
+    var other = try io.concurrent(sendInTurn, .{ &listener, io, count, Io.Duration.fromMilliseconds(4) });
+    defer other.cancel(io) catch {}; // its failure is the read's, which the test sees
+    var next: usize = 0;
+    var room: [16]u8 = undefined;
+    while (true) {
+        const n = net.readUnix(io, stream, &room, ms(4)) catch |err| switch (err) {
+            error.Timeout => continue,
+            else => |e| return e,
+        };
+        if (n == 0) break;
+        for (room[0..n]) |byte| {
+            try testing.expectEqual(next, byte);
+            next += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, count), next);
+}
+
+test "a byte that comes just as a readUnix gives up is that read's or the next one's" {
+    try losesNothing(testing.io);
+}
+
+test "a byte that comes just as a readUnix on a runtime gives up is that read's or the next one's" {
+    if (!@import("Scheduler.zig").supported) return error.SkipZigTest;
+    var r: reactor.Runtime = undefined;
+    r.init(testing.allocator, .{ .max_tasks = 64, .stack_size = .fromRaw(256 << 10) }) catch |err| switch (err) {
+        error.BackendUnavailable => return error.SkipZigTest,
+        else => |e| return e,
+    };
+    defer r.deinit();
+    try losesNothing(r.io());
+}
+
+/// Over `io`, on the sockets of `testing.io`.
+fn givesUpInTime(io: Io) !void {
+    var listener = try (Io.net.IpAddress{ .ip4 = .loopback(0) }).listen(io, .{});
+    defer listener.deinit(io);
+    const stream = try listener.socket.address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+    const client = try listener.accept(io);
+    defer client.close(io);
+    var room: [16]u8 = undefined;
+    // Past one look again on macOS, and short of one.
+    for ([_]i64{ 150, 20, 0 }) |time| {
+        const began = Io.Clock.awake.now(io);
+        try testing.expectError(error.Timeout, net.readUnix(io, stream, &room, ms(time)));
+        try testing.expect(began.durationTo(Io.Clock.awake.now(io)).nanoseconds >= Io.Duration.fromMilliseconds(time).nanoseconds);
+    }
+    // A time that is past already takes what is there.
+    var w = client.writer(io, &.{});
+    try w.interface.writeAll("said\n");
+    try reactor.wait(testing.io, .{ .readable = stream.socket.handle }, ms(30_000));
+    const n = try net.readUnix(io, stream, &room, ms(0));
+    try testing.expectEqualStrings("said\n", room[0..n]);
+}
+
+test "a readUnix with nothing to read gives up when its time ends, not before, and leaves the socket as it was" {
+    try givesUpInTime(testing.io);
+}
+
+/// An `Io` whose timed wait looks once and is over, whatever time it was
+/// given: `Io.Threaded`'s ends up to a millisecond too soon, which a late
+/// wake can hide. Its state counts them.
+const Hasty = shakedown.Layer(struct { waits: usize = 0 }, .{ .batchAwaitConcurrent = awaitHastily });
+
+fn awaitHastily(userdata: ?*anyopaque, batch: *Io.Batch, timeout: Io.Timeout) Io.Batch.AwaitConcurrentError!void {
+    const l = Hasty.of(userdata);
+    l.state.waits += 1;
+    return l.base.vtable.batchAwaitConcurrent(l.base.userdata, batch, if (timeout == .none) .none else ms(0));
+}
+
+test "a readUnix that is the Io's own read gives up when its time ends, not before, though the Io's wait is over at once" {
+    if (is_windows) return error.SkipZigTest; // `Io.Threaded` bounds no read there
+    // Under a hook every system reads by the `Io` itself, as Linux always does.
+    const Hooked = shakedown.Layer(seam.HookedState, .{ .netShutdown = seam.hookedShutdown });
+    const no_calls = struct {
+        fn options(_: *anyopaque, _: Io.net.Socket.Handle, _: seam.Asked) void {}
+        fn peek(_: *anyopaque, _: Io.net.Socket.Handle) ?seam.Peek {
+            return null;
+        }
+        fn connect(_: *anyopaque, _: *const Io.net.IpAddress, _: seam.Made) Io.net.IpAddress.ConnectError!Io.net.Socket {
+            return error.NetworkDown;
+        }
+    };
+    var nothing: u8 = 0;
+    const hook: seam.Hook = .{ .ctx = &nothing, .options = no_calls.options, .peek = no_calls.peek, .connect = no_calls.connect, .base = testing.io };
+    var hasty: Hasty = .init(testing.io, .{});
+    var layer: Hooked = .init(hasty.io(), .{ .hook = &hook });
+    try givesUpInTime(layer.io());
+    try testing.expect(hasty.state.waits > 0);
 }
