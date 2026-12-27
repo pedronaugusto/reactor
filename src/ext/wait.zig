@@ -573,11 +573,16 @@ fn inDriver(io: Io, set: []const Waitable, deadline: Io.Timeout) WaitError!usize
     }
 }
 
+/// `ms` from now, as the driver takes it: below zero, in 100 ns units.
+fn relative(ms: poll.Millis) i64 {
+    return -@as(i64, @intCast(clock.hectoNanoseconds(ms.convert(.nanosecond, u64, .exact)))); // safe: 2^32 ms are below 2^63 of them
+}
+
 /// The first of `set`, Windows sockets alone, that is ready within `limit`
 /// (null: none): AFD's own poll.
 fn socketsReady(io: Io, set: []const Waitable, limit: ?poll.Millis) WaitError!?usize {
     raw.check("AFD poll");
-    var info: win32.AfdPollInfo(max) = .{ .Timeout = if (limit) |ms| -@as(i64, ms.raw()) * (std.time.ns_per_ms / 100) else std.math.maxInt(i64) };
+    var info: win32.AfdPollInfo(max) = .{ .Timeout = if (limit) |ms| relative(ms) else std.math.maxInt(i64) };
     for (set) |m| {
         const socket, const events = polled(m);
         // One asked for twice is given to the driver once, for both.

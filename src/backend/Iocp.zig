@@ -382,7 +382,7 @@ fn submitTimer(b: *Iocp, o: *op.Op, deadline: Io.Clock.Timestamp, context: ?*any
         // 100 ns since 1601: the timer follows changes to the clock.
         .real => @intCast(std.math.clamp(@divTrunc(kernel_time.sinceZero(at).saturatingAdd(windows_epoch).raw(), 100), 1, std.math.maxInt(i64))),
         // Relative, rounded up: never early.
-        else => -@as(i64, @intCast(std.math.clamp(hectoNanoseconds(kernel_time.until(kernel_time.now(deadline.clock, system()), at)), 1, std.math.maxInt(i64)))),
+        else => -@as(i64, @intCast(std.math.clamp(timeline.hectoNanoseconds(kernel_time.until(kernel_time.now(deadline.clock, system()), at)), 1, std.math.maxInt(i64)))),
     };
     try sys.setTimer(timer, due);
     try sys.armWaitPacket(packet, b.port, timer, key(), @intFromPtr(context)); // safe: the context, as a number
@@ -737,14 +737,9 @@ pub fn complete(b: *Iocp, entries: []const sys.Entry, sink: anytype) void {
 /// units: none when the precise timer's entry ends it.
 fn timeoutFor(b: *Iocp, span: timeline.Span) ?u64 {
     if (span.eql(.fromRaw(0))) return 0;
-    const units = hectoNanoseconds(span);
+    const units = timeline.hectoNanoseconds(span);
     if (b.precise and b.armTimer(span)) return null;
     return units;
-}
-
-/// `span` in the 100 ns units of Windows timers, rounded up.
-fn hectoNanoseconds(span: timeline.Span) u64 {
-    return std.math.divCeil(u64, span.raw(), 100) catch aegis.assert.never("the divisor is a nonzero constant");
 }
 
 /// A timer armed this close before the deadline asked for is kept: the
@@ -766,7 +761,7 @@ fn armTimer(b: *Iocp, span: timeline.Span) bool {
             .arriving => return false,
         }
     }
-    const due = -@as(i64, @intCast(@min(hectoNanoseconds(span), std.math.maxInt(i63))));
+    const due = -@as(i64, @intCast(@min(timeline.hectoNanoseconds(span), std.math.maxInt(i63))));
     sys.setTimer(b.timer, due) catch return false;
     sys.armWaitPacket(b.timer_packet, b.port, b.timer, key(), timer_context) catch return false;
     b.timer_armed = true;

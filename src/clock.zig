@@ -78,6 +78,12 @@ pub fn parts(span: Span) Parts {
     return .{ .sec = seconds.raw(), .nsec = rest.raw() };
 }
 
+/// `span` in the 100 ns units Windows counts a wait in, rounded up: never
+/// early.
+pub fn hectoNanoseconds(span: Span) u64 {
+    return std.math.divCeil(u64, span.raw(), 100) catch aegis.assert.never("the divisor is a nonzero constant");
+}
+
 pub const Source = union(enum) {
     system,
     virtual: *Virtual,
