@@ -105,6 +105,14 @@ message submitted immediately (a source that never returns to its loop would
 otherwise leave the target asleep with work waiting), elsewhere as the
 backend's own wake.
 
+A hand-over from a thread that holds none of the scheduler's processors is
+counted from before its push to its last look at the scheduler (`Visit`). What
+it pushes may be the last thing the runtime's end waits for: the task runs and
+ends on another thread while the pusher still has a processor to wake. The
+runtime joins its own threads before it frees anything, but it cannot join a
+stranger, or another runtime's processor, so its end waits until no visit is
+under way. The scheduler's own processors are not counted, and pay nothing.
+
 A burst of ready tasks wakes one processor, not one each. A wake for work
 claims the sleeper it goes to and counts it as looking until it is out of its
 kernel, and while any processor is looking a push wakes no other. The one that
@@ -153,7 +161,18 @@ not leave the wait until the processor has served the message, so a message
 never names a record that has been released. A cancel of a task that awaits a
 future or a group goes on to the future or the members, and the await still
 lasts until they end; an await of a future cannot report it, so a cancel the
-future did not acknowledge stays due for the awaiting task. Timeouts cancel and drain every operation before returning storage to
+future did not acknowledge stays due for the awaiting task.
+
+A cancel runs a wait's hook once, and the hook is published before what it acts
+on is in place: a futex waiter is linked, and a blocking call handed to its
+lane, only after it. So a cancel may come first and find nothing to end. It
+then leaves its mark on the wait's record, under the lock that linking or
+handing over takes, and the wait reads the mark under that lock before it goes
+on: whichever comes first, one of the two sees the other. A wait that did not
+look again would park for good, with its one cancel spent.
+`src/lost_cancel_test.zig` lands the cancel between the two in every run.
+
+Timeouts cancel and drain every operation before returning storage to
 the caller. SEND_ZC retains both primary and notification ownership, including
 notification-first delivery and the ordinary-send retry. Registered files and
 buffers are detached only after the kernel has relinquished their references.
