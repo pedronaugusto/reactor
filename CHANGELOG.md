@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-27
+
 ### Added
 
 - `net.readUnix(io, stream, buffer, timeout)` and `net.unixReader(stream, io, buffer)` read a connected Unix socket and hear the other end's end. On Windows and macOS a read of std's that begins to wait just as the other end shuts its sending side can miss that and wait for ever, on Windows just as it closes too, while the reader's own sending side is open. No read of these waits: with nothing there they wait for readiness, on macOS looking again every 100 ms. On a runtime, and on every other system, they are the `Io`'s own read. A `readUnix` whose time ends is `error.Timeout`: it took nothing, and the next read goes on from there; where the `Io` cannot bound a read it is `error.ConcurrencyUnavailable`. `unixReader` waits as long as it takes.
