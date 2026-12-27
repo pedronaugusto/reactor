@@ -84,6 +84,11 @@ pub fn lingerNone(handle: Handle) Error!void {
     return write(handle, o, std.mem.asBytes(&none));
 }
 
+/// What a socket answers to an option of another kind of socket, a Unix one
+/// to TCP's. Darwin's is 102, which std has no name for: its `OPNOTSUPP` is
+/// Darwin's `ENOTSUP`, 45.
+const not_on_socket: posix.E = if (os.isDarwin()) @fromBackingInt(102) else .OPNOTSUPP;
+
 fn write(handle: Handle, o: Option, bytes: []const u8) Error!void {
     while (true) switch (posix.errno(posix.system.setsockopt(handle, o.level, o.name, bytes.ptr, @intCast(bytes.len)))) {
         .SUCCESS => return,
@@ -91,7 +96,7 @@ fn write(handle: Handle, o: Option, bytes: []const u8) Error!void {
         .NOPROTOOPT, .INVAL, .OPNOTSUPP => return error.OptionUnsupported,
         .ACCES, .PERM => return error.AccessDenied,
         .NOBUFS, .NOMEM => return error.SystemResources,
-        else => |err| return posix.unexpectedErrno(err),
+        else => |err| return if (err == not_on_socket) error.OptionUnsupported else posix.unexpectedErrno(err),
     };
 }
 
@@ -117,7 +122,7 @@ pub fn get(handle: Handle, option: ?Option) Error!c_int {
         .INTR => continue,
         .NOPROTOOPT, .INVAL, .OPNOTSUPP => return error.OptionUnsupported,
         .NOBUFS, .NOMEM => return error.SystemResources,
-        else => |err| return posix.unexpectedErrno(err),
+        else => |err| return if (err == not_on_socket) error.OptionUnsupported else posix.unexpectedErrno(err),
     };
 }
 

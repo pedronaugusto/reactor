@@ -116,6 +116,21 @@ test "an option the system has none of is OptionUnsupported, and fails the conne
     }
 }
 
+test "an option of TCP's is OptionUnsupported on a Unix socket, which takes its buffers" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest; // AFD's answer for a Unix socket is the driver's own, and no page of its says which
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [64]u8 = undefined;
+    const address = try Io.net.UnixAddress.init(try std.mem.print(&buffer, ".zig-cache/tmp/{s}/o.sock", .{&tmp.sub_path}));
+    var server = try address.listen(io, .{});
+    defer server.deinit(io);
+    const stream = try address.connect(io);
+    defer stream.close(io);
+    try testing.expectError(error.OptionUnsupported, net.setOptions(io, stream.socket, .{ .nodelay = true }));
+    try net.setOptions(io, stream.socket, .{ .send_buffer = .fromRaw(32 << 10), .receive_buffer = .fromRaw(32 << 10) });
+}
+
 test "a fixed local port binds twice with reuse_address, and is AddressUnavailable without it" {
     if (builtin.target.os.tag == .windows) return error.SkipZigTest; // Windows shares a port only with SO_REUSEADDR set by each, and refuses a second active bind to one port and peer
     const io = testing.io;
