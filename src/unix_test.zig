@@ -323,3 +323,189 @@ test "a readUnix that is the Io's own read gives up when its time ends, not befo
     try givesUpInTime(layer.io());
     try testing.expect(hasty.state.waits > 0);
 }
+
+/// A Unix listener, and connections to it whose other end says nothing.
+const Pairs = struct {
+    tmp: testing.TmpDir,
+    path_buffer: [Io.Dir.max_path_bytes]u8,
+    address: Io.net.UnixAddress,
+    listener: Io.net.Server,
+
+    fn open(p: *Pairs, io: Io) !void {
+        p.tmp = testing.tmpDir(.{});
+        errdefer p.tmp.cleanup();
+        // On POSIX from the working directory, so that it fits a socket's address
+        // wherever the tree is; on Windows whole and written with /, as AFD takes it.
+        const path = if (is_windows) path: {
+            const len = try p.tmp.dir.realPath(testing.io, &p.path_buffer);
+            std.mem.replaceScalar(u8, p.path_buffer[0..len], '\\', '/');
+            p.path_buffer[len..][0..2].* = "/s".*;
+            break :path p.path_buffer[0 .. len + 2];
+        } else try std.mem.print(&p.path_buffer, ".zig-cache/tmp/{s}/s", .{&p.tmp.sub_path});
+        p.address = try .init(path);
+        // Windows opens std's Unix listener only in a process that has made a
+        // Unix socket through Winsock, as this refused connect does.
+        if (is_windows) if (net.connectUnix(io, &p.address)) |made| {
+            var stream = made;
+            stream.deinit(io);
+            return error.TestUnexpectedResult;
+        } else |_| {}; // nothing listens yet: refused, by whichever name
+        p.listener = try p.address.listen(io, .{});
+    }
+
+    fn close(p: *Pairs, io: Io) void {
+        p.listener.deinit(io);
+        p.tmp.cleanup();
+    }
+
+    fn next(p: *Pairs, io: Io) ![2]Io.net.Stream {
+        var near = try net.connectUnix(io, &p.address);
+        const far = p.listener.accept(io) catch |err| {
+            near.deinit(io);
+            return err;
+        };
+        var kept: Io.net.Stream = undefined;
+        near.take(&kept);
+        return .{ kept, far };
+    }
+};
+
+/// A `readUnix` in a task of its own, and how it ended.
+const Reading = struct {
+    stream: Io.net.Stream,
+    timeout: Io.Timeout,
+    room: [16]u8 = undefined,
+    begun: std.atomic.Value(bool) = .init(false),
+    ended: Io.Event = .unset,
+    result: net.ReadUnixError!usize = 0,
+
+    fn run(r: *Reading, io: Io) void {
+        r.begun.store(true, .release);
+        r.result = net.readUnix(io, r.stream, &r.room, r.timeout);
+        r.ended.set(io);
+    }
+
+    /// The abort ended it, long before its own time or the test's watchdog: with
+    /// the end, or with a name for a connection that is no more.
+    fn expectAborted(r: *Reading, io: Io) !void {
+        r.ended.waitTimeout(io, ms(10_000)) catch |err| return switch (err) {
+            error.Timeout => error.AbortLeftReadWaiting,
+            else => |e| e,
+        };
+        const n = r.result catch |err| return switch (err) {
+            error.ConnectionResetByPeer, error.SocketUnconnected => {},
+            else => |e| e,
+        };
+        try testing.expectEqual(@as(usize, 0), n);
+    }
+};
+
+/// With no time to end by, and with one far past the test's.
+const abort_timeouts = [_]Io.Timeout{ .none, ms(60_000) };
+
+/// The read has begun, and has had a while to find nothing and wait.
+fn abortEndsWait(io: Io, pairs: *Pairs, timeout: Io.Timeout) !void {
+    const pair = try pairs.next(io);
+    defer for (pair) |stream| stream.close(io);
+    var reading: Reading = .{ .stream = pair[0], .timeout = timeout };
+    var task = try io.concurrent(Reading.run, .{ &reading, io });
+    defer task.cancel(io);
+    try untilBegun(io, &reading);
+    try io.sleep(.fromMilliseconds(50), .awake);
+    try testing.expect(!reading.ended.isSet());
+    var aborting = try io.concurrent(net.abort, .{ io, pair[0].socket.handle });
+    aborting.await(io);
+    try reading.expectAborted(io);
+}
+
+fn abortEndsNextRead(io: Io, pairs: *Pairs, timeout: Io.Timeout) !void {
+    const pair = try pairs.next(io);
+    defer for (pair) |stream| stream.close(io);
+    net.abort(io, pair[0].socket.handle);
+    var reading: Reading = .{ .stream = pair[0], .timeout = timeout };
+    var task = try io.concurrent(Reading.run, .{ &reading, io });
+    defer task.cancel(io);
+    try reading.expectAborted(io);
+}
+
+/// Returns once the read has begun. It calls in between looks: a task that only
+/// computes can keep the one it started from beginning (`abortsAsReadsWait`).
+fn untilBegun(io: Io, reading: *const Reading) Io.Cancelable!void {
+    while (!reading.begun.load(.acquire)) try io.sleep(.zero, .awake);
+}
+
+/// Aborts `reading`'s stream `after` its first step.
+fn abortAfter(io: Io, reading: *const Reading, after: Io.Duration) Io.Cancelable!void {
+    // Another thread takes the read in this while, as a rule: looking for it
+    // without calling in lets the abort fall as the read begins to wait.
+    const asked = Io.Clock.awake.now(testing.io);
+    while (!reading.begun.load(.acquire)) {
+        if (asked.durationTo(Io.Clock.awake.now(testing.io)).nanoseconds < std.time.ns_per_ms) std.atomic.spinLoopHint() else {
+            try untilBegun(io, reading);
+            break;
+        }
+    }
+    const began = Io.Clock.awake.now(testing.io);
+    while (began.durationTo(Io.Clock.awake.now(testing.io)).nanoseconds < after.nanoseconds) std.atomic.spinLoopHint();
+    net.abort(io, reading.stream.socket.handle);
+}
+
+/// Rounds of an abort that falls about when the read begins to wait: from the
+/// read's first step to 100 us after it. The abort is a task's of its own: a
+/// runtime runs the task started last on the processor that started it, where
+/// no other can take it, and the one before it, the read, on any.
+fn abortsAsReadsWait(io: Io, pairs: *Pairs) !void {
+    for (0..500) |round| {
+        errdefer std.debug.print("round {d}\n", .{round});
+        const pair = try pairs.next(io);
+        defer for (pair) |stream| stream.close(io);
+        var reading: Reading = .{ .stream = pair[0], .timeout = abort_timeouts[round % 2] };
+        var task = try io.concurrent(Reading.run, .{ &reading, io });
+        defer task.cancel(io);
+        var aborting = try io.concurrent(abortAfter, .{ io, &reading, Io.Duration.fromMicroseconds(@intCast(((round / 2) % 50) * 2)) });
+        defer aborting.cancel(io) catch {}; // awaited below, but where that failed first
+        try aborting.await(io);
+        try reading.expectAborted(io);
+    }
+}
+
+test "an abort ends a readUnix that waits, with a time and with none, the next read, and one about to wait" {
+    if (!Io.net.has_unix_sockets) return error.SkipZigTest;
+    const io = testing.io;
+    var pairs: Pairs = undefined;
+    try pairs.open(io);
+    defer pairs.close(io);
+    for (abort_timeouts) |timeout| {
+        try abortEndsWait(io, &pairs, timeout);
+        try abortEndsNextRead(io, &pairs, timeout);
+    }
+    try abortsAsReadsWait(io, &pairs);
+}
+
+test "an abort ends a readUnix on a runtime that waits, with a time and with none, the next read, and one about to wait, on each backend" {
+    if (!Io.net.has_unix_sockets or !@import("Scheduler.zig").supported) return error.SkipZigTest;
+    var ran: usize = 0;
+    // As it is, and with no monitor to hand on the processor of a task that
+    // computes: io_uring has none either way.
+    for ([_]?bool{ null, false }) |monitor| for (std.enums.values(@import("Loop.zig").Backend)) |backend| {
+        if (backend == .auto) continue; // one of the others
+        errdefer std.debug.print("on {t}, monitor {?}\n", .{ backend, monitor });
+        var r: reactor.Runtime = undefined;
+        r.init(testing.allocator, .{ .backend = backend, .monitor = monitor, .workers = 2, .max_tasks = 64, .stack_size = .fromRaw(256 << 10) }) catch |err| switch (err) {
+            error.BackendUnavailable => continue,
+            else => |e| return e,
+        };
+        defer r.deinit();
+        const io = r.io();
+        var pairs: Pairs = undefined;
+        try pairs.open(io);
+        defer pairs.close(io);
+        for (abort_timeouts) |timeout| {
+            try abortEndsWait(io, &pairs, timeout);
+            try abortEndsNextRead(io, &pairs, timeout);
+        }
+        try abortsAsReadsWait(io, &pairs);
+        ran += 1;
+    };
+    if (ran == 0) return error.SkipZigTest;
+}
