@@ -393,10 +393,27 @@ test "a descriptor closed behind the loop's back, its number taken by another, i
     }
 }
 
+/// How long a wait on `clock` took: by that clock or by `.awake`, whichever says longer. A system
+/// that sets its wall clock forward ends a wait on `.real` early by `.awake`, and one that sets it
+/// back after the wait makes it short by `.real`.
+const Waited = struct {
+    clock: Io.Clock,
+    on_clock: Io.Timestamp,
+    awake: Io.Timestamp,
+
+    fn start(io: Io, clock: Io.Clock) Waited {
+        return .{ .clock = clock, .on_clock = clock.now(io), .awake = Io.Clock.awake.now(io) };
+    }
+
+    fn nanoseconds(w: Waited, io: Io) i96 {
+        return @max(w.on_clock.durationTo(w.clock.now(io)).nanoseconds, w.awake.durationTo(Io.Clock.awake.now(io)).nanoseconds);
+    }
+};
+
 fn sleepOn(io: Io, clock: Io.Clock, ms: i64) !i96 {
-    const start = Io.Clock.awake.now(io);
+    const waited: Waited = .start(io, clock);
     try io.sleep(.fromMilliseconds(ms), clock);
-    return start.durationTo(Io.Clock.awake.now(io)).nanoseconds;
+    return waited.nanoseconds(io);
 }
 
 test "sleeps on the real and boot clocks wait on the kernel's own timers, and end on time" {
@@ -432,16 +449,15 @@ test "a sleep and a deadline last as long as asked on a loop with no room for th
         defer loop.max_ops = room;
         for ([_]Io.Clock{ .awake, .real, .boot }) |clock| {
             loop.max_ops = 0;
-            var start = clock.now(io);
-            try io.sleep(.fromMilliseconds(20), clock);
-            try testing.expect(start.durationTo(clock.now(io)).nanoseconds >= 20 * std.time.ns_per_ms);
+            const slept = try sleepOn(io, clock, 20);
+            try testing.expect(slept >= 20 * std.time.ns_per_ms);
             // The one place is the read's, and its deadline finds none.
             loop.max_ops = 1;
             var buffer: [8]u8 = undefined;
             var data: [1][]u8 = .{&buffer};
-            start = Io.Clock.awake.now(io);
+            const waited: Waited = .start(io, clock);
             try testing.expectError(error.Timeout, io.operateTimeout(.{ .net_read = .{ .socket_handle = pair[0].socket.handle, .data = &data } }, .{ .duration = .{ .raw = .fromMilliseconds(20), .clock = clock } }));
-            try testing.expect(start.durationTo(Io.Clock.awake.now(io)).nanoseconds >= 15 * std.time.ns_per_ms);
+            try testing.expect(waited.nanoseconds(io) >= 15 * std.time.ns_per_ms);
         }
     }
 }
