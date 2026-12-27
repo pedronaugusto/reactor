@@ -9,8 +9,8 @@
 //! A process on a system with no descriptor for it goes to the runtime's
 //! `wait` lane. Any other `Io` waits on the calling thread, through
 //! its concurrent batch where it has one and every member is a descriptor;
-//! else, and always on Windows, in slices of `slice` so a cancel is seen
-//! between them.
+//! on Windows in the driver where every member is a socket; else in slices
+//! of `slice` so a cancel is seen between them.
 const builtin = @import("builtin");
 const std = @import("std");
 const assert = aegis.assert.invariant;
@@ -359,6 +359,7 @@ fn descriptors(set: []const Waitable, out: *[max]Loop.Waitable, kind: ?backend.K
 /// for a cancel.
 fn sliced(io: Io, set: []const Waitable, deadline: Io.Timeout) WaitError!usize {
     if (try once(io, set, poll.look)) |i| return i;
+    if (is_windows and socketsAlone(set)) return inDriver(io, set, deadline);
     if (try batched(io, set, deadline)) |i| return i;
     while (true) {
         try io.checkCancel();
@@ -536,44 +537,86 @@ fn onceWindows(io: Io, set: []const Waitable, limit: poll.Millis) WaitError!?usi
         },
     };
     if (sockets) for (set, 0..) |m, i| switch (m) {
-        .readable => |h| if (try socketReady(io, h, .readable)) return i,
-        .writable => |h| if (try socketReady(io, h, .writable)) return i,
+        .readable, .writable => if (try socketsReady(io, set[i..][0..1], poll.look)) |_| return i,
         .priority => unreachable, // unreachable: `readyFirst` refused it, as Windows has no priority events
         .process => |p| if (win32.WaitForSingleObject(p.watch, 0) == win32.wait_object_0) return i,
         .object => |h| if (win32.WaitForSingleObject(h, 0) == win32.wait_object_0) return i,
         .overlapped => |o| if (win32.WaitForSingleObject(o.event, 0) == win32.wait_object_0) return i,
         .wake => |w| if (win32.WaitForSingleObject(w.object(), 0) == win32.wait_object_0) return i,
     };
-    if (n == 0) {
-        try io.sleep(limit.toIoDuration(), .awake);
-        return null;
-    }
+    // Sockets alone: the wait for them is the driver's (`inDriver`).
+    if (n == 0) return null;
     const sooner: poll.Millis = .fromRaw(1);
     const ready = poll.objects(handles[0..n], if (sockets and limit.compare(sooner) == .gt) sooner else limit) catch return error.Unexpected;
     return if (ready) |r| map[r] else null;
 }
 
-/// Whether a Windows socket is ready now: AFD's own poll, with no wait.
-fn socketReady(io: Io, socket: windows.HANDLE, interest: enum { readable, writable }) WaitError!bool {
+/// Whether every member is a socket's readiness.
+fn socketsAlone(set: []const Waitable) bool {
+    return for (set) |m| {
+        if (m != .readable and m != .writable) break false;
+    } else true;
+}
+
+/// A wait for Windows sockets alone, off a runtime: the driver's, so bytes
+/// end it as they come, and a cancel too, where a sleep between looks lasts
+/// to the system's next tick (15.6 ms) whatever comes meanwhile.
+fn inDriver(io: Io, set: []const Waitable, deadline: Io.Timeout) WaitError!usize {
+    while (true) {
+        try io.checkCancel();
+        const left = if (deadline.toDurationFromNow(io)) |left| wait: {
+            if (clock.spent(left.raw)) return error.Timeout;
+            // Past what this counts is far past any wait; it is asked again.
+            break :wait poll.Millis.fromIoDuration(left.raw, .up) catch poll.Millis.fromRaw(std.math.maxInt(u32));
+        } else null;
+        if (try socketsReady(io, set, left)) |i| return i;
+    }
+}
+
+/// The first of `set`, Windows sockets alone, that is ready within `limit`
+/// (null: none): AFD's own poll.
+fn socketsReady(io: Io, set: []const Waitable, limit: ?poll.Millis) WaitError!?usize {
     raw.check("AFD poll");
-    var info: win32.AfdPollInfo = .{ .Timeout = 0, .Handles = .{.{
-        .Handle = socket,
-        .Events = switch (interest) {
-            .readable => win32.afd_poll.receive | win32.afd_poll.disconnect | win32.afd_poll.abort | win32.afd_poll.accept | win32.afd_poll.local_close,
-            .writable => win32.afd_poll.send | win32.afd_poll.abort | win32.afd_poll.connect_fail | win32.afd_poll.local_close,
-        },
-        .Status = .SUCCESS,
-    }} };
+    var info: win32.AfdPollInfo(max) = .{ .Timeout = if (limit) |ms| -@as(i64, ms.raw()) * (std.time.ns_per_ms / 100) else std.math.maxInt(i64) };
+    for (set) |m| {
+        const socket, const events = polled(m);
+        // One asked for twice is given to the driver once, for both.
+        for (info.sockets()) |*s| {
+            if (s.Handle != socket) continue;
+            s.Events |= events;
+            break;
+        } else {
+            info.NumberOfHandles += 1;
+            info.sockets()[info.NumberOfHandles - 1] = .{ .Handle = socket, .Events = events };
+        }
+    }
     const result = try io.operate(.{ .device_io_control = .{
-        .file = .{ .handle = socket, .flags = .{ .nonblocking = true } },
+        .file = .{ .handle = info.Handles[0].Handle, .flags = .{ .nonblocking = true } },
         .code = windows.IOCTL.AFD.POLL,
-        .in = std.mem.asBytes(&info),
-        .out = std.mem.asBytes(&info),
+        .in = info.bytes(),
+        .out = info.bytes(),
     } });
-    const status = result.device_io_control.u.Status;
-    if (status == .INVALID_HANDLE) return error.Unsupported;
-    if (status != .SUCCESS) return error.Unexpected;
-    return info.NumberOfHandles > 0 and info.Handles[0].Events != 0;
+    switch (result.device_io_control.u.Status) {
+        .SUCCESS => {},
+        .TIMEOUT => return null,
+        .INVALID_HANDLE => return error.Unsupported,
+        else => return error.Unexpected,
+    }
+    for (set, 0..) |m, i| {
+        const socket, const events = polled(m);
+        for (info.sockets()) |s| if (s.Handle == socket and s.Events & events != 0) return i;
+    }
+    return null;
+}
+
+/// What the driver is asked of a socket's member: the socket, its events.
+fn polled(m: Waitable) struct { windows.HANDLE, windows.ULONG } {
+    const events = win32.afd_poll;
+    return switch (m) {
+        .readable => |h| .{ h, events.receive | events.disconnect | events.abort | events.accept | events.local_close },
+        .writable => |h| .{ h, events.send | events.abort | events.connect_fail | events.local_close },
+        .priority, .process, .object, .overlapped, .wake => unreachable, // unreachable: asked for sockets alone
+    };
 }
 
 /// A look the system had no memory for this time: nothing is ready yet,

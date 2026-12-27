@@ -177,8 +177,9 @@ off every runtime's task counted by `reactor.fallbacks()`.
   operation of the task's own loop, so the wait is a cancelation point and
   holds no thread; elsewhere the calling thread waits through that `Io`'s
   concurrent batch (on `Io.Threaded`, one `poll` a cancel interrupts), or in
-  5 ms slices between cancel checks for members that are not descriptors, on
-  an `Io` without concurrent batches and on Windows. A descriptor that is not
+  5 ms slices between cancel checks for members that are not descriptors and on
+  an `Io` without concurrent batches. On Windows it waits for sockets alone in
+  the driver, and in slices for a set with anything else in it. A descriptor that is not
   open is ready: the call that follows reports it. `priority` is `Unsupported` on Darwin and Windows; a process,
   a `Wake` and a Windows object are waited on everywhere, and a loop with no
   room waits on the `wait` lane instead. Under a hooked `Io`

@@ -100,16 +100,35 @@ pub const ctrl = struct {
     pub const shutdown: windows.DWORD = 6;
 };
 
-/// `IOCTL_AFD_POLL`'s argument, with one handle.
-pub const AfdPollInfo = extern struct {
-    Timeout: windows.LARGE_INTEGER,
-    NumberOfHandles: windows.ULONG = 1,
-    Exclusive: windows.ULONG = 0,
-    Handles: [1]extern struct {
-        Handle: windows.HANDLE,
-        Events: windows.ULONG,
-        Status: windows.NTSTATUS,
-    },
+/// `IOCTL_AFD_POLL`'s argument, with room for `room` sockets: the driver is
+/// given the bytes of the first `NumberOfHandles` (`bytes`), and answers with
+/// the ready ones alone, moved to the front.
+pub fn AfdPollInfo(comptime room: usize) type {
+    return extern struct {
+        const Info = @This();
+
+        /// Zero does not wait, a negative one lasts so many 100 ns, the
+        /// largest has no end.
+        Timeout: windows.LARGE_INTEGER,
+        NumberOfHandles: windows.ULONG = 0,
+        Exclusive: windows.ULONG = 0,
+        Handles: [room]AfdPollSocket = undefined,
+
+        pub fn bytes(info: *Info) []u8 {
+            return std.mem.asBytes(info)[0 .. @offsetOf(Info, "Handles") + info.NumberOfHandles * @sizeOf(AfdPollSocket)];
+        }
+
+        pub fn sockets(info: *Info) []AfdPollSocket {
+            return info.Handles[0..info.NumberOfHandles];
+        }
+    };
+}
+
+/// One socket of an `AfdPollInfo`.
+pub const AfdPollSocket = extern struct {
+    Handle: windows.HANDLE,
+    Events: windows.ULONG,
+    Status: windows.NTSTATUS = .SUCCESS,
 };
 
 /// `AFD_POLL_*` events.

@@ -140,6 +140,66 @@ test "a blocked wait on Threaded sleeps in one poll, not in slices, and a write 
     try reactor.wait(io, .{ .readable = a[0] }, .none);
 }
 
+/// An `Io` that counts its sleeps and its device controls.
+const Counted = shakedown.Layer(struct { sleeps: usize = 0, controls: usize = 0 }, .{
+    .sleep = struct {
+        fn sleep(userdata: ?*anyopaque, timeout: Io.Timeout) Io.Cancelable!void {
+            const l = Counted.of(userdata);
+            l.state.sleeps += 1;
+            return l.base.vtable.sleep(l.base.userdata, timeout);
+        }
+    }.sleep,
+    .operate = struct {
+        fn operate(userdata: ?*anyopaque, operation: Io.Operation) Io.Cancelable!Io.Operation.Result {
+            const l = Counted.of(userdata);
+            if (operation == .device_io_control) l.state.controls += 1;
+            return l.base.vtable.operate(l.base.userdata, operation);
+        }
+    }.operate,
+});
+
+fn writeLater(io: Io, stream: Io.net.Stream) anyerror!void {
+    try io.sleep(.fromMilliseconds(150), .awake);
+    var w = stream.writer(io, &.{});
+    try w.interface.writeAll("x");
+}
+
+test "Windows: a blocked wait for sockets alone waits in the driver, never asleep, and bytes, a deadline or a cancel end it" {
+    if (!is_windows) return error.SkipZigTest;
+    const io = testing.io;
+    var listener = try (Io.net.IpAddress{ .ip4 = .loopback(0) }).listen(io, .{});
+    defer listener.deinit(io);
+    const a = try listener.socket.address.connect(io, .{ .mode = .stream });
+    defer a.close(io);
+    const a_end = try listener.accept(io);
+    defer a_end.close(io);
+    const b = try listener.socket.address.connect(io, .{ .mode = .stream });
+    defer b.close(io);
+    const b_end = try listener.accept(io);
+    defer b_end.close(io);
+    const both: []const reactor.Waitable = &.{ .{ .readable = a.socket.handle }, .{ .readable = b.socket.handle } };
+    var layer: Counted = .init(io, .{});
+    try testing.expectError(error.Timeout, reactor.waitAny(layer.io(), both, ms(300)));
+    try testing.expectEqual(@as(usize, 0), layer.state.sleeps);
+    // Two looks and one wait; slices of 5 ms would ask 40 times and more.
+    try testing.expect(layer.state.controls < 8);
+    // The second member's bytes end it, by its index.
+    var writing = try io.concurrent(writeLater, .{ io, b_end });
+    defer writing.cancel(io) catch {}; // awaited below, but where the test failed first
+    try testing.expectEqual(@as(usize, 1), try reactor.waitAny(layer.io(), both, ms(30_000)));
+    try writing.await(io);
+    // One socket asked for twice: the member that is ready.
+    try testing.expectEqual(@as(usize, 1), try reactor.waitAny(layer.io(), &.{ .{ .readable = a.socket.handle }, .{ .writable = a.socket.handle } }, ms(30_000)));
+    try testing.expectEqual(@as(usize, 0), layer.state.sleeps);
+    var waiting = try io.concurrent(waitFor, .{ layer.io(), a.socket.handle });
+    try io.sleep(.fromMilliseconds(20), .awake);
+    try testing.expectError(error.Canceled, waiting.cancel(io));
+}
+
+fn waitFor(io: Io, socket: Io.net.Socket.Handle) reactor.WaitError!void {
+    return reactor.wait(io, .{ .readable = socket }, .none);
+}
+
 // Processes.
 
 fn spawnSleeper(io: Io, seconds: []const u8) !std.process.Child {

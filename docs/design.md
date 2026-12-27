@@ -285,7 +285,9 @@ calling thread: through that `Io`'s own concurrent batch where every member is a
 zero-length read or write per member, which `Io.Threaded` waits for in one `poll` it can interrupt for a
 cancel: 3 context switches over 2 s blocked, against 341 in slices; lookout on reactor, 2026-10-10), and
 otherwise in 5 ms slices, asking for a cancel between them: a member that is not a descriptor (a priority
-event, a process with no watch descriptor, a Windows object), an `Io` without concurrent batches, and Windows.
+event, a process with no watch descriptor, a Windows object) and an `Io` without concurrent batches. On Windows
+sockets alone are waited for in one AFD poll through the `Io`'s device control, which a cancel ends. A slice there is a sleep to the system's
+next tick (15.6 ms), whatever comes meanwhile, so only a set with a process, a wake or an object in it has them.
 What a library over these waits still looks at between sleeps is what no kernel object announces (a process
 group's emptiness).
 
