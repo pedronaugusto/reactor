@@ -839,8 +839,8 @@ pub const Processor = struct {
         while (true) : (round += 1) {
             if (!p.remote.inbox.isEmpty() or !p.remote.cancels.isEmpty() or !p.remote.errands.isEmpty() or s.injectedLen() > 0) return true;
             if (round % 16 == 0) {
-                // Its own completions first: free to ask for when the
-                // kernel flags them.
+                // Its own completions first. On io_uring a kernel that flags
+                // them is asked without a call; elsewhere each look is one.
                 if (p.pollKernel(.nowait)) return true;
                 if (p.steal()) return true;
                 if (clocks.since(start, p.loop.clock.awake()).compare(spin_for) == .gt) return false;
