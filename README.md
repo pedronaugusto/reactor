@@ -142,7 +142,13 @@ Benchmarks are code in `bench/`; measurements are maintained separately.
   an operation the kernel finished first keeps its result. `operateTimeout` and
   `Batch.awaitConcurrent` never return while the kernel still holds a buffer.
 - **Work stealing**, or `per_core` shared nothing; the root never leaves the
-  thread that built the runtime.
+  thread that built the runtime. The task started last runs next on the
+  processor that started it, and no other takes it: a task that calls
+  `concurrent` and then computes keeps the new one from beginning until it
+  next calls into the runtime or, on epoll, kqueue and IOCP with workers,
+  until its processor is handed on after `handoff_after`. io_uring hands
+  none on, so there call in, with a sleep of zero say, before a long
+  computation.
 - **No allocation after `init`.** The allocator is asked for nothing more: the
   address space of every stack is reserved at `init`, in
   [shuttle](https://github.com/pedronaugusto/shuttle)'s pool, each with its own
