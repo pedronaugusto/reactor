@@ -867,6 +867,28 @@ test "a Unix socket connect on the runtime reaches its listener and carries byte
     try testing.expectEqualStrings("hello", &got);
 }
 
+test "isUnix tells a Unix listener and its connection from an IP one" {
+    const io = testing.io;
+    var ip = try (Io.net.IpAddress{ .ip4 = .loopback(0) }).listen(io, .{});
+    defer ip.deinit(io);
+    try testing.expectEqual(@as(?bool, false), net.isUnix(io, ip.socket.handle));
+    const connected = try ip.socket.address.connect(io, .{ .mode = .stream });
+    defer connected.close(io);
+    try testing.expectEqual(@as(?bool, false), net.isUnix(io, connected.socket.handle));
+
+    if (!Io.net.has_unix_sockets) return;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [128]u8 = undefined;
+    const address = try Io.net.UnixAddress.init(try std.mem.print(&buffer, ".zig-cache/tmp/{s}/is.sock", .{&tmp.sub_path}));
+    var listener = try UnixListener.open(io, &address);
+    defer listener.close(io);
+    try testing.expectEqual(@as(?bool, true), net.isUnix(io, if (@hasField(UnixListener, "server")) listener.server.socket.handle else listener.handle));
+    var stream = try net.connectUnix(io, &address);
+    defer stream.deinit(io);
+    try testing.expectEqual(@as(?bool, true), net.isUnix(io, stream.borrow().socket.handle));
+}
+
 test "unixPathFits takes the longest path a socket address holds with the zero that ends it, and no byte more" {
     if (!Io.net.has_unix_sockets) return error.SkipZigTest;
     const room = @typeInfo(@FieldType(std.posix.sockaddr.un, "path")).array.len;

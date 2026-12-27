@@ -19,6 +19,18 @@ const peek = @import("peek.zig").peek;
 /// side is shut hears it.
 pub const misses_end = builtin.target.os.tag == .windows or builtin.target.os.tag.isDarwin();
 
+/// Whether `handle`, a listening or a connected socket, is a Unix one, as the
+/// system says: std's `Stream` and `Server` hold an IP address whichever they
+/// are. For a server that is given a listener and is to read what it accepts
+/// by `readUnix`; one question for each listener is enough. Null where the
+/// system does not say, and under a hooked `Io` (`reactor.testing`), whose
+/// sockets are not the system's: `readUnix` reads a socket of any kind, so
+/// that is the read for one it is not known of.
+pub fn isUnix(io: Io, handle: net.Socket.Handle) ?bool {
+    const sys = system.of(io) orelse return null;
+    return sys.call(.socket_is_unix, .{handle});
+}
+
 /// How long one wait for readiness lasts before the socket is looked at
 /// again. On Windows until it is ready: AFD's poll was never seen to miss the
 /// end. On macOS the wait can miss it as a read can.

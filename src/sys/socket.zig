@@ -225,6 +225,19 @@ pub fn localAddress(fd: Handle) error{ SystemResources, Unexpected }!net.IpAddre
     };
 }
 
+/// Whether the socket is a Unix one, by its own address; null where the
+/// system does not say.
+pub fn isUnix(fd: Handle) ?bool {
+    if (is_windows) return if (afd.familyOf(fd)) |family| family == windows.ws2_32.AF.UNIX else null;
+    var storage: Threaded.PosixAddress = undefined;
+    var len: posix.socklen_t = @sizeOf(Threaded.PosixAddress);
+    while (true) switch (posix.errno(posix.system.getsockname(fd, &storage.any, &len))) {
+        .SUCCESS => return storage.any.family == posix.AF.UNIX,
+        .INTR => continue,
+        else => return null,
+    };
+}
+
 /// Closes the socket; on Windows forgetting its port binding first.
 pub fn close(fd: Handle) void {
     if (is_windows) return sys_windows.close(fd);

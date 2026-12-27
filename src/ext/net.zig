@@ -25,6 +25,8 @@ pub const ReadUnixError = @import("net/unix.zig").ReadUnixError;
 /// own waiting read can miss it.
 pub const readUnix = @import("net/unix.zig").readUnix;
 pub const unixReader = @import("net/unix.zig").unixReader;
+/// Whether a socket is a Unix one, which its std address does not say.
+pub const isUnix = @import("net/unix.zig").isUnix;
 
 pub const SocketOptions = options_file.Options;
 pub const Keepalive = options_file.Keepalive;
