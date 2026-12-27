@@ -23,8 +23,8 @@ extern "ws2_32" fn WSAGetLastError() callconv(.winapi) c_int;
 /// `WSASocketW`'s flags: a socket as `socket` makes one, but no process this
 /// one starts inherits it, as none does any other socket of reactor's or
 /// std's. A child that did would keep the connection open past its close.
-const WSA_FLAG_OVERLAPPED = 0x01;
-const WSA_FLAG_NO_HANDLE_INHERIT = 0x80;
+const overlapped: u32 = 0x01; // WSA_FLAG_OVERLAPPED
+const no_handle_inherit: u32 = 0x80; // WSA_FLAG_NO_HANDLE_INHERIT
 
 /// Winsock started once for the process and left running: a socket made
 /// here outlives the call, and `WSACleanup` would reset it.
@@ -49,7 +49,7 @@ pub fn connectUnix(address: *const net.UnixAddress) net.UnixAddress.ConnectError
     if (address.path.len >= name.path.len) return error.FileNotFound;
     @memcpy(name.path[0..address.path.len], address.path);
     try start();
-    const handle = WSASocketW(ws2_32.AF.UNIX, ws2_32.SOCK.STREAM, 0, null, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+    const handle = WSASocketW(ws2_32.AF.UNIX, ws2_32.SOCK.STREAM, 0, null, 0, overlapped | no_handle_inherit);
     if (handle == invalid_socket) return switch (WSAGetLastError()) {
         10047 => error.AddressFamilyUnsupported, // WSAEAFNOSUPPORT
         10024 => error.ProcessFdQuotaExceeded, // WSAEMFILE
