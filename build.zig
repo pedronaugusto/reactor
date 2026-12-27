@@ -55,8 +55,16 @@ pub fn dev(b: *std.Build, tools: type) void {
     const unit = b.step("unit", "Run the test suite alone");
     unit.dependOn(&b.addRunArtifact(tests).step);
     test_step.dependOn(unit);
+    // The benchmark's own test. A test runs only from its binary's root module, which the benchmark's programs are not.
+    const bench_tests = b.addTest(.{
+        .name = "reactor-bench-tests",
+        .filters = filters,
+        .root_module = b.createModule(.{ .root_source_file = p.path("bench/main.zig"), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "reactor", .module = module }, .{ .name = "aegis", .module = aegis } } }),
+    });
+    test_step.dependOn(&b.addRunArtifact(bench_tests).step);
     const check = b.step("check", "Compile the tests, library, example and benchmarks without running them");
     check.dependOn(&tests.step);
+    check.dependOn(&bench_tests.step);
     check.dependOn(&library.step);
     const example = b.addExecutable(.{
         .name = "usage",
