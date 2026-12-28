@@ -49,6 +49,37 @@ std.debug.assert(total == 332_833_500);
 ```
 <!-- END GENERATED -->
 
+A repeating timer, on any `Io`:
+
+<!-- BEGIN GENERATED zig build docs -- interval -->
+```zig
+const reactor = @import("reactor");
+
+var every: reactor.Interval = .init(io, .fromMilliseconds(20), .{});
+while (true) {
+    // Due every 20 ms, however long the send took; `tick.missed` says
+    // how many ticks went by unanswered.
+    const tick = try every.tick(io);
+    if (tick.missed > 0) std.log.info("{d} late", .{tick.missed});
+    try socket.borrow().send(io, &group, "here");
+}
+```
+<!-- END GENERATED -->
+
+A datagram socket that hears a multicast group:
+
+<!-- BEGIN GENERATED zig build docs -- multicast -->
+```zig
+const reactor = @import("reactor");
+
+// `share_port`: every program of this machine that looks for services
+// binds the same port.
+var socket = try reactor.net.bind(io, &.{ .ip4 = .unspecified(group.getPort()) }, .{ .share_port = true });
+defer socket.deinit(io);
+try reactor.net.joinGroup(io, socket.borrow().*, .{ .address = group, .interface = loopback });
+```
+<!-- END GENERATED -->
+
 ## Design
 
 `Runtime.init` builds the runtime in place and starts its scheduler workers:
@@ -224,6 +255,11 @@ off every runtime's task counted by `reactor.fallbacks()`.
   flushes: `var lane = reactor.syncLaneFor(airlock.Blocking);`, then
   `.blocking = &lane` in airlock's options.
 - **`Signals`**: signals and console control events, to several listeners.
+- **`Interval`**: a repeating timer. Ticks are due on the period's grid,
+  whatever the work between them took, and a rule says what becomes of those
+  nobody waited for: `skip` (the default), `burst` or `delay`. It is a value,
+  with no task and no allocation; its `timeout` ends a wait for something
+  else, and `take` then has the tick.
 - **`net`**: socket options (`SocketOptions`: `nodelay`, keepalive and its
   idle, interval and count, the send and receive buffers, the traffic
   class, the time to live, what multicast goes out with), set by `connect`

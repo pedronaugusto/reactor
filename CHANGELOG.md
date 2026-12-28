@@ -16,6 +16,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `net.bind(io, address, options)` makes a datagram socket with what must be asked of it before its bind: `share_port`, `ip6_only`, `interface` and the socket options.
 - `net.joinGroup` and `net.leaveGroup` join and leave a multicast group, IPv4 or IPv6, for every sender or for one (`Group.source`), on one interface or the system's choice. A socket that joined hears its own groups and no others, on Linux too.
 - `SocketOptions.ttl` is how many routers what a socket sends may pass, and `SocketOptions.multicast` what its own multicast goes out with: the interface, the time to live and the loopback.
+- `Interval` is a repeating timer on any `Io`: ticks on the period's grid, and a rule for those nobody waited for (`skip`, `burst`, `delay`), each tick saying how many it stands for. It is a value, with no task and no allocation; `timeout` and `take` use it beside another wait.
 
 ### Changed
 

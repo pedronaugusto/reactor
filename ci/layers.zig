@@ -121,6 +121,7 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/ext/Job.zig",
         "src/ext/blocking.zig",
         "src/ext/Signals.zig",
+        "src/ext/Interval.zig",
         "src/ext/net.zig",
         "src/ext/net/owned.zig",
         "src/ext/net/connect.zig",

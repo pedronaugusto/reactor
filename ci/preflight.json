@@ -15,6 +15,20 @@
       "imports": [
         "reactor"
       ]
+    },
+    "zig build docs -- interval": {
+      "source": "examples/discover.zig",
+      "region": "interval",
+      "imports": [
+        "reactor"
+      ]
+    },
+    "zig build docs -- multicast": {
+      "source": "examples/discover.zig",
+      "region": "multicast",
+      "imports": [
+        "reactor"
+      ]
     }
   },
   "shipped": {

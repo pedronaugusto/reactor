@@ -384,6 +384,24 @@ Multicast's loopback is the sender's option on POSIX and the receiver's on Windo
 means the same on each. The interface groups are sent by can be given back to the system, but for an IPv6 socket of
 Apple's systems, which refuse it: `OptionUnsupported`.
 
+## A repeating timer
+
+`Interval` is a value: the next tick's time, the period and a rule for the ticks nobody waited for. It has no task, no
+allocation and no place in the runtime, so a program without one pays nothing and one with a thousand pays a thousand
+values. A tick is a sleep to a deadline, on any `Io`.
+
+- **Ticks are due on the period's grid**, not a period after the last wait: work between two ticks does not make the
+  timer drift.
+- **A missed tick is one whose successor is due too** when the wait looks. `skip` gives one tick and goes on along the
+  grid; `burst` gives each of them, at once, until the timer has caught up; `delay` gives one and starts the grid anew
+  from there. `skip` is the default, since it never fires many times in a row: after a stall or a machine's sleep
+  `burst` runs an hour's ticks at once, which is right only for work that counts them, and `delay` lets the grid
+  drift. Every tick says how many were passed over, so none is lost unsaid.
+- **A canceled wait takes nothing**: the tick is still due, and the next wait gives it.
+- **Beside something else**: `timeout` is the next tick as a deadline, for any call that takes one (`waitAny`, a read,
+  a `Receiver`), and `take` gives a tick that is due without waiting. That is all a select over timers needs, and no
+  timer of another kind is asked for.
+
 ## Named pipes
 
 A named pipe is Windows' door to a local daemon, as a Unix socket is
