@@ -58,6 +58,12 @@ pub const ip6_only: ?Option = internet(ip6_level, 26, 27);
 /// IPv6's hop limit.
 pub const ttl4: ?Option = internet(ip4_level, 2, 4);
 pub const ttl6: ?Option = internet(ip6_level, 16, 4);
+/// The same of what it sends to a group.
+pub const multicast_ttl4: ?Option = internet(ip4_level, 33, 10);
+pub const multicast_ttl6: ?Option = internet(ip6_level, 18, 10);
+/// Whether a group's datagrams come back to this machine's own members.
+pub const multicast_loop4: ?Option = internet(ip4_level, 34, 11);
+pub const multicast_loop6: ?Option = internet(ip6_level, 19, 11);
 
 const ip4_level = 0;
 const ip6_level = 41;

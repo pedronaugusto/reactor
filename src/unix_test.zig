@@ -309,6 +309,7 @@ test "a readUnix that is the Io's own read gives up when its time ends, not befo
     const Hooked = shakedown.Layer(seam.HookedState, .{ .netShutdown = seam.hookedShutdown });
     const no_calls = struct {
         fn options(_: *anyopaque, _: Io.net.Socket.Handle, _: seam.Asked) void {}
+        fn group(_: *anyopaque, _: Io.net.Socket.Handle, _: seam.GroupChange, _: seam.Group) seam.GroupError!void {}
         fn peek(_: *anyopaque, _: Io.net.Socket.Handle) ?seam.Peek {
             return null;
         }
@@ -317,7 +318,7 @@ test "a readUnix that is the Io's own read gives up when its time ends, not befo
         }
     };
     var nothing: u8 = 0;
-    const hook: seam.Hook = .{ .ctx = &nothing, .options = no_calls.options, .peek = no_calls.peek, .connect = no_calls.connect, .base = testing.io };
+    const hook: seam.Hook = .{ .ctx = &nothing, .options = no_calls.options, .group = no_calls.group, .peek = no_calls.peek, .connect = no_calls.connect, .base = testing.io };
     var hasty: Hasty = .init(testing.io, .{});
     var layer: Hooked = .init(hasty.io(), .{ .hook = &hook });
     try givesUpInTime(layer.io());

@@ -329,7 +329,8 @@ What can be asked of a socket is sorted by the moment it still can be, so that a
 | --- | --- | --- |
 | Before the bind, never after | the port shared, IPv6 only, the one interface | fields of `ListenOptions` and `BindOptions` (`connect` has its own two, `reuse_address` and `interface`) |
 | Before the first segment | the buffers, the traffic class, the TTL | `SocketOptions`, set by `listen`, `bind` and `connect` on the socket they make; `setOptions` later |
-| At any time | `nodelay`, keepalive | `SocketOptions` |
+| At any time | `nodelay`, keepalive, what a socket's own multicast goes out with | `SocketOptions` |
+| At any time, and undone | a multicast group | `joinGroup`, `leaveGroup` |
 
 `listen` and `bind` with none of it are the `Io`'s own. With any of it reactor makes the socket, sets what was asked
 and binds it, on every `Io`: `std.Io` has no words for these. A refused option fails the call by its name.
@@ -369,6 +370,19 @@ there itself. With none it is the `Io`'s: shared on `std.Io.Threaded`, held alon
 
 macOS' datagram row is why it is not a guard: what must not be heard from another interface is kept out by the
 address bound.
+
+**Multicast is a list of groups on a datagram socket**, and what the socket sends to groups goes out by its own
+options. A `Group` is an address, the one source heard in it (none: all of them) and the interface it is joined on. One
+type serves joining and leaving, IPv4 and IPv6, any source and one, through the protocol-independent calls of RFC 3678;
+NetBSD has the older ones alone, and there one source is `OptionUnsupported`. On Linux a socket hears by default the
+groups any socket of the machine has joined; a join turns that off, so a socket that joined hears its own groups and no
+others, as on every other system. Linux also lets one source be asked of a group joined whole, and from then on the
+others are not heard; asked to leave such a source, it hears none and answers that there was none to leave. So a call
+for one source asks Linux first whether the group is joined whole, and is refused there as elsewhere.
+
+Multicast's loopback is the sender's option on POSIX and the receiver's on Windows: a program that sets it on both sides
+means the same on each. The interface groups are sent by can be given back to the system, but for an IPv6 socket of
+Apple's systems, which refuse it: `OptionUnsupported`.
 
 ## Named pipes
 

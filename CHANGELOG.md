@@ -6,11 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- `net.OptionsError`, the errors of `net.setOptions`, gains `AddressUnavailable`: an interface named in `SocketOptions.multicast` that the system does not have. A switch over every name of it needs that one.
+
 ### Added
 
 - `net.listen` takes `share_port`, `ip6_only` and `interface`. `share_port` says apart what `reuse_address` says at once: false refuses a second listener at the same address, and still binds again at once after a restart; true lets every listener that asks for it in. With either, the port is as asked on every system, Windows among them, where std's own listener shares its port always. Only Linux spreads connections among those: macOS gives them all to the one bound last. `ip6_only` leaves IPv4's connections to another listener on the same port. `interface` takes connections by one interface alone, on Linux and macOS.
 - `net.bind(io, address, options)` makes a datagram socket with what must be asked of it before its bind: `share_port`, `ip6_only`, `interface` and the socket options.
-- `SocketOptions.ttl` is how many routers what a socket sends may pass.
+- `net.joinGroup` and `net.leaveGroup` join and leave a multicast group, IPv4 or IPv6, for every sender or for one (`Group.source`), on one interface or the system's choice. A socket that joined hears its own groups and no others, on Linux too.
+- `SocketOptions.ttl` is how many routers what a socket sends may pass, and `SocketOptions.multicast` what its own multicast goes out with: the interface, the time to live and the loopback.
 
 ### Changed
 

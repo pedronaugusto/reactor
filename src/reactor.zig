@@ -37,7 +37,7 @@ pub const syncLane = ext.blocking.syncLane;
 pub const syncLaneFor = ext.blocking.syncLaneFor;
 /// Signals and console control events, to several listeners each.
 pub const Signals = ext.Signals;
-/// Connect with a timeout, bounded lookups, aborts, deadlines, receivers.
+/// Connect with a timeout, bounded lookups, multicast, aborts, deadlines, receivers.
 pub const net = ext.net;
 /// Times an extension took the path for an `Io` that is not a runtime.
 pub const fallbacks = ext.native.fallbacks;

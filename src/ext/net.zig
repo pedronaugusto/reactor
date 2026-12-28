@@ -8,6 +8,7 @@ const resolve_file = @import("net/resolve.zig");
 const options_file = @import("net/options.zig");
 const listen_file = @import("net/listen.zig");
 const bind_file = @import("net/bind.zig");
+const multicast_file = @import("net/multicast.zig");
 
 /// The handles `connect`, `connectUnix`, `listen` and the pipes hand back,
 /// each with its one owner: `deinit(io)` closes it.
@@ -30,8 +31,9 @@ pub const unixReader = @import("net/unix.zig").unixReader;
 pub const isUnix = @import("net/unix.zig").isUnix;
 
 pub const SocketOptions = options_file.Options;
-/// A time to live, `SocketOptions.ttl`.
+/// A time to live, and what a socket's own multicast goes out with: `SocketOptions`' parts.
 pub const Ttl = options_file.Ttl;
+pub const Multicast = options_file.Multicast;
 pub const Keepalive = options_file.Keepalive;
 pub const KeepaliveSeconds = options_file.KeepaliveSeconds;
 pub const KeepaliveCount = options_file.KeepaliveCount;
@@ -52,6 +54,13 @@ pub const listen = listen_file.listen;
 pub const BindOptions = bind_file.Options;
 pub const BindError = bind_file.Error;
 pub const bind = bind_file.bind;
+
+/// A multicast group as a datagram socket hears it, joined and left.
+pub const Group = multicast_file.Group;
+pub const GroupError = multicast_file.Error;
+pub const joinGroup = multicast_file.join;
+pub const leaveGroup = multicast_file.leave;
+pub const isMulticast = multicast_file.isMulticast;
 
 pub const ResolveOptions = resolve_file.Options;
 pub const ResolveError = resolve_file.Error;

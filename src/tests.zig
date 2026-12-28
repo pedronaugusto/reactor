@@ -35,6 +35,7 @@ test {
     _ = @import("unix_test.zig");
     _ = @import("pipe_test.zig");
     _ = @import("socket_options_test.zig");
+    _ = @import("multicast_test.zig");
     _ = @import("seam_test.zig");
     _ = @import("ext/Signals.zig");
     _ = @import("ext/net/connect.zig");

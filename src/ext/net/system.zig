@@ -26,6 +26,7 @@ const unix_windows = @import("../../sys/unix_windows.zig");
 const getaddrinfo = @import("../../sys/getaddrinfo.zig");
 const receive = @import("../../sys/receive.zig");
 const options = @import("../../sys/options.zig");
+const multicast = @import("../../sys/multicast.zig");
 const message = @import("../../sys/message.zig");
 const raw = @import("../../sys/raw.zig");
 const pipe_windows = @import("../../sys/pipe_windows.zig");
@@ -86,6 +87,8 @@ pub const Call = enum {
     option_set,
     option_linger_none,
     option_interface,
+    multicast_member,
+    multicast_outgoing,
     message_receive,
     message_send,
     bounded_operate,
@@ -127,6 +130,8 @@ fn Target(comptime c: Call) type {
             .option_set => options.set,
             .option_linger_none => options.lingerNone,
             .option_interface => options.interface,
+            .multicast_member => multicast.member,
+            .multicast_outgoing => multicast.outgoing,
             .message_receive => message.receive,
             .message_send => message.send,
             .bounded_operate => bounded.operate,
@@ -171,7 +176,7 @@ pub const firstChunk = bounded.firstChunk;
 
 /// Why `option_set` set nothing.
 pub const OptionError = options.Error;
-/// Why `option_interface` set nothing.
+/// Why `option_interface` or `multicast_outgoing` set nothing.
 pub const InterfaceError = options.InterfaceError;
 /// What a socket's one interface restricts.
 pub const Restricts = options.Restricts;
@@ -195,6 +200,10 @@ pub const option = struct {
     pub const ip6_only = options.ip6_only;
     pub const ttl4 = options.ttl4;
     pub const ttl6 = options.ttl6;
+    pub const multicast_ttl4 = options.multicast_ttl4;
+    pub const multicast_ttl6 = options.multicast_ttl6;
+    pub const multicast_loop4 = options.multicast_loop4;
+    pub const multicast_loop6 = options.multicast_loop6;
 };
 
 /// A named pipe's access, flags, modes and device controls.

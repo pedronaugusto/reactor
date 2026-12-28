@@ -1,7 +1,7 @@
 //! Socket options std's `Io` has no word for: Nagle's algorithm, keepalive
-//! and its timings, the buffer sizes, the traffic class, the time to live.
-//! `connect` and `listen` set the buffers, the traffic class and the time to
-//! live on the socket they make
+//! and its timings, the buffer sizes, the traffic class, the time to live,
+//! what a socket's own multicast goes out with. `connect` and `listen` set
+//! the buffers, the traffic class and the time to live on the socket they make
 //! before it connects or listens, which is when they count: the window
 //! scale a connection uses is fixed by its first segment (tcp(7): "must be
 //! set prior to the listen(2) or connect(2) calls"). `nodelay` and
@@ -21,7 +21,10 @@ const net = std.Io.net;
 /// Why an option was not set: the system has no such option or refuses its
 /// value (`OptionUnsupported`), or refuses it to this process
 /// (`AccessDenied`).
-pub const Error = system.OptionError;
+pub const Error = system.OptionError || error{
+    /// `Multicast.interface` names an interface the system does not have.
+    AddressUnavailable,
+};
 
 /// A time to live: how many routers a packet may pass. None is 0, which
 /// some systems refuse.
@@ -48,6 +51,21 @@ pub const Keepalive = union(enum) {
     };
 };
 
+/// What a datagram socket's own multicast goes out with.
+pub const Multicast = struct {
+    /// The interface it goes out by; `.none` gives the choice back to the
+    /// system. Apple's systems keep the one an IPv6 socket was given:
+    /// there it is `OptionUnsupported`.
+    interface: ?net.Interface = null,
+    /// How many routers it may pass. The system's own setting is 1, this
+    /// network alone; 0 keeps it on this machine.
+    ttl: ?u8 = null,
+    /// Whether members on this machine hear it. The option is the sender's
+    /// on POSIX and the hearer's on Windows: set on both ends it means the
+    /// same everywhere.
+    loopback: ?bool = null,
+};
+
 /// Windows keeps a send buffer only on a connected socket: AFD takes one
 /// asked of a socket not yet connected, or of a listener, and goes on with
 /// its default, and an accepted socket inherits none. There a connect sets
@@ -70,8 +88,12 @@ pub const Options = struct {
     /// ignores it.
     traffic_class: ?u8 = null,
     /// How many routers what the socket sends may pass: `IP_TTL` on IPv4,
-    /// `IPV6_UNICAST_HOPS` on IPv6.
+    /// `IPV6_UNICAST_HOPS` on IPv6. A group's datagrams have their own
+    /// (`multicast`).
     ttl: ?Ttl = null,
+    /// What the socket sends to multicast groups goes out with. Groups to
+    /// hear are joined, not set: `joinGroup`.
+    multicast: ?Multicast = null,
 
     /// Whether an option is asked for that must be set before the connect
     /// or the listen: the buffers, which fix the window scale, and the
@@ -97,7 +119,7 @@ pub const Options = struct {
 
     /// Whether any option is asked for.
     pub fn any(o: Options) bool {
-        return o.nodelay != null or o.keepalive != null or o.send_buffer != null or o.receive_buffer != null or o.traffic_class != null or o.ttl != null;
+        return o.nodelay != null or o.keepalive != null or o.send_buffer != null or o.receive_buffer != null or o.traffic_class != null or o.ttl != null or o.multicast != null;
     }
 };
 
@@ -127,6 +149,7 @@ fn tell(io: std.Io, handle: net.Socket.Handle, options: Options) void {
 
 /// `options` as the seam's hook is told them.
 pub fn told(options: Options) seam.Asked {
+    const multicast = options.multicast orelse Multicast{};
     return .{
         .nodelay = options.nodelay,
         .keepalive = if (options.keepalive) |k| k == .on else null,
@@ -134,6 +157,9 @@ pub fn told(options: Options) seam.Asked {
         .receive_buffer = if (options.receive_buffer) |size| size.raw() else null,
         .traffic_class = options.traffic_class,
         .ttl = if (options.ttl) |ttl| ttl.raw() else null,
+        .multicast_interface = multicast.interface,
+        .multicast_ttl = multicast.ttl,
+        .multicast_loopback = multicast.loopback,
     };
 }
 
@@ -156,6 +182,10 @@ pub fn apply(sys: system.System, handle: net.Socket.Handle, family: net.IpAddres
         .ip6 => system.option.tclass,
     }, class });
     if (options.ttl) |ttl| try sys.call(.option_set, .{ handle, if (family == .ip4) system.option.ttl4 else system.option.ttl6, ttl.raw() });
+    const multicast = options.multicast orelse return;
+    if (multicast.interface) |interface| try sys.call(.multicast_outgoing, .{ handle, family, interface.index });
+    if (multicast.ttl) |ttl| try sys.call(.option_set, .{ handle, if (family == .ip4) system.option.multicast_ttl4 else system.option.multicast_ttl6, ttl });
+    if (multicast.loopback) |on| try sys.call(.option_set, .{ handle, if (family == .ip4) system.option.multicast_loop4 else system.option.multicast_loop6, @intFromBool(on) });
 }
 
 /// Sets what a socket not yet bound is asked and cannot be asked later:

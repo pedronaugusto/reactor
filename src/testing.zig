@@ -22,10 +22,15 @@ pub const Seam = struct {
 
     /// What reactor asked of sockets: how many times options were set, and
     /// the last options asked.
-    pub const Asked = struct { count: usize = 0, last: ?seam.Asked = null };
+    pub const Asked = struct {
+        count: usize = 0,
+        last: ?seam.Asked = null,
+        /// The last group a socket joined or left.
+        group: ?struct { change: seam.GroupChange, group: seam.Group } = null,
+    };
 
     pub fn init(s: *Seam, base: Io) void {
-        s.* = .{ .hook = .{ .ctx = s, .options = options, .peek = peek, .connect = connect, .base = base }, .hooked = undefined, .record = .init(.{}) };
+        s.* = .{ .hook = .{ .ctx = s, .options = options, .group = group, .peek = peek, .connect = connect, .base = base }, .hooked = undefined, .record = .init(.{}) };
         s.hooked = .init(base, .{ .hook = &s.hook });
     }
 
@@ -44,6 +49,13 @@ pub const Seam = struct {
     fn options(ctx: *anyopaque, _: Io.net.Socket.Handle, given: seam.Asked) void {
         const s: *Seam = @ptrCast(@alignCast(ctx)); // the hook's ctx is the Seam that made it
         s.told(given);
+    }
+
+    fn group(ctx: *anyopaque, _: Io.net.Socket.Handle, change: seam.GroupChange, given: seam.Group) seam.GroupError!void {
+        const s: *Seam = @ptrCast(@alignCast(ctx)); // the hook's ctx is the Seam that made it
+        var held = s.record.acquireUncancelable(s.hook.base);
+        defer held.deinit(s.hook.base);
+        held.value().group = .{ .change = change, .group = given };
     }
 
     fn told(s: *Seam, given: seam.Asked) void {

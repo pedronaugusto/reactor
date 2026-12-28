@@ -34,6 +34,9 @@ pub const Asked = struct {
     receive_buffer: ?u32 = null,
     traffic_class: ?u8 = null,
     ttl: ?u8 = null,
+    multicast_interface: ?Io.net.Interface = null,
+    multicast_ttl: ?u8 = null,
+    multicast_loopback: ?bool = null,
     /// Asked of a socket not yet bound: its port shared, IPv6 alone, its
     /// one interface.
     share_port: ?bool = null,
@@ -44,6 +47,40 @@ pub const Asked = struct {
     pub fn any(a: Asked) bool {
         return !std.meta.eql(a, .{});
     }
+};
+
+/// A multicast group as a socket hears it (`reactor.net.joinGroup`).
+pub const Group = struct {
+    /// The group's address, of the socket's family. Its port says nothing:
+    /// the port heard is the one the socket is bound to.
+    address: Io.net.IpAddress,
+    /// Hear this sender alone; null hears every one. Its port says nothing.
+    source: ?Io.net.IpAddress = null,
+    /// The interface the group is joined on; `.none` lets the system pick.
+    interface: Io.net.Interface = .none,
+};
+
+/// What a socket does with a group.
+pub const GroupChange = enum { join, leave };
+
+/// Why a group was not joined or left.
+pub const GroupError = error{
+    /// This socket has joined it already: the same source of it, or, asked
+    /// for one source, the whole group.
+    AlreadyJoined,
+    /// This socket has not joined it, or not this source of it.
+    NotJoined,
+    /// The system lets a socket join no more groups, or hear no more
+    /// sources of one.
+    TooManyGroups,
+    /// No such interface, or, with none named, no route to pick one by.
+    InterfaceUnavailable,
+    /// The socket's kind has no groups, or the system no single sources
+    /// (NetBSD). Linux lets a stream socket join, to no effect.
+    OptionUnsupported,
+    AccessDenied,
+    SystemResources,
+    Unexpected,
 };
 
 /// A connection on a socket reactor makes itself (`reactor.net.connect`
@@ -69,6 +106,8 @@ pub const Hook = struct {
     ctx: *anyopaque,
     /// The options asked of a socket, for the test to record or check.
     options: *const fn (ctx: *anyopaque, handle: Io.net.Socket.Handle, asked: Asked) void,
+    /// A group a socket joins or leaves, for the test to record or refuse.
+    group: *const fn (ctx: *anyopaque, handle: Io.net.Socket.Handle, change: GroupChange, group: Group) GroupError!void,
     /// A look at a socket: null is no answer, and the caller reads through
     /// its `Io` instead.
     peek: *const fn (ctx: *anyopaque, handle: Io.net.Socket.Handle) ?Peek,
