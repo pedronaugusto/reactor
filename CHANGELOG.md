@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-28
+
 ### Breaking
 
 - `net.OptionsError`, the errors of `net.setOptions`, gains `AddressUnavailable`: an interface named in `SocketOptions.multicast` that the system does not have. A switch over every name of it needs that one.
