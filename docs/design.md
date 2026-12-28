@@ -238,7 +238,7 @@ addition to cross compilation.
 
 ## Defaults and explicit costs
 
-Task stacks reserve 1 MiB by default and have individual guards. Reservation
+Task stacks reserve 1 MiB by default, 2 MiB on Windows, and have individual guards. Reservation
 is address space; touching pages incurs resident cost. Every class is reserved
 at init, in one no-access mapping (shuttle's pool), and an explicit request
 takes the smallest fitting available class. A stack is made usable, committed
@@ -248,6 +248,24 @@ Windows commit limit), the spawn returns `ConcurrencyUnavailable`, std's name
 for resource exhaustion, and `async` runs the function inline as std's does. `stats().parked_high_water` is the deepest park of any task, live or
 ended; diagnostic painting (`measure_stacks`) adds the overall touched depth
 and disables trimming. The default size changes only with suite measurements of both.
+
+On Windows the default is what a stack trace of std's needs. std prints one on
+the stack of whoever asks for it, through a debug `Io` that only the program's
+root can replace, and there it opens the debug information and each source file
+by path in buffers of 32 Ki UTF-16 units, several to a call. Measured on
+Windows x86_64 with Zig 0.17.1, from the base of a fresh stack to the lowest
+word written after a trace, on a thread of 64 MiB and on tasks of 1 to 16 MiB:
+1,367 to 1,455 KiB in a Debug build, 881 to 882 KiB in ReleaseSafe, the first
+trace and the second alike. A task of 1 MiB overflowed in Debug, at the first
+`error.Unexpected`; in ReleaseSafe it held a trace begun less than 142 KiB
+deep. The size is one for every build mode, and the home thread's scheduler,
+which names the completions it reads, has the same. A stack given a smaller
+size, by `stack_size` or by a class, keeps the old price.
+
+The larger default costs address space and nothing else. On Windows a runtime
+of 16,384 tasks commits the same with stacks of 64 KiB, 1 MiB and 2 MiB: 13.3
+MiB without workers and lanes, 50 MiB with the defaults, in both build modes,
+and `init` takes no longer.
 
 A task that parked deep and is parked shallower now keeps those pages until it
 has been parked for a full second; then the loop that owns it gives them back.

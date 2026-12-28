@@ -1,4 +1,5 @@
 //! What a runtime is built with.
+const builtin = @import("builtin");
 const std = @import("std");
 const aegis = @import("aegis");
 const Io = std.Io;
@@ -42,6 +43,16 @@ pub fn defaultWorkers(os: std.Target.Os.Tag, cpus: usize) u16 {
     return @intCast(@min(wanted, all, 255));
 }
 
+/// What a task's stack reserves when `Options.stack_size` does not say. std
+/// prints a stack trace on the stack of whoever asks for it, and on Windows it
+/// opens the debug information and the sources by path in buffers of 32 Ki
+/// UTF-16 units: a trace took up to 1,455 KiB of stack in a Debug build and
+/// 882 KiB in ReleaseSafe, on a thread and on a task alike (Windows x86_64,
+/// Zig 0.17.1; from the stack's base to the lowest word a trace had written).
+/// A task with less ends the program with a stack overflow where a trace was
+/// to be printed: in Debug at any `error.Unexpected`, in every mode at a panic.
+pub const default_stack_size: aegis.units.Bytes(usize) = .fromRaw(if (builtin.target.os.tag == .windows) 2 << 20 else 1 << 20);
+
 pub const Options = struct {
     backend: Backend = .auto,
     /// Worker threads `init` starts beside the home thread. null: the
@@ -56,8 +67,9 @@ pub const Options = struct {
     /// The same budget in time.
     budget_time: std.Io.Duration = .fromMilliseconds(1),
     /// Each task's stack reservation; what a task costs is the pages it
-    /// touches.
-    stack_size: aegis.units.Bytes(usize) = .fromRaw(1 << 20),
+    /// touches. On Windows less than 2 MiB may not hold a stack trace:
+    /// `default_stack_size`.
+    stack_size: aegis.units.Bytes(usize) = default_stack_size,
     /// Paint and scan task stacks to measure overall touched depth. This
     /// commits diagnostic pages and suspends trimming; leave off when timing.
     measure_stacks: bool = false,

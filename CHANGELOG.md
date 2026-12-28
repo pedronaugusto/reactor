@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- On Windows a task's stack is 2 MiB by default; it was 1 MiB. Zig prints a stack trace on the stack of the task that asks for it and needs up to 1.5 MiB there, so a Debug build ended with a stack overflow at an unexpected error on a task, and a panic deep in a task lost its trace. Now the trace is printed, and the task goes on. A runtime with the default 16,384 tasks reserves 32 GiB of address space, not 16; memory is still committed only as a task touches its stack. `Options.stack_size` sets another size.
+
 ## [0.11.4] - 2026-12-28
 
 ### Fixed

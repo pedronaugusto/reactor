@@ -16,6 +16,7 @@ test {
     _ = @import("cancel_race_test.zig");
     _ = @import("lost_cancel_test.zig");
     _ = @import("testing/overflow_test.zig");
+    _ = @import("testing/trace_test.zig");
     _ = @import("testing/seh_test.zig");
     _ = @import("testing/fake_test.zig");
     _ = @import("uring_test.zig");

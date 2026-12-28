@@ -78,7 +78,11 @@ out of `max_tasks`. `concurrent(io, f, args, options)` chooses a reserved
 up to eight turns before queued normal work, on CPU and blocking lanes.
 Byte counts in the options are aegis `units.Bytes`, written
 `.stack_size = .literal("256KiB")`; a size or count too large to map or
-allocate is refused with an error.
+allocate is refused with an error. A task's stack is 1 MiB by default, and
+2 MiB on Windows, where Zig's stack traces need it: one takes up to 1,455 KiB
+in a Debug build and 882 KiB in ReleaseSafe, on the stack of the task that
+prints it. A task given less there ends the program with a stack overflow at
+a panic, and in Debug at any `error.Unexpected`, before the trace is out.
 
 `net.Receiver.Pool.Options.registered` registers the pool on each native
 ring for fixed file reads and writes. Keep the pool alive until its operations
@@ -283,8 +287,8 @@ compiles them without timing. Native lifetime regressions live in
 
 Suite measurements belong to each package's move onto reactor. The
 [isolated harness](bench/suite/prepare.zig) preserves the measurements and consumer
-seams already investigated here. Stacks stay at 1 MiB until those suite and
-guard measurements justify a different default.
+seams already investigated here. Stacks stay at 1 MiB, and at 2 MiB on
+Windows, until those suite and guard measurements justify a different default.
 
 ## Licence
 

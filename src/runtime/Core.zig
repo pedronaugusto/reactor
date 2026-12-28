@@ -54,7 +54,10 @@ csprngs: []Io.Threaded.Csprng,
 /// its rings hold as fixed files.
 kept: if (builtin.target.os.tag == .linux) Loop.Kept else void,
 
-const home_stack_size = 256 << 10;
+/// The home thread's scheduler: on Windows as large as a task's by default,
+/// for the trace of a status no error names, which is printed where a
+/// completion is read.
+const home_stack_size: aegis.units.Bytes(usize) = if (builtin.target.os.tag == .windows) options_.default_stack_size else .fromRaw(256 << 10);
 
 /// An identity a lock is held by: a task's address, or a thread's id
 /// marked in its low bit; never dereferenced.
@@ -184,7 +187,7 @@ fn build(c: *Core, gpa: Allocator, options: Options, how: Construction, vtable: 
     errdefer c.lookup.deinit(gpa, &c.lanes);
 
     const home = &c.processors[0];
-    c.home_stack = shuttle.Stack.init(.{ .size = .fromRaw(home_stack_size) }) catch return error.SystemResources;
+    c.home_stack = shuttle.Stack.init(.{ .size = home_stack_size }) catch return error.SystemResources;
     errdefer c.home_stack.deinit();
     // The home thread's scheduler is the home processor's, on a stack of
     // its own: the root, on the thread's own, switches to it to wait.

@@ -3,7 +3,7 @@ const builtin = @import("builtin");
 const std = @import("std");
 const testing = std.testing;
 const Io = std.Io;
-const order = @import("preflight_order");
+const Again = @import("Again.zig");
 const Runtime = @import("../Runtime.zig");
 
 noinline fn recurse(depth: usize) usize {
@@ -18,9 +18,10 @@ fn overflow() usize {
 }
 
 const name = "R1 guard overflow terminates the isolated child";
+const variable = "REACTOR_OVERFLOW_CHILD";
 test "R1 guard overflow terminates the isolated child" {
     if (builtin.sanitize_thread) return error.SkipZigTest;
-    if (try testing.environ.contains(testing.allocator, "REACTOR_OVERFLOW_CHILD")) {
+    if (try Again.is(variable)) {
         if (builtin.target.os.tag != .windows) {
             const action: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.DFL }, .mask = std.posix.sigemptyset(), .flags = 0 };
             std.posix.sigaction(.SEGV, &action, null);
@@ -37,32 +38,9 @@ test "R1 guard overflow terminates the isolated child" {
         _ = future.await(r.io());
         return error.GuardDidNotFault;
     }
-    const path = try std.process.executablePathAlloc(testing.io, testing.allocator);
-    defer testing.allocator.free(path);
-    var env = try testing.environ.createMap(testing.allocator);
-    defer env.deinit();
-    try env.put("REACTOR_OVERFLOW_CHILD", "1");
-    // Use preflight's real assignment, so the child runs just this test
-    // from the same binary.
-    const names = try testing.allocator.alloc([]const u8, builtin.test_functions.len);
-    defer testing.allocator.free(names);
-    var target: usize = 0;
-    for (builtin.test_functions, names, 0..) |test_fn, *slot, i| {
-        slot.* = test_fn.name;
-        if (std.mem.endsWith(u8, test_fn.name, name)) target = i;
-    }
-    var selected: usize = 0;
-    for (0..names.len) |i| {
-        const indices = try order.assign(testing.allocator, names, .{ .index = i, .count = names.len });
-        defer testing.allocator.free(indices);
-        if (std.mem.findScalar(usize, indices, target) != null) {
-            selected = i;
-            break;
-        }
-    }
-    var shard_buffer: [64]u8 = undefined;
-    try env.put("PREFLIGHT_SHARD", try std.mem.print(&shard_buffer, "{d}/{d}", .{ selected + 1, names.len }));
-    var child = try std.process.spawn(testing.io, .{ .argv = &.{path}, .environ_map = &env, .stdin = .ignore, .stdout = .pipe, .stderr = .ignore });
+    var again: Again = try .init(name, variable);
+    defer again.deinit();
+    var child = try std.process.spawn(testing.io, .{ .argv = &.{again.path}, .environ_map = &again.environ, .stdin = .ignore, .stdout = .pipe, .stderr = .ignore });
     errdefer child.kill(testing.io);
     var read_buffer: [256]u8 = undefined;
     var reader = child.stdout.?.readerStreaming(testing.io, &read_buffer);
