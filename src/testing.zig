@@ -59,8 +59,7 @@ pub const Seam = struct {
     /// simulation's has nothing to make it on.
     fn connect(ctx: *anyopaque, address: *const Io.net.IpAddress, made: seam.Made) Io.net.IpAddress.ConnectError!Io.net.Socket {
         const s: *Seam = @ptrCast(@alignCast(ctx)); // the hook's ctx is the Seam that made it
-        const given = made.asked;
-        if (given.nodelay != null or given.keepalive != null or given.send_buffer != null or given.receive_buffer != null or given.traffic_class != null) s.told(given);
+        if (made.asked.any()) s.told(made.asked);
         const sockets = shakedown.Sim.socketsOf(s.hook.base) orelse std.debug.panic("reactor.testing: a connect with a bind, an interface or an option before it, over a base that is not a simulation's: no system socket is made under a hooked Io, and the base has none to make", .{});
         return sockets.connect(address, .{
             .local = made.local_address,

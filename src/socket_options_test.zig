@@ -11,6 +11,7 @@ const IpAddress = Io.net.IpAddress;
 const reactor = @import("reactor.zig");
 const net = reactor.net;
 const sys = @import("sys/options.zig");
+const datagram = @import("testing/datagram.zig");
 
 const small: reactor.Runtime.Options = .{ .max_tasks = 64, .stack_size = .fromRaw(256 << 10), .offload = .none };
 
@@ -224,4 +225,172 @@ test "a connect asking only for nodelay and keepalive goes through the Io's own 
     var buffered = try net.connect(io, &server.socket.address, .{ .socket = .{ .nodelay = true, .receive_buffer = .fromRaw(96 << 10) } });
     defer buffered.stream.deinit(testing.io);
     try testing.expectEqual(@as(u32, 1), Counting.connects.load(.monotonic));
+}
+
+/// The loopback interface: its index is 1 on every system reactor runs on.
+const loopback: Io.net.Interface = .{ .index = 1 };
+
+fn listenedTwice(io: Io, address: IpAddress, first_asks: net.ListenOptions, second_asks: net.ListenOptions) !void {
+    var first = try net.listen(io, &address, first_asks);
+    defer first.deinit(io);
+    var second = try net.listen(io, &first.borrow().socket.address, second_asks);
+    second.deinit(io);
+}
+
+test "a listener's port is shared by share_port, and by reuse_address only where share_port does not refuse it" {
+    const io = testing.io;
+    const address: IpAddress = .{ .ip4 = .loopback(0) };
+    try listenedTwice(io, address, .{ .share_port = true }, .{ .share_port = true });
+    try listenedTwice(io, address, .{ .reuse_address = true }, .{ .reuse_address = true });
+    try testing.expectError(error.AddressInUse, listenedTwice(io, address, .{ .reuse_address = true, .share_port = false }, .{ .reuse_address = true, .share_port = false }));
+    try testing.expectError(error.AddressInUse, listenedTwice(io, address, .{ .share_port = false }, .{ .share_port = false }));
+    // With no word on it the port is as the Io has it, and std's Threaded shares every one on Windows.
+    if (builtin.target.os.tag != .windows) try testing.expectError(error.AddressInUse, listenedTwice(io, address, .{}, .{}));
+    // Nor does the second get in by asking to share: Windows names that its own way.
+    const refused = if (builtin.target.os.tag == .windows) error.AccessDenied else error.AddressInUse;
+    try testing.expectError(refused, listenedTwice(io, address, .{ .reuse_address = true, .share_port = false }, .{ .reuse_address = true, .share_port = true }));
+}
+
+test "a listener that shares no port binds again at once after its connections" {
+    const io = testing.io;
+    const asks: net.ListenOptions = .{ .reuse_address = true, .share_port = false };
+    var first = try net.listen(io, &.{ .ip4 = .loopback(0) }, asks);
+    const address = first.borrow().socket.address;
+    {
+        defer first.deinit(io);
+        var connected = try net.connect(io, &address, .{});
+        defer connected.stream.deinit(io);
+        // Closed here first, the connection waits out its time on this port.
+        const accepted = try first.borrowMut().accept(io);
+        accepted.close(io);
+    }
+    var second = try net.listen(io, &address, asks);
+    second.deinit(io);
+}
+
+test "an IPv6 listener with ip6_only leaves the port to an IPv4 one, and hears no IPv4" {
+    const io = testing.io;
+    var six = net.listen(io, &.{ .ip6 = .unspecified(0) }, .{ .ip6_only = true }) catch |err| switch (err) {
+        error.AddressUnavailable, error.AddressFamilyUnsupported => return error.SkipZigTest,
+        else => return err,
+    };
+    defer six.deinit(io);
+    const port = six.borrow().socket.address.getPort();
+    try testing.expect(try sys.get(six.borrow().socket.handle, sys.ip6_only) != 0);
+    var four = try net.listen(io, &.{ .ip4 = .unspecified(port) }, .{});
+    defer four.deinit(io);
+    var connected = try net.connect(io, &.{ .ip4 = .loopback(port) }, .{ .timeout = ms(5000) });
+    defer connected.stream.deinit(io);
+    const accepted = try four.borrowMut().accept(io);
+    accepted.close(io);
+}
+
+test "an IPv6 listener without ip6_only takes IPv4's connections too" {
+    const io = testing.io;
+    var both = net.listen(io, &.{ .ip6 = .unspecified(0) }, .{ .ip6_only = false }) catch |err| switch (err) {
+        error.AddressUnavailable, error.AddressFamilyUnsupported => return error.SkipZigTest,
+        else => return err,
+    };
+    defer both.deinit(io);
+    var connected = try net.connect(io, &.{ .ip4 = .loopback(both.borrow().socket.address.getPort()) }, .{ .timeout = ms(5000) });
+    defer connected.stream.deinit(io);
+    const accepted = try both.borrowMut().accept(io);
+    accepted.close(io);
+}
+
+test "ip6_only is OptionUnsupported at an IPv4 address" {
+    const io = testing.io;
+    try testing.expectError(error.OptionUnsupported, net.listen(io, &.{ .ip4 = .loopback(0) }, .{ .ip6_only = true }));
+    if (builtin.target.os.tag == .windows) try testing.expectError(error.OptionUnsupported, net.bind(io, &.{ .ip4 = .loopback(0) }, .{ .ip6_only = true }));
+}
+
+fn boundIp6Only(io: Io) anyerror!void {
+    const socket = (IpAddress{ .ip6 = .unspecified(0) }).bind(io, .{ .mode = .dgram, .ip6_only = true }) catch |err| switch (err) {
+        error.AddressUnavailable, error.AddressFamilyUnsupported => return error.SkipZigTest,
+        else => return err,
+    };
+    defer socket.close(io);
+    try testing.expect(try sys.get(socket.handle, sys.ip6_only) != 0);
+    const other = try (IpAddress{ .ip6 = .unspecified(0) }).bind(io, .{ .mode = .dgram, .ip6_only = false });
+    defer other.close(io);
+    try testing.expectEqual(@as(c_int, 0), try sys.get(other.handle, sys.ip6_only));
+}
+
+test "a runtime's own bind keeps ip6_only" {
+    const each = @import("testing/backends.zig");
+    try each.onRuntimes(boundIp6Only);
+}
+
+test "a time to live is set on a listener, a connection and a datagram socket" {
+    const io = testing.io;
+    const asks: net.SocketOptions = .{ .ttl = .literal(7) };
+    var server = try net.listen(io, &.{ .ip4 = .loopback(0) }, .{ .socket = asks });
+    defer server.deinit(io);
+    try testing.expectEqual(@as(c_int, 7), try sys.get(server.borrow().socket.handle, sys.ttl4));
+    var connected = try net.connect(io, &server.borrow().socket.address, .{ .socket = asks });
+    defer connected.stream.deinit(io);
+    try testing.expectEqual(@as(c_int, 7), try sys.get(connected.stream.borrow().socket.handle, sys.ttl4));
+    var socket = net.bind(io, &.{ .ip6 = .loopback(0) }, .{ .socket = asks }) catch |err| switch (err) {
+        error.AddressUnavailable, error.AddressFamilyUnsupported => return,
+        else => return err,
+    };
+    defer socket.deinit(io);
+    try testing.expectEqual(@as(c_int, 7), try sys.get(socket.borrow().handle, sys.ttl6));
+}
+
+/// Whether a listener restricted to `interface` takes a connection made on
+/// this machine's loopback.
+fn takesLoopback(io: Io, interface: Io.net.Interface) !bool {
+    var server = try net.listen(io, &.{ .ip4 = .unspecified(0) }, .{ .interface = interface });
+    defer server.deinit(io);
+    var connected = net.connect(io, &.{ .ip4 = .loopback(server.borrow().socket.address.getPort()) }, .{ .timeout = ms(500) }) catch |err| switch (err) {
+        error.Timeout, error.ConnectionRefused => return false,
+        else => return err,
+    };
+    connected.stream.deinit(io);
+    return true;
+}
+
+test "a listener on one interface takes its connections and no other's" {
+    const io = testing.io;
+    if (builtin.target.os.tag != .linux and !builtin.target.os.tag.isDarwin()) {
+        try testing.expectError(error.OptionUnsupported, net.listen(io, &.{ .ip4 = .unspecified(0) }, .{ .interface = loopback }));
+        return;
+    }
+    try testing.expect(try takesLoopback(io, loopback));
+    // Another interface that is there: the first of the few that machines have.
+    for (2..64) |index| {
+        const other = takesLoopback(io, .{ .index = @intCast(index) }) catch |err| switch (err) {
+            error.AddressUnavailable => continue,
+            else => return err,
+        };
+        return testing.expect(!other);
+    }
+}
+
+fn hearsLoopback(io: Io, interface: Io.net.Interface) !bool {
+    var socket = try net.bind(io, &.{ .ip4 = .unspecified(0) }, .{ .interface = interface });
+    defer socket.deinit(io);
+    const sender = try (IpAddress{ .ip4 = .loopback(0) }).bind(io, .{ .mode = .dgram });
+    defer sender.close(io);
+    try sender.send(io, &.{ .ip4 = .loopback(socket.borrow().address.getPort()) }, "said");
+    var buffer: [8]u8 = undefined;
+    return try datagram.receive(io, socket.borrow(), &buffer, 500) != null;
+}
+
+test "a datagram socket on one interface hears it, and on Linux and Windows no other" {
+    const io = testing.io;
+    if (builtin.target.os.tag == .freebsd or builtin.target.os.tag == .netbsd) {
+        try testing.expectError(error.OptionUnsupported, net.bind(io, &.{ .ip4 = .unspecified(0) }, .{ .interface = loopback }));
+        return;
+    }
+    try testing.expect(try hearsLoopback(io, loopback));
+    if (builtin.target.os.tag.isDarwin()) return; // macOS hears every interface
+    for (2..64) |index| {
+        const other = hearsLoopback(io, .{ .index = @intCast(index) }) catch |err| switch (err) {
+            error.AddressUnavailable, error.OptionUnsupported => continue,
+            else => return err,
+        };
+        return testing.expect(!other);
+    }
 }

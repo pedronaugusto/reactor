@@ -1,6 +1,5 @@
 //! The raw calls around a bound connection. Network policy stays in the
-//! caller; these only bind, bind an interface and finish a nonblocking
-//! connect.
+//! caller; these only bind and finish a nonblocking connect.
 const builtin = @import("builtin");
 const std = @import("std");
 const Io = std.Io;
@@ -9,39 +8,6 @@ const windows = std.os.windows;
 const net = Io.net;
 
 pub const Error = net.IpAddress.ConnectError;
-
-pub fn interface(io: Io, socket: net.Socket.Handle, family: net.IpAddress.Family, selected: net.Interface) Error!void {
-    if (selected.isNone()) return;
-    if (builtin.target.os.tag == .linux) {
-        const index: u32 = selected.index;
-        return option(io, socket, posix.SOL.SOCKET, posix.SO.BINDTOIFINDEX, std.mem.asBytes(&index));
-    }
-    const index: u32 = if (builtin.target.os.tag == .windows and family == .ip4) std.mem.nativeToBig(u32, selected.index) else selected.index;
-    const code: u32 = switch (builtin.target.os.tag) {
-        .macos, .ios, .tvos, .watchos, .visionos => if (family == .ip4) 25 else 125,
-        .windows => 31, // IP_UNICAST_IF / IPV6_UNICAST_IF
-        else => return error.OptionUnsupported,
-    };
-    return option(io, socket, if (family == .ip4) 0 else 41, code, std.mem.asBytes(&index));
-}
-
-fn option(io: Io, socket: net.Socket.Handle, level: i32, code: u32, bytes: []const u8) Error!void {
-    if (builtin.target.os.tag == .windows) {
-        const info: windows.AFD.SOCKOPT_INFO = .{ .mode = .set, .level = level, .optname = code, .optval = bytes.ptr, .optlen = bytes.len };
-        const result = try io.operate(.{ .device_io_control = .{ .file = .{ .handle = socket, .flags = .{ .nonblocking = true } }, .code = windows.IOCTL.AFD.SOCKOPT, .in = std.mem.asBytes(&info), .out = &.{} } });
-        return if (result.device_io_control.u.Status == .SUCCESS) {} else error.OptionUnsupported;
-    }
-    while (true) switch (posix.errno(posix.system.setsockopt(socket, level, code, bytes.ptr, @intCast(bytes.len)))) {
-        .SUCCESS => return,
-        .INTR => {
-            try io.checkCancel();
-            continue;
-        },
-        .ACCES, .PERM => return error.AccessDenied,
-        .NODEV => return error.AddressUnavailable,
-        else => return error.OptionUnsupported,
-    };
-}
 
 /// Binds the socket's own end to `address`, its refusals as a connect
 /// names them: a port taken, or none free, is `AddressUnavailable`.

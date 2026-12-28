@@ -27,6 +27,22 @@ test "a socket's options under a hooked Io are told to the hook, and none is set
     try testing.expectEqual(@as(c_int, 0), try sys.get(connected.stream.borrow().socket.handle, sys.nodelay));
 }
 
+test "a bind and a listen under a hooked Io are told to the hook, and nothing is set" {
+    const io = testing.io;
+    var s: seam_testing.Seam = undefined;
+    s.init(io);
+    var server = try reactor.net.listen(s.io(), &.{ .ip4 = .loopback(0) }, .{ .share_port = true });
+    defer server.deinit(io);
+    try testing.expectEqual(@as(?bool, true), s.asked().last.?.share_port);
+    var socket = try reactor.net.bind(s.io(), &.{ .ip4 = .loopback(0) }, .{ .interface = .{ .index = 1 }, .socket = .{ .ttl = .literal(9) } });
+    defer socket.deinit(io);
+    const asked = s.asked();
+    try testing.expectEqual(@as(usize, 2), asked.count);
+    try testing.expectEqual(@as(u32, 1), asked.last.?.interface.index);
+    try testing.expectEqual(@as(?u8, 9), asked.last.?.ttl);
+    try testing.expect(try sys.get(socket.borrow().handle, sys.ttl4) != 9);
+}
+
 test "a peek under a hooked Io answers nothing; on the system it looks" {
     const io = testing.io;
     var server = try reactor.net.listen(io, &.{ .ip4 = .loopback(0) }, .{ .reuse_address = true });

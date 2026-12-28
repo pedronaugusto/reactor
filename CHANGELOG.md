@@ -6,9 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `net.listen` takes `share_port`, `ip6_only` and `interface`. `share_port` says apart what `reuse_address` says at once: false refuses a second listener at the same address, and still binds again at once after a restart; true lets every listener that asks for it in. With either, the port is as asked on every system, Windows among them, where std's own listener shares its port always. Only Linux spreads connections among those: macOS gives them all to the one bound last. `ip6_only` leaves IPv4's connections to another listener on the same port. `interface` takes connections by one interface alone, on Linux and macOS.
+- `net.bind(io, address, options)` makes a datagram socket with what must be asked of it before its bind: `share_port`, `ip6_only`, `interface` and the socket options.
+- `SocketOptions.ttl` is how many routers what a socket sends may pass.
+
 ### Changed
 
 - On Windows a task's stack is 2 MiB by default; it was 1 MiB. Zig prints a stack trace on the stack of the task that asks for it and needs up to 1.5 MiB there, so a Debug build ended with a stack overflow at an unexpected error on a task, and a panic deep in a task lost its trace. Now the trace is printed, and the task goes on. A runtime with the default 16,384 tasks reserves 32 GiB of address space, not 16; memory is still committed only as a task touches its stack. `Options.stack_size` sets another size.
+
+### Fixed
+
+- On Windows a runtime's bind of a datagram socket keeps `ip6_only`. It was dropped, unsaid, and the system's setting stood.
 
 ## [0.11.4] - 2026-12-28
 

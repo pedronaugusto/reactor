@@ -321,6 +321,55 @@ the entry its binding to the port has already (`sys/windows.zig`), asked of the 
 socket whose family the driver does not say is read as a Unix one. A caller that closes a socket under its own read
 breaks the contract; the read then ends as a closed socket's, unless the number was another Unix socket's again by then.
 
+## Socket options, by when they count
+
+What can be asked of a socket is sorted by the moment it still can be, so that a call takes only what it can keep:
+
+| When | What | Where it is asked |
+| --- | --- | --- |
+| Before the bind, never after | the port shared, IPv6 only, the one interface | fields of `ListenOptions` and `BindOptions` (`connect` has its own two, `reuse_address` and `interface`) |
+| Before the first segment | the buffers, the traffic class, the TTL | `SocketOptions`, set by `listen`, `bind` and `connect` on the socket they make; `setOptions` later |
+| At any time | `nodelay`, keepalive | `SocketOptions` |
+
+`listen` and `bind` with none of it are the `Io`'s own. With any of it reactor makes the socket, sets what was asked
+and binds it, on every `Io`: `std.Io` has no words for these. A refused option fails the call by its name.
+
+**A port shared is not an address reused.** std's `reuse_address` sets both `SO_REUSEADDR` and `SO_REUSEPORT`. The
+first lets a server bind again while its last connections wait out `TIME_WAIT`. The second lets a second listener hold
+the port at the same time, and a server started twice by mistake then takes the first one's connections, unsaid. So
+`ListenOptions.share_port` says the second apart: null is std's meaning, false refuses the second listener,
+true asks for it with no word on `TIME_WAIT`. On Windows one option means sharing and nothing else,
+and a port in `TIME_WAIT` binds without it, so there `reuse_address` with `share_port` false sets nothing. A datagram
+socket has no `TIME_WAIT`: `BindOptions` has `share_port` alone, and it sets both options, since another program that
+holds the port (a multicast one) may have set only either.
+
+What a second listener meets, and who gets the connections where both are let in:
+
+| | `share_port` false, the same address again | Every address of the machine beside one of them | `share_port` true: a new connection goes to |
+| --- | --- | --- | --- |
+| Linux | `AddressInUse` | `AddressInUse` | one of them, spread by the kernel; both must be of one user |
+| macOS | `AddressInUse` | let in with `reuse_address`, `AddressInUse` without | the one bound last: 40 of 40 on macOS 27.2.1. The manual promises nothing |
+| FreeBSD | `AddressInUse` | as macOS | not said: spreading is another option's there (`SO_REUSEPORT_LB`) |
+| Windows | `AddressInUse`; `AccessDenied` where the second asks to share | let in for the same user | not said ("indeterminate") |
+
+Windows' plain bind is enough for a server started twice: it has refused a second socket at the same address, one that
+asks for `SO_REUSEADDR` too, since Server 2003. `SO_EXCLUSIVEADDRUSE` would refuse the third column as well, and also a
+restart until the last connections are gone, which is what `reuse_address` is asked for; so it is not used. std's own
+listener on Windows is bound shared whatever it is asked, so with any word on `share_port` reactor makes the listener
+there itself. With none it is the `Io`'s: shared on `std.Io.Threaded`, held alone on a runtime.
+
+**One interface** is the system's own restriction, and the systems differ in what they restrict:
+
+| | A listener | A datagram socket |
+| --- | --- | --- |
+| Linux (`SO_BINDTOIFINDEX`) | connections by it alone | sends by it, hears it alone |
+| macOS (`IP_BOUND_IF`) | connections by it alone: another's never completes | sends by it, hears every one |
+| Windows | `OptionUnsupported`: the system has none. Bind the interface's address | sends by it (`IP_UNICAST_IF`), hears it alone (`IP_IFLIST`) |
+| FreeBSD, NetBSD | `OptionUnsupported` | `OptionUnsupported` |
+
+macOS' datagram row is why it is not a guard: what must not be heard from another interface is kept out by the
+address bound.
+
 ## Named pipes
 
 A named pipe is Windows' door to a local daemon, as a Unix socket is

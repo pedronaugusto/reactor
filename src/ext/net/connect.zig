@@ -208,7 +208,7 @@ fn made(io: Io, address: *const net.IpAddress, options: Options) Error!Connected
     const start: system.SocketStart = if (core) |c| (if (c.backendKind() == .epoll or c.backendKind() == .kqueue) .nonblocking else .blocking) else .nonblocking;
     const socket: net.Socket = .{ .handle = try open(sys, address, options, start), .address = address.* };
     errdefer socket.close(io);
-    try sys.call(.dial_interface, .{ io, socket.handle, address.*, options.interface });
+    try sys.call(.option_interface, .{ socket.handle, address.*, options.interface, .sends });
     if (core != null) {
         const entered = native.enter();
         defer native.leave(entered);

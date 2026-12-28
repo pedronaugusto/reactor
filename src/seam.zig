@@ -33,6 +33,17 @@ pub const Asked = struct {
     send_buffer: ?u32 = null,
     receive_buffer: ?u32 = null,
     traffic_class: ?u8 = null,
+    ttl: ?u8 = null,
+    /// Asked of a socket not yet bound: its port shared, IPv6 alone, its
+    /// one interface.
+    share_port: ?bool = null,
+    ip6_only: ?bool = null,
+    interface: Io.net.Interface = .none,
+
+    /// Whether anything is asked.
+    pub fn any(a: Asked) bool {
+        return !std.meta.eql(a, .{});
+    }
 };
 
 /// A connection on a socket reactor makes itself (`reactor.net.connect`

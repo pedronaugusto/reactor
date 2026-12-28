@@ -13,6 +13,7 @@ const ws2_32 = windows.ws2_32;
 const afd = @import("afd.zig");
 const aegis = @import("aegis");
 const sys_windows = @import("windows.zig");
+const sys_options = @import("options.zig");
 
 const is_windows = builtin.target.os.tag == .windows;
 
@@ -152,18 +153,7 @@ pub fn listenIp(address: *const net.IpAddress, options: net.IpAddress.ListenOpti
 /// bound. The errors are std's, as its `netListenIp` names them.
 pub fn bindListen(fd: Handle, address: *const net.IpAddress, backlog: u31) net.IpAddress.ListenError!net.IpAddress {
     if (comptime is_windows) unreachable; // unreachable: AFD listens by `afd.bind` and `afd.listen`
-    var storage: Threaded.PosixAddress = undefined;
-    const len = Threaded.addressToPosix(address, &storage);
-    while (true) switch (posix.errno(posix.system.bind(fd, &storage.any, len))) {
-        .SUCCESS => break,
-        .INTR => continue,
-        .ACCES, .PERM => return error.AccessDenied,
-        .ADDRINUSE => return error.AddressInUse,
-        .ADDRNOTAVAIL => return error.AddressUnavailable,
-        .AFNOSUPPORT => return error.AddressFamilyUnsupported,
-        .NOBUFS, .NOMEM => return error.SystemResources,
-        else => |err| return posix.unexpectedErrno(err),
-    };
+    try bindTo(fd, address);
     while (true) switch (posix.errno(posix.system.listen(fd, backlog))) {
         .SUCCESS => break,
         .INTR => continue,
@@ -174,12 +164,38 @@ pub fn bindListen(fd: Handle, address: *const net.IpAddress, backlog: u31) net.I
     return localAddress(fd);
 }
 
+/// Binds the datagram socket `fd` to `address`; POSIX. Returns the address
+/// bound.
+pub fn bindDatagram(fd: Handle, address: *const net.IpAddress) net.IpAddress.BindError!net.IpAddress {
+    if (comptime is_windows) unreachable; // unreachable: AFD binds by `afd.bind`
+    try bindTo(fd, address);
+    return localAddress(fd);
+}
+
+/// The errors are std's, as its `posixBind` names them.
+fn bindTo(fd: Handle, address: *const net.IpAddress) error{ AccessDenied, AddressInUse, AddressUnavailable, AddressFamilyUnsupported, SystemResources, Unexpected }!void {
+    var storage: Threaded.PosixAddress = undefined;
+    const len = Threaded.addressToPosix(address, &storage);
+    while (true) switch (posix.errno(posix.system.bind(fd, &storage.any, len))) {
+        .SUCCESS => return,
+        .INTR => continue,
+        .ACCES, .PERM => return error.AccessDenied,
+        .ADDRINUSE => return error.AddressInUse,
+        .ADDRNOTAVAIL => return error.AddressUnavailable,
+        .AFNOSUPPORT => return error.AddressFamilyUnsupported,
+        .NOBUFS, .NOMEM => return error.SystemResources,
+        else => |err| return posix.unexpectedErrno(err),
+    };
+}
+
 /// A socket bound to `address`, on Windows, made as std 0.17's `netBindIp`
 /// makes it with the bind's refusals named.
 pub fn bindIp(address: *const net.IpAddress, options: net.IpAddress.BindOptions) net.IpAddress.BindError!net.Socket {
     if (comptime !is_windows) unreachable; // unreachable: elsewhere the slot is std's, whose errors are named
     const handle = try afd.open(Threaded.posixAddressFamily(address), options.mode, options.protocol);
     errdefer close(handle);
+    // std's own drops it, unsaid (Zig 0.17.1).
+    if (options.ip6_only) |on| try sys_options.set(handle, sys_options.ip6_only, @intFromBool(on));
     const bound = try afd.bind(handle, address, .of(address, false));
     if (options.allow_broadcast) try afd.setOption(handle, ws2_32.SOL.SOCKET, ws2_32.SO.BROADCAST, @as(u32, 1));
     return .{ .handle = handle, .address = bound };

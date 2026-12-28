@@ -7,6 +7,7 @@ const connect_file = @import("net/connect.zig");
 const resolve_file = @import("net/resolve.zig");
 const options_file = @import("net/options.zig");
 const listen_file = @import("net/listen.zig");
+const bind_file = @import("net/bind.zig");
 
 /// The handles `connect`, `connectUnix`, `listen` and the pipes hand back,
 /// each with its one owner: `deinit(io)` closes it.
@@ -29,6 +30,8 @@ pub const unixReader = @import("net/unix.zig").unixReader;
 pub const isUnix = @import("net/unix.zig").isUnix;
 
 pub const SocketOptions = options_file.Options;
+/// A time to live, `SocketOptions.ttl`.
+pub const Ttl = options_file.Ttl;
 pub const Keepalive = options_file.Keepalive;
 pub const KeepaliveSeconds = options_file.KeepaliveSeconds;
 pub const KeepaliveCount = options_file.KeepaliveCount;
@@ -44,6 +47,11 @@ pub const send_buffer_when_connected = options_file.send_buffer_when_connected;
 pub const ListenOptions = listen_file.Options;
 pub const ListenError = listen_file.Error;
 pub const listen = listen_file.listen;
+
+/// A datagram socket, with what must be asked of it before its bind.
+pub const BindOptions = bind_file.Options;
+pub const BindError = bind_file.Error;
+pub const bind = bind_file.bind;
 
 pub const ResolveOptions = resolve_file.Options;
 pub const ResolveError = resolve_file.Error;

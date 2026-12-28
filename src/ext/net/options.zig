@@ -1,6 +1,7 @@
 //! Socket options std's `Io` has no word for: Nagle's algorithm, keepalive
-//! and its timings, the buffer sizes, the traffic class. `connect` and
-//! `listen` set the buffers and the traffic class on the socket they make
+//! and its timings, the buffer sizes, the traffic class, the time to live.
+//! `connect` and `listen` set the buffers, the traffic class and the time to
+//! live on the socket they make
 //! before it connects or listens, which is when they count: the window
 //! scale a connection uses is fixed by its first segment (tcp(7): "must be
 //! set prior to the listen(2) or connect(2) calls"). `nodelay` and
@@ -21,6 +22,10 @@ const net = std.Io.net;
 /// value (`OptionUnsupported`), or refuses it to this process
 /// (`AccessDenied`).
 pub const Error = system.OptionError;
+
+/// A time to live: how many routers a packet may pass. None is 0, which
+/// some systems refuse.
+pub const Ttl = aegis.int.Ranged(u8, 1, 255);
 
 /// Seconds as TCP's keepalive timings take them, within Linux's bound.
 pub const KeepaliveSeconds = aegis.int.Ranged(u16, 1, 32767);
@@ -64,13 +69,16 @@ pub const Options = struct {
     /// on IPv6. `OptionUnsupported` on Windows, which accepts `IP_TOS` and
     /// ignores it.
     traffic_class: ?u8 = null,
+    /// How many routers what the socket sends may pass: `IP_TTL` on IPv4,
+    /// `IPV6_UNICAST_HOPS` on IPv6.
+    ttl: ?Ttl = null,
 
     /// Whether an option is asked for that must be set before the connect
     /// or the listen: the buffers, which fix the window scale, and the
-    /// traffic class, which the first segment carries. Not Windows' send
-    /// buffer (`send_buffer_when_connected`).
+    /// traffic class and the time to live, which the first segment carries.
+    /// Not Windows' send buffer (`send_buffer_when_connected`).
     pub fn beforeConnect(o: Options) bool {
-        return (o.send_buffer != null and !send_buffer_when_connected) or o.receive_buffer != null or o.traffic_class != null;
+        return (o.send_buffer != null and !send_buffer_when_connected) or o.receive_buffer != null or o.traffic_class != null or o.ttl != null;
     }
 
     /// What is set on a socket before it connects or listens: all of it
@@ -89,7 +97,7 @@ pub const Options = struct {
 
     /// Whether any option is asked for.
     pub fn any(o: Options) bool {
-        return o.nodelay != null or o.keepalive != null or o.send_buffer != null or o.receive_buffer != null or o.traffic_class != null;
+        return o.nodelay != null or o.keepalive != null or o.send_buffer != null or o.receive_buffer != null or o.traffic_class != null or o.ttl != null;
     }
 };
 
@@ -125,6 +133,7 @@ pub fn told(options: Options) seam.Asked {
         .send_buffer = if (options.send_buffer) |size| size.raw() else null,
         .receive_buffer = if (options.receive_buffer) |size| size.raw() else null,
         .traffic_class = options.traffic_class,
+        .ttl = if (options.ttl) |ttl| ttl.raw() else null,
     };
 }
 
@@ -146,13 +155,32 @@ pub fn apply(sys: system.System, handle: net.Socket.Handle, family: net.IpAddres
         .ip4 => system.option.tos,
         .ip6 => system.option.tclass,
     }, class });
+    if (options.ttl) |ttl| try sys.call(.option_set, .{ handle, if (family == .ip4) system.option.ttl4 else system.option.ttl6, ttl.raw() });
+}
+
+/// Sets what a socket not yet bound is asked and cannot be asked later:
+/// IPv6 alone, and its one interface.
+pub fn beforeBind(sys: system.System, handle: net.Socket.Handle, family: net.IpAddress.Family, ip6_only: ?bool, interface: net.Interface, restricts: system.Restricts) system.InterfaceError!void {
+    if (ip6_only) |on| {
+        if (family != .ip6) return error.OptionUnsupported;
+        try sys.call(.option_set, .{ handle, system.option.ip6_only, @intFromBool(on) });
+    }
+    try sys.call(.option_interface, .{ handle, family, interface, restricts });
 }
 
 /// Sets the options that let a bind share its local port: `SO_REUSEADDR`,
 /// and `SO_REUSEPORT` on POSIX, as std's `ListenOptions.reuse_address`.
 pub fn reuse(sys: system.System, handle: net.Socket.Handle) Error!void {
-    try sys.call(.option_set, .{ handle, system.option.reuse_address, 1 });
-    if (system.option.reuse_port != null) try sys.call(.option_set, .{ handle, system.option.reuse_port, 1 });
+    return reusePort(sys, handle, true, true);
+}
+
+/// The two apart: `address` for a port whose last connections wait out
+/// their `TIME_WAIT`, `port` for one held by others at the same time. On
+/// Windows, where the first needs no option, `SO_REUSEADDR` is the second.
+pub fn reusePort(sys: system.System, handle: net.Socket.Handle, address: bool, port: bool) Error!void {
+    const windows = builtin.target.os.tag == .windows;
+    if (if (windows) port else address) try sys.call(.option_set, .{ handle, system.option.reuse_address, 1 });
+    if (port and !windows) try sys.call(.option_set, .{ handle, system.option.reuse_port, 1 });
 }
 
 fn asked(size: aegis.units.Bytes(u32)) c_int {

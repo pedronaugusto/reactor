@@ -126,6 +126,7 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/ext/net/pipe.zig",
         "src/ext/net/options.zig",
         "src/ext/net/listen.zig",
+        "src/ext/net/bind.zig",
         "src/ext/net/resolve.zig",
         "src/ext/net/abort.zig",
         "src/ext/net/reset.zig",

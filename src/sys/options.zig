@@ -49,6 +49,26 @@ pub const reuse_address: ?Option = if (is_windows) .{ .level = ws2_32.SOL.SOCKET
 /// it; Windows has none (its `SO_REUSEADDR` shares the port).
 pub const reuse_port: ?Option = if (is_windows) null else if (posixHas("SO", "REUSEPORT")) .{ .level = posix.SOL.SOCKET, .name = posix.SO.REUSEPORT } else null;
 
+/// Datagrams to a broadcast address let through.
+pub const broadcast: ?Option = if (is_windows) .{ .level = ws2_32.SOL.SOCKET, .name = ws2_32.SO.BROADCAST } else if (posixHas("SO", "BROADCAST")) .{ .level = posix.SOL.SOCKET, .name = posix.SO.BROADCAST } else null;
+
+/// IPv6 traffic alone, none of IPv4's by mapped addresses.
+pub const ip6_only: ?Option = internet(ip6_level, 26, 27);
+/// How many routers what a socket sends may pass: IPv4's time to live and
+/// IPv6's hop limit.
+pub const ttl4: ?Option = internet(ip4_level, 2, 4);
+pub const ttl6: ?Option = internet(ip6_level, 16, 4);
+
+const ip4_level = 0;
+const ip6_level = 41;
+
+/// An option of the internet protocols', by Linux's number and by the one
+/// that Windows, Apple's systems and the BSDs have in common.
+fn internet(level: i32, linux: u32, others: u32) ?Option {
+    if (os == .linux) return .{ .level = level, .name = linux };
+    return if (is_windows or os.isBSD()) .{ .level = level, .name = others } else null;
+}
+
 /// Apple's systems: a write to a closed peer returns `EPIPE` and raises no
 /// `SIGPIPE`, which a library cannot count on its program ignoring (their
 /// sends have no `MSG_NOSIGNAL`).
@@ -90,13 +110,62 @@ pub fn lingerNone(handle: Handle) Error!void {
 const not_on_socket: posix.E = if (os.isDarwin()) @fromBackingInt(102) else .OPNOTSUPP;
 
 fn write(handle: Handle, o: Option, bytes: []const u8) Error!void {
+    return written(answered(handle, o, bytes));
+}
+
+/// What the system answers a `setsockopt`, asked again while a signal
+/// interrupts it.
+pub fn answered(handle: Handle, o: Option, bytes: []const u8) posix.E {
     while (true) switch (posix.errno(posix.system.setsockopt(handle, o.level, o.name, bytes.ptr, @intCast(bytes.len)))) {
-        .SUCCESS => return,
         .INTR => continue,
-        .NOPROTOOPT, .INVAL, .OPNOTSUPP => return error.OptionUnsupported,
-        .ACCES, .PERM => return error.AccessDenied,
-        .NOBUFS, .NOMEM => return error.SystemResources,
-        else => |err| return if (err == not_on_socket) error.OptionUnsupported else posix.unexpectedErrno(err),
+        else => |err| return err,
+    };
+}
+
+/// An answer to a `setsockopt`, its refusals named.
+pub fn written(answer: posix.E) Error!void {
+    return switch (answer) {
+        .SUCCESS => {},
+        .NOPROTOOPT, .INVAL, .OPNOTSUPP => error.OptionUnsupported,
+        .ACCES, .PERM => error.AccessDenied,
+        .NOBUFS, .NOMEM => error.SystemResources,
+        else => |err| if (err == not_on_socket) error.OptionUnsupported else posix.unexpectedErrno(err),
+    };
+}
+
+/// What an interface restricts: what a socket sends, or what it hears too.
+pub const Restricts = enum { sends, both };
+
+pub const InterfaceError = Error || error{AddressUnavailable};
+
+/// Restricts an unbound socket of `family` to `selected`: `none` restricts
+/// nothing. Windows restricts what a stream socket sends alone, so there
+/// `both` is for a datagram socket. `AddressUnavailable` where the system
+/// has no such interface and says so; Linux takes any number.
+pub fn interface(handle: Handle, family: net.IpAddress.Family, selected: net.Interface, restricts: Restricts) InterfaceError!void {
+    if (selected.isNone()) return;
+    const level: i32 = if (family == .ip4) ip4_level else ip6_level;
+    const index = std.mem.asBytes(&selected.index);
+    if (is_windows) {
+        // IP_UNICAST_IF takes IPv4's index in network order; IP_IFLIST, a
+        // list of the interfaces heard, in the machine's.
+        try interfaceStatus(handle, level, 31, if (family == .ip4) std.mem.nativeToBig(u32, selected.index) else selected.index);
+        if (restricts == .sends) return;
+        try interfaceStatus(handle, level, 28, 1);
+        return interfaceStatus(handle, level, 29, selected.index);
+    }
+    const option: Option = if (os == .linux) .{ .level = posix.SOL.SOCKET, .name = posix.SO.BINDTOIFINDEX } else if (os.isDarwin()) .{ .level = level, .name = if (family == .ip4) 25 else 125 } else return error.OptionUnsupported;
+    return switch (answered(handle, option, index)) {
+        .NODEV, .NXIO, .ADDRNOTAVAIL => error.AddressUnavailable,
+        else => |answer| written(answer),
+    };
+}
+
+fn interfaceStatus(handle: Handle, level: i32, name: u32, value: u32) InterfaceError!void {
+    var v = value;
+    return switch (afd.option(handle, .set, level, name, std.mem.asBytes(&v)).status) {
+        .NOT_FOUND => error.AddressUnavailable,
+        else => |status| refusal(status),
     };
 }
 
@@ -126,7 +195,8 @@ pub fn get(handle: Handle, option: ?Option) Error!c_int {
     };
 }
 
-fn refusal(status: windows.NTSTATUS) Error!void {
+/// A status of AFD's to an option, its refusals named.
+pub fn refusal(status: windows.NTSTATUS) Error!void {
     if (comptime !is_windows) unreachable; // unreachable: AFD is Windows only
     return switch (status) {
         .SUCCESS => {},

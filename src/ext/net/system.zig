@@ -68,13 +68,13 @@ pub const Call = enum {
     socket_local_address,
     socket_is_unix,
     socket_bind_listen,
+    socket_bind_datagram,
     socket_peek,
     socket_shutdown,
     afd_open,
     afd_bind,
     afd_listen,
     afd_reset,
-    dial_interface,
     dial_bind,
     dial_start,
     dial_finish,
@@ -85,6 +85,7 @@ pub const Call = enum {
     receive_now,
     option_set,
     option_linger_none,
+    option_interface,
     message_receive,
     message_send,
     bounded_operate,
@@ -108,13 +109,13 @@ fn Target(comptime c: Call) type {
             .socket_local_address => sys_socket.localAddress,
             .socket_is_unix => sys_socket.isUnix,
             .socket_bind_listen => sys_socket.bindListen,
+            .socket_bind_datagram => sys_socket.bindDatagram,
             .socket_peek => sys_socket.peek,
             .socket_shutdown => sys_socket.shutdown,
             .afd_open => afd.open,
             .afd_bind => afd.bind,
             .afd_listen => afd.listen,
             .afd_reset => afd.reset,
-            .dial_interface => dial.interface,
             .dial_bind => dial.bind,
             .dial_start => dial.start,
             .dial_finish => dial.finish,
@@ -125,6 +126,7 @@ fn Target(comptime c: Call) type {
             .receive_now => receive.now,
             .option_set => options.set,
             .option_linger_none => options.lingerNone,
+            .option_interface => options.interface,
             .message_receive => message.receive,
             .message_send => message.send,
             .bounded_operate => bounded.operate,
@@ -169,6 +171,10 @@ pub const firstChunk = bounded.firstChunk;
 
 /// Why `option_set` set nothing.
 pub const OptionError = options.Error;
+/// Why `option_interface` set nothing.
+pub const InterfaceError = options.InterfaceError;
+/// What a socket's one interface restricts.
+pub const Restricts = options.Restricts;
 
 /// The socket options `option_set` sets, each null where this system has
 /// none.
@@ -185,6 +191,10 @@ pub const option = struct {
     pub const tclass = options.tclass;
     pub const reuse_address = options.reuse_address;
     pub const reuse_port = options.reuse_port;
+    pub const broadcast = options.broadcast;
+    pub const ip6_only = options.ip6_only;
+    pub const ttl4 = options.ttl4;
+    pub const ttl6 = options.ttl6;
 };
 
 /// A named pipe's access, flags, modes and device controls.
