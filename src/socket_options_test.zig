@@ -270,19 +270,27 @@ test "a listener that shares no port binds again at once after its connections" 
 
 test "an IPv6 listener with ip6_only leaves the port to an IPv4 one, and hears no IPv4" {
     const io = testing.io;
-    var six = net.listen(io, &.{ .ip6 = .unspecified(0) }, .{ .ip6_only = true }) catch |err| switch (err) {
-        error.AddressUnavailable, error.AddressFamilyUnsupported => return error.SkipZigTest,
-        else => return err,
-    };
-    defer six.deinit(io);
-    const port = six.borrow().socket.address.getPort();
-    try testing.expect(try sys.get(six.borrow().socket.handle, sys.ip6_only) != 0);
-    var four = try net.listen(io, &.{ .ip4 = .unspecified(port) }, .{});
-    defer four.deinit(io);
-    var connected = try net.connect(io, &.{ .ip4 = .loopback(port) }, .{ .timeout = ms(5000) });
-    defer connected.stream.deinit(io);
-    const accepted = try four.borrowMut().accept(io);
-    accepted.close(io);
+    // The system gives a port nobody has over IPv6; over IPv4 somebody may.
+    for (0..32) |_| {
+        var six = net.listen(io, &.{ .ip6 = .unspecified(0) }, .{ .ip6_only = true }) catch |err| switch (err) {
+            error.AddressUnavailable, error.AddressFamilyUnsupported => return error.SkipZigTest,
+            else => return err,
+        };
+        defer six.deinit(io);
+        const port = six.borrow().socket.address.getPort();
+        try testing.expect(try sys.get(six.borrow().socket.handle, sys.ip6_only) != 0);
+        var four = net.listen(io, &.{ .ip4 = .unspecified(port) }, .{}) catch |err| switch (err) {
+            error.AddressInUse => continue,
+            else => return err,
+        };
+        defer four.deinit(io);
+        var connected = try net.connect(io, &.{ .ip4 = .loopback(port) }, .{ .timeout = ms(5000) });
+        defer connected.stream.deinit(io);
+        const accepted = try four.borrowMut().accept(io);
+        accepted.close(io);
+        return;
+    }
+    return error.TestUnexpectedResult;
 }
 
 test "an IPv6 listener without ip6_only takes IPv4's connections too" {

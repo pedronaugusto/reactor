@@ -42,7 +42,9 @@ test "a bind, a listen and a group under a hooked Io are told to the hook, and n
     try testing.expectEqual(@as(?u8, 9), asked.last.?.ttl);
     try testing.expectEqual(@as(?u8, 2), asked.last.?.multicast_ttl);
     try testing.expect(try sys.get(socket.borrow().handle, sys.ttl4) != 9);
-    const group: reactor.net.Group = .{ .address = .{ .ip4 = .{ .bytes = .{ 239, 1, 2, 3 }, .port = 0 } } };
+    // On the loopback interface, which every machine has: with none named, one
+    // that has no route to the group answers that it has no interface for it.
+    const group: reactor.net.Group = .{ .address = .{ .ip4 = .{ .bytes = .{ 239, 1, 2, 3 }, .port = 0 } }, .interface = .{ .index = 1 } };
     try reactor.net.joinGroup(s.io(), socket.borrow().*, group);
     try testing.expect(s.asked().group.?.change == .join);
     // The system's socket joined nothing.
