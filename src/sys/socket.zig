@@ -247,11 +247,30 @@ pub fn close(fd: Handle) void {
 /// The connection shut down both ways, as `Io.Threaded` shuts one down, with an
 /// answer it leaves unnamed named (`shutdownAnswer`). POSIX's: Windows's is AFD's
 /// partial disconnect.
+///
+/// Darwin (27.2) answers `ENOTCONN` to a shutdown both ways of a connection
+/// whose other end has shut its sending side, and leaves this end's open, with
+/// a write on it waiting. So after that answer, on every system, each way is
+/// shut alone: where there is no connection it changes nothing.
 pub fn shutdown(fd: Handle) net.ShutdownError!void {
+    const answer = shut(fd, posix.SHUT.RDWR);
+    if (answer != .NOTCONN) return shutdownAnswer(answer);
+    _ = shut(fd, posix.SHUT.RD); // refused: a side already shut, which no read waits on
+    return shutdownAnswer(shut(fd, posix.SHUT.WR));
+}
+
+fn shut(fd: Handle, how: i32) posix.E {
     while (true) {
-        const answer = posix.errno(posix.system.shutdown(fd, posix.SHUT.RDWR));
-        if (answer != .INTR) return shutdownAnswer(answer);
+        const answer = posix.errno(posix.system.shutdown(fd, how));
+        if (answer != .INTR) return answer;
     }
+}
+
+/// Windows: the connection shut down as `how` says, the driver's refusals
+/// named.
+pub fn shutdownHow(fd: Handle, how: net.ShutdownHow) net.ShutdownError!void {
+    if (comptime !is_windows) unreachable; // unreachable: elsewhere the slot is std's
+    return afd.shutdown(fd, how);
 }
 
 /// What a shutdown's answer says. FreeBSD's TCP answers `ECONNRESET` where a

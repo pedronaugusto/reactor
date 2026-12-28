@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- On macOS `net.abort` ends a waiting write where the other end has shut its sending side already.
+- On Windows a Debug build no longer stops at a `net.abort` or a `net.reset` of a connection that has ended both ways: this end has shut its sending side, and the other has shut its own or closed. The system's status for that, `INVALID_DEVICE_STATE`, was taken for a refusal. A Debug build that does stop at one names the status.
+- On Windows a runtime's shutdown of a connection that has ended says so: `error.ConnectionResetByPeer` where the other end reset it, `error.ConnectionAborted` or `error.SocketUnconnected` otherwise. It was `error.Unexpected`.
+
 ## [0.11.3] - 2026-12-27
 
 ### Added

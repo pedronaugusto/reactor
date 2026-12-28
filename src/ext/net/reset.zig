@@ -14,8 +14,9 @@ const Io = std.Io;
 /// its next write, or by its own timeout where it only reads. A shutdown
 /// before the close is no way round it, as the peer may then read a clean end.
 ///
-/// The socket is closed: its owner gives it up first. Not after `abort`: a
-/// FIN already sent is a clean end to the peer.
+/// The socket is closed: its owner gives it up first. Not after `abort`, nor
+/// after a shutdown of this end's sending side: a FIN already sent is a clean
+/// end to the peer.
 ///
 /// A TCP connection's: a Unix socket's protocol has no reset, and its peer
 /// reads the end. Neither has a hooked `Io` (`reactor.testing`), whose
@@ -39,7 +40,7 @@ pub fn reset(io: Io, socket: Io.net.Socket) void {
         // Winsock keeps a socket's linger in the process and disconnects by
         // it at `closesocket`; a socket of `std.Io` is AFD's, whose abortive
         // disconnect is that reset.
-        aegis.assert.debug(system.disconnectAnswered(sys.call(.afd_reset, .{socket.handle})), "an abortive disconnect the socket refused leaves its close a clean end");
+        system.expectDisconnected(sys.call(.afd_reset, .{socket.handle}), "its close a clean end");
         return;
     }
     sys.call(.option_linger_none, .{socket.handle}) catch |err| switch (err) {

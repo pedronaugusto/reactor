@@ -17,13 +17,13 @@ const source: [:0]const u8 = @embedFile("threaded.source");
 /// between a lane and a worker is a decision: this list changes with it,
 /// and the test below holds the vtable to it.
 const borrowed = [_][]const u8{
-    "dirClose",                    "fileSeekBy",              "fileSeekTo",            "fileIsTty",
-    "fileEnableAnsiEscapeCodes",   "fileTryLock",             "fileUnlock",            "fileDowngradeLock",
-    "fileSupportsAnsiEscapeCodes", "processSetCurrentDir",    "processSetCurrentPath", "processReplace",
-    "fileMemoryMapDestroy",        "processCurrentPath",      "progressParentFile",    "inheritParentDir",
-    "inheritParentFile",           "randomSecure",            "netListenUnix",         "netSocketCreatePair",
-    "netShutdown",                 "netInterfaceNameResolve", "netInterfaceName",
-} ++ (if (builtin.target.os.tag == .windows) [_][]const u8{} else [_][]const u8{ "netListenIp", "netBindIp" });
+    "dirClose",                    "fileSeekBy",           "fileSeekTo",            "fileIsTty",
+    "fileEnableAnsiEscapeCodes",   "fileTryLock",          "fileUnlock",            "fileDowngradeLock",
+    "fileSupportsAnsiEscapeCodes", "processSetCurrentDir", "processSetCurrentPath", "processReplace",
+    "fileMemoryMapDestroy",        "processCurrentPath",   "progressParentFile",    "inheritParentDir",
+    "inheritParentFile",           "randomSecure",         "netListenUnix",         "netSocketCreatePair",
+    "netInterfaceNameResolve",     "netInterfaceName",
+} ++ (if (builtin.target.os.tag == .windows) [_][]const u8{} else [_][]const u8{ "netListenIp", "netBindIp", "netShutdown" });
 
 /// The file slots that run std's code on a worker inside a blocking
 /// bracket under `files = .auto` on epoll and kqueue (route.files), and the

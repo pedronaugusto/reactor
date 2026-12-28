@@ -3,6 +3,7 @@
 //! (options, bind, the local address). The calls that wait go through a
 //! completion port, issued by the IOCP backend with the requests defined
 //! here. Errors are std's, as `Io.Threaded` reports them.
+const builtin = @import("builtin");
 const std = @import("std");
 const Io = std.Io;
 const net = Io.net;
@@ -111,21 +112,59 @@ pub fn setOption(handle: Handle, level: i32, name: u32, value: anytype) error{ S
 /// Ends a connection with a reset: AFD's partial disconnect, both ways and
 /// abortive. The socket stays open.
 pub fn reset(handle: Handle) Status {
-    const info: windows.AFD.PARTIAL_DISCONNECT_INFO = .{
-        .DisconnectMode = .{ .SEND = true, .RECEIVE = true, .ABORTIVE = true },
-        .Timeout = -1,
-    };
+    return partialDisconnect(handle, .{ .SEND = true, .RECEIVE = true, .ABORTIVE = true });
+}
+
+fn partialDisconnect(handle: Handle, mode: windows.AFD.PARTIAL_DISCONNECT_INFO.MODE) Status {
+    const info: windows.AFD.PARTIAL_DISCONNECT_INFO = .{ .DisconnectMode = mode, .Timeout = -1 };
     return control(handle, windows.IOCTL.AFD.PARTIAL_DISCONNECT, std.mem.asBytes(&info), &.{});
+}
+
+/// Shuts a connection down as `how` says, as std does.
+pub fn shutdown(handle: Handle, how: net.ShutdownHow) net.ShutdownError!void {
+    return shutdownAnswer(partialDisconnect(handle, .{ .SEND = how != .recv, .RECEIVE = how != .send }));
+}
+
+/// What a shutdown's status says. std names two and leaves the rest
+/// `Unexpected` (Zig 0.17.1), a reset by the other end among them.
+fn shutdownAnswer(status: Status) net.ShutdownError!void {
+    return switch (status) {
+        .SUCCESS => {},
+        .INSUFFICIENT_RESOURCES, .NO_MEMORY => error.SystemResources,
+        .CONNECTION_RESET, .REMOTE_DISCONNECT => error.ConnectionResetByPeer,
+        .CONNECTION_ABORTED, .LOCAL_DISCONNECT => error.ConnectionAborted,
+        // Both ends' ends told, or none connected: POSIX's `ENOTCONN`.
+        .INVALID_DEVICE_STATE, .INVALID_CONNECTION, .CONNECTION_INVALID, .CONNECTION_DISCONNECTED => error.SocketUnconnected,
+        else => windows.unexpectedStatus(status),
+    };
+}
+
+test "a shutdown's statuses keep their names, a reset among them" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    try std.testing.expectEqual({}, shutdownAnswer(.SUCCESS));
+    try std.testing.expectError(error.ConnectionResetByPeer, shutdownAnswer(.CONNECTION_RESET));
+    try std.testing.expectError(error.ConnectionAborted, shutdownAnswer(.CONNECTION_ABORTED));
+    try std.testing.expectError(error.SocketUnconnected, shutdownAnswer(.INVALID_DEVICE_STATE));
+    try std.testing.expectError(error.SystemResources, shutdownAnswer(.INSUFFICIENT_RESOURCES));
 }
 
 /// Whether an abortive disconnect's status is one that asks no more of it:
 /// done now, the connection ended before by a reset or a disconnect, or no
-/// connection at all.
+/// connection at all. `INVALID_DEVICE_STATE` is the driver's answer for one
+/// that has ended both ways: this end has shut its sending side, and the other
+/// has shut its own or closed. A read or a write that waited there has ended.
 pub fn disconnected(status: Status) bool {
     return switch (status) {
-        .SUCCESS, .INVALID_CONNECTION, .CONNECTION_INVALID, .CONNECTION_RESET, .CONNECTION_ABORTED, .CONNECTION_DISCONNECTED, .LOCAL_DISCONNECT, .REMOTE_DISCONNECT => true,
+        .SUCCESS, .INVALID_DEVICE_STATE, .INVALID_CONNECTION, .CONNECTION_INVALID, .CONNECTION_RESET, .CONNECTION_ABORTED, .CONNECTION_DISCONNECTED, .LOCAL_DISCONNECT, .REMOTE_DISCONNECT => true,
         else => false,
     };
+}
+
+/// Stops a Debug build at an abortive disconnect's status that is none of
+/// `disconnected`'s: what the refusal `leaves` is said with it.
+pub fn expectDisconnected(status: Status, comptime leaves: []const u8) void {
+    if (builtin.optimize != .debug or disconnected(status)) return;
+    std.debug.panic("reactor: an abortive disconnect the socket refused with 0x{x} ({s}) leaves " ++ leaves, .{ @backingInt(status), std.enums.tagName(Status, status) orelse "unnamed" });
 }
 
 /// Sets one of AFD's own settings, such as the send buffer

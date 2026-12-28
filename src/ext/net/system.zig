@@ -155,8 +155,8 @@ pub const send_honors_dontwait = sys_socket.send_honors_dontwait;
 pub const Look = sys_socket.Look;
 /// Whether the C library's lookup is here.
 pub const getaddrinfo_available = getaddrinfo.available;
-/// Whether an abortive disconnect's status asks no more of it.
-pub const disconnectAnswered = afd.disconnected;
+/// Stops a Debug build at a refused abortive disconnect, its status named.
+pub const expectDisconnected = afd.expectDisconnected;
 /// A bind's port sharing on AFD.
 pub const AfdShare = afd.Share;
 /// A message's receive and its errors, and the pieces one call fills.

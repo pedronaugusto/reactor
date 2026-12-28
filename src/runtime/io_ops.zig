@@ -498,6 +498,13 @@ pub fn netBindIpWindows(userdata: ?*anyopaque, address: *const net.IpAddress, op
     return socket.bindIp(address, options);
 }
 
+/// Windows: AFD's shutdown, its refusals named (`afd.shutdown`): of a
+/// connection the other end reset, std's is `Unexpected`.
+pub fn netShutdownWindows(userdata: ?*anyopaque, handle: net.Socket.Handle, how: net.ShutdownHow) net.ShutdownError!void {
+    _ = userdata;
+    return socket.shutdownHow(handle, how);
+}
+
 /// `err` in the set `E`, or `Unexpected` when `E` has no such error.
 fn narrow(comptime E: type, err: anytype) E {
     switch (err) {

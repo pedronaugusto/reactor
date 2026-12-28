@@ -509,3 +509,209 @@ test "an abort ends a readUnix on a runtime that waits, with a time and with non
     };
     if (ran == 0) return error.SkipZigTest;
 }
+
+/// A connection over loopback, `Pairs.next`'s TCP counterpart.
+fn tcpPair(io: Io, listener: *Io.net.Server) ![2]Io.net.Stream {
+    const near = try listener.socket.address.connect(io, .{ .mode = .stream });
+    errdefer near.close(io);
+    return .{ near, try listener.accept(io) };
+}
+
+/// Each end's sending side shut, this one's `last` or first, and the connection
+/// then ended by `net.abort`, or by `net.reset`: it has ended already, which
+/// neither takes for a refusal.
+fn endedBothWays(io: Io, pair: [2]Io.net.Stream, last: bool, by_reset: bool) !void {
+    const mine, const other = pair;
+    defer other.close(io);
+    {
+        errdefer mine.close(io);
+        if (!last) try mine.shutdown(io, .send);
+        try other.shutdown(io, .send);
+        if (last) try mine.shutdown(io, .send);
+    }
+    if (by_reset) return net.reset(io, mine.socket);
+    net.abort(io, mine.socket.handle);
+    mine.close(io);
+}
+
+fn endsBothWays(io: Io) !void {
+    var listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{});
+    defer listener.deinit(io);
+    var pairs: Pairs = undefined;
+    try pairs.open(io);
+    defer pairs.close(io);
+    for (0..100) |round| {
+        try endedBothWays(io, try pairs.next(io), round % 2 == 0, round % 4 < 2);
+        try endedBothWays(io, try tcpPair(io, &listener), round % 2 == 0, round % 4 < 2);
+    }
+}
+
+test "an abort or a reset of a connection both ends have shut finds it ended, on TCP and on a Unix socket" {
+    if (!Io.net.has_unix_sockets) return error.SkipZigTest;
+    try endsBothWays(testing.io);
+}
+
+test "an abort or a reset of a connection both ends have shut finds it ended on a runtime too" {
+    if (!Io.net.has_unix_sockets or !@import("Scheduler.zig").supported) return error.SkipZigTest;
+    var r: reactor.Runtime = undefined;
+    try startRuntime(&r);
+    defer r.deinit();
+    try endsBothWays(r.io());
+}
+
+fn startRuntime(r: *reactor.Runtime) !void {
+    r.init(testing.allocator, .{ .workers = 2, .max_tasks = 64, .stack_size = .fromRaw(256 << 10) }) catch |err| return switch (err) {
+        error.BackendUnavailable => error.SkipZigTest,
+        else => |e| e,
+    };
+}
+
+/// A task that writes until it cannot.
+const Writing = struct {
+    stream: Io.net.Stream,
+    written: std.atomic.Value(usize) = .init(0),
+    ended: Io.Event = .unset,
+
+    fn run(w: *Writing, io: Io) void {
+        // Less than any socket holds: macOS's Unix one takes 8 KiB.
+        const block: [1 << 10]u8 = @splat(0);
+        var writer = w.stream.writer(io, &.{});
+        while (writer.interface.writeAll(&block)) _ = w.written.fetchAdd(1, .release) else |_| {} // ended: what this waits for
+        w.ended.set(io);
+    }
+
+    /// Returns once nothing more was taken for a while: the write waits.
+    fn untilFull(w: *const Writing, io: Io) !void {
+        var seen: usize = 0;
+        while (true) {
+            try io.sleep(.fromMilliseconds(20), .awake);
+            const now = w.written.load(.acquire);
+            if (now == seen and now != 0) return;
+            seen = now;
+        }
+    }
+};
+
+/// What the other end does with a write to it that waits.
+const Unread = enum { stays, shuts, closes };
+
+/// A write that waits on `pair`'s first end, aborted as the other end takes
+/// none of it: it `stays`, has shut its sending side, or closes just then.
+fn abortEndsWrite(io: Io, pair: [2]Io.net.Stream, unread: Unread) !void {
+    const mine, const other = pair;
+    defer mine.close(io);
+    var writing: Writing = .{ .stream = mine };
+    var task = try io.concurrent(Writing.run, .{ &writing, io });
+    defer task.cancel(io);
+    {
+        errdefer other.close(io);
+        if (unread == .shuts) try other.shutdown(io, .send);
+        try writing.untilFull(io);
+    }
+    if (unread == .closes) {
+        var closing = io.concurrent(Io.net.Stream.close, .{ &other, io }) catch |err| {
+            other.close(io);
+            return err;
+        };
+        defer closing.await(io);
+        net.abort(io, mine.socket.handle);
+    } else net.abort(io, mine.socket.handle);
+    defer if (unread != .closes) other.close(io);
+    writing.ended.waitTimeout(io, ms(10_000)) catch |err| return switch (err) {
+        error.Timeout => error.AbortLeftWriteWaiting,
+        else => |e| e,
+    };
+}
+
+fn abortEndsWrites(io: Io) !void {
+    var listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{});
+    defer listener.deinit(io);
+    var pairs: Pairs = undefined;
+    try pairs.open(io);
+    defer pairs.close(io);
+    for ([_]Unread{ .stays, .shuts } ++ @as([8]Unread, @splat(.closes))) |unread| {
+        try abortEndsWrite(io, try pairs.next(io), unread);
+        try abortEndsWrite(io, try tcpPair(io, &listener), unread);
+    }
+}
+
+test "an abort ends a write that waits, whether the other end stays, has shut its sending side or closes, on TCP and on a Unix socket" {
+    if (!Io.net.has_unix_sockets) return error.SkipZigTest;
+    try abortEndsWrites(testing.io);
+}
+
+test "an abort ends a write that waits on a runtime, whether the other end stays, has shut its sending side or closes" {
+    if (!Io.net.has_unix_sockets or !@import("Scheduler.zig").supported) return error.SkipZigTest;
+    var r: reactor.Runtime = undefined;
+    try startRuntime(&r);
+    defer r.deinit();
+    try abortEndsWrites(r.io());
+}
+
+test "a runtime's shutdown of a connection the other end reset names it, and is never Unexpected" {
+    if (!@import("Scheduler.zig").supported) return error.SkipZigTest;
+    var r: reactor.Runtime = undefined;
+    try startRuntime(&r);
+    defer r.deinit();
+    const io = r.io();
+    var listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{});
+    defer listener.deinit(io);
+    for (std.enums.values(Io.net.ShutdownHow)) |how| {
+        const mine, const other = try tcpPair(io, &listener);
+        defer mine.close(io);
+        net.reset(io, other.socket);
+        // The reset is here once a read says so.
+        var room: [1]u8 = undefined;
+        var data: [1][]u8 = .{&room};
+        try testing.expectError(error.ConnectionResetByPeer, mine.read(io, &data));
+        // Ended, by whichever name the system has for it, or nothing left to do.
+        mine.shutdown(io, how) catch |err| switch (err) {
+            error.ConnectionResetByPeer, error.ConnectionAborted, error.SocketUnconnected => {},
+            else => |e| return e,
+        };
+    }
+}
+
+/// Shuts this end's sending side `after` it was started, as the other end
+/// closes with bytes unread: the answer has a name, whichever comes first.
+fn shutsAsOtherCloses(io: Io, pair: [2]Io.net.Stream, after: Io.Duration, writes: bool) !void {
+    const mine, const other = pair;
+    defer mine.close(io);
+    var other_open = true;
+    defer if (other_open) other.close(io);
+    var writing: Writing = .{ .stream = mine };
+    var task: ?Io.Future(void) = null;
+    defer if (task) |*t| t.cancel(io);
+    if (writes) {
+        task = try io.concurrent(Writing.run, .{ &writing, io });
+        try writing.untilFull(io);
+    } else {
+        var writer = mine.writer(io, &.{});
+        try writer.interface.writeAll("unread");
+    }
+    var closing = try io.concurrent(Io.net.Stream.close, .{ &other, io });
+    other_open = false;
+    defer closing.await(io);
+    const began = Io.Clock.awake.now(testing.io);
+    while (began.durationTo(Io.Clock.awake.now(testing.io)).nanoseconds < after.nanoseconds) std.atomic.spinLoopHint();
+    mine.shutdown(io, .send) catch |err| switch (err) {
+        error.ConnectionResetByPeer, error.ConnectionAborted, error.SocketUnconnected => {},
+        else => |e| return e,
+    };
+    net.abort(io, mine.socket.handle);
+    if (writes) writing.ended.waitTimeout(io, ms(10_000)) catch |err| return switch (err) {
+        error.Timeout => error.AbortLeftWriteWaiting,
+        else => |e| e,
+    };
+}
+
+test "a runtime's shutdown as the other end closes with bytes unread is done or named, and never Unexpected" {
+    if (!@import("Scheduler.zig").supported) return error.SkipZigTest;
+    var r: reactor.Runtime = undefined;
+    try startRuntime(&r);
+    defer r.deinit();
+    const io = r.io();
+    var listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{});
+    defer listener.deinit(io);
+    for (0..600) |round| try shutsAsOtherCloses(io, try tcpPair(io, &listener), .fromMicroseconds(@intCast(round % 100)), round % 20 == 0);
+}

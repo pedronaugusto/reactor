@@ -15,8 +15,8 @@ const Io = std.Io;
 /// It ends waits on a connection only. A socket with none (a datagram
 /// socket, which answers that it is not connected) has nothing a shutdown
 /// ends, and a wait on it goes on: such a wait is ended by its own cancel,
-/// as `Deadlines` ends one. A connection the peer reset or disconnected
-/// has already ended every wait on it.
+/// as `Deadlines` ends one. A connection the peer reset or disconnected, or
+/// one both ends have shut, has already ended every wait on it.
 ///
 /// Any other refusal leaves what waits on the socket waiting, and nothing
 /// can end it from outside: a Debug build stops there, so the hang is a
@@ -41,7 +41,7 @@ pub fn abort(io: Io, socket: Io.net.Socket.Handle) void {
         };
         // No connection leaves nothing for it to end: a wait on such a socket
         // is ended by its own cancel, as on POSIX.
-        aegis.assert.debug(system.disconnectAnswered(result.device_io_control.u.Status), "an abortive disconnect the socket refused leaves its operations waiting");
+        system.expectDisconnected(result.device_io_control.u.Status, "its operations waiting");
         return;
     }
     // The system's own shutdown, which names the reset FreeBSD answers; a hooked
