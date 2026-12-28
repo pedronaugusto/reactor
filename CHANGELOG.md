@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.4] - 2026-12-28
+
 ### Fixed
 
 - On macOS `net.abort` ends a waiting write where the other end has shut its sending side already.
