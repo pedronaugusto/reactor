@@ -185,6 +185,10 @@ test "a name with more addresses than a lookup queue holds resolves without wait
     try testing.expectEqual(storage.len, kept.len);
     try testing.expectEqualSlices(u8, &.{ 10, 0, 0, 0 }, &kept[0].ip4.bytes);
 
+    // Never more than `max_addresses`, however many there is room for.
+    var roomy: [2 * net.max_addresses]IpAddress = undefined;
+    try testing.expectEqual(net.max_addresses, (try net.resolve(many.io(), "many.example", 80, .{}, &roomy)).len);
+
     // Without a task, libc's lookup on this one, or none at all: std's run
     // inline would fill its queue and wait forever.
     var serial: SerialMany = .init(testing.io, 0);

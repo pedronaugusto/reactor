@@ -51,11 +51,12 @@ pub const Error = error{
     ConcurrencyUnavailable,
 } || Io.Cancelable;
 
-/// `host`'s addresses on `port`, at most `out.len` (and `max_addresses`),
+/// `host`'s addresses on `port`, at most `into.len` (and `max_addresses`),
 /// in the resolver's order: the address itself when `host` is one, IPv6
 /// brackets allowed.
-pub fn resolve(io: Io, host: []const u8, port: u16, options: Options, out: []IpAddress) Error![]IpAddress {
-    aegis.assert.invariant(out.len != 0, "out.len != 0");
+pub fn resolve(io: Io, host: []const u8, port: u16, options: Options, into: []IpAddress) Error![]IpAddress {
+    aegis.assert.invariant(into.len != 0, "into.len != 0");
+    const out = into[0..@min(into.len, max_addresses)];
     if (literal(host, port)) |address| {
         if (options.family) |f| if (address != f) return error.NoAddressReturned;
         out[0] = address;
@@ -66,7 +67,7 @@ pub fn resolve(io: Io, host: []const u8, port: u16, options: Options, out: []IpA
     const lookup_options: HostName.LookupOptions = .{ .port = port, .family = options.family };
     if (native.runtimeOf(io) != null) {
         // Bounded by the runtime: never more than the queue holds.
-        var queue: Io.Queue(HostName.LookupResult) = .init(buffer[0 .. @min(out.len, max_addresses) + 1]);
+        var queue: Io.Queue(HostName.LookupResult) = .init(buffer[0 .. out.len + 1]);
         HostName.lookup(name, io, &queue, lookup_options) catch |err| return mapLookup(err);
         return drain(io, &queue, options.family, out);
     }
@@ -76,7 +77,7 @@ pub fn resolve(io: Io, host: []const u8, port: u16, options: Options, out: []IpA
     // simulation's.
     if (system.getaddrinfo_available) if (system.of(io) != null) {
         var canonical: stub.Name = .{};
-        if (try stub.absoluteInHosts(io, host, port, options.family, out[0..@min(out.len, max_addresses)], &canonical)) |n| {
+        if (try stub.absoluteInHosts(io, host, port, options.family, out, &canonical)) |n| {
             try stub.order.sort(io, out[0..n]);
             return out[0..n];
         }
