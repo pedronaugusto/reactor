@@ -66,7 +66,10 @@ const aegis = @import("aegis");
 /// the status block through cancelation and completion; elsewhere the call
 /// is an `Overlapped`'s, waited on the calling thread. A call that the
 /// timeout or a cancel ends but that completed first is handed back as
-/// completed, so a read's bytes are never lost to its cancel. Under a hooked
+/// completed, so a read's bytes are never lost to its cancel. `handle` is one
+/// opened for overlapped calls: one opened for synchronous calls is bound to
+/// no port, and on a runtime's task the call is not made and the status is
+/// `INVALID_HANDLE`. Under a hooked
 /// `Io` (`reactor.testing`), whose handles are not the system's,
 /// `Unsupported`: the call is not made.
 pub fn overlapped(io: Io, comptime start: anytype, handle: windows.HANDLE, context: anytype, timeout: Io.Timeout) Error!windows.IO_STATUS_BLOCK {
