@@ -127,6 +127,30 @@ pub const Result = union {
     raw: Io.Cancelable!RawResult,
 };
 
+/// The result of an operation that moves nothing: a read into no room, a
+/// write of no bytes, a send of no messages. It needs no system call, and no
+/// backend is given one. Null for one that moves something.
+pub fn ofNothing(operation: *const Io.Operation) ?Io.Operation.Result {
+    return switch (operation.*) {
+        .file_read_streaming => |*r| for (r.data) |d| {
+            if (d.len > 0) break null;
+        } else .{ .file_read_streaming = 0 },
+        .file_write_streaming => |*w| if (writesNothing(w.header, w.data, w.splat)) .{ .file_write_streaming = 0 } else null,
+        // Control data goes out with no bytes beside it.
+        .net_write => |*w| if (w.control.len == 0 and writesNothing(w.header, w.data, w.splat)) .{ .net_write = 0 } else null,
+        .net_send => |*s| if (s.messages.len == 0) .{ .net_send = .{ null, 0 } } else null,
+        // A read of a socket into no room waits for bytes, as std's does.
+        .net_read, .net_receive, .device_io_control => null,
+    };
+}
+
+fn writesNothing(header: []const u8, data: []const []const u8, splat: usize) bool {
+    if (header.len > 0) return false;
+    if (data.len == 0) return true;
+    for (data[0 .. data.len - 1]) |d| if (d.len > 0) return false;
+    return splat == 0 or data[data.len - 1].len == 0;
+}
+
 /// Whether a timer ran to its deadline: one that did not was canceled, the
 /// only way a timer ends early.
 pub fn expired(timer: Io.Cancelable!void) bool {

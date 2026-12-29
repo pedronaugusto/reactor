@@ -547,6 +547,58 @@ test "datagrams: a receive waits for one, a send delivers it" {
     }
 }
 
+/// `operation`, handed over in a batch of one.
+fn inBatch(io: Io, operation: Io.Operation) !Io.Operation.Result {
+    var storage: [1]Io.Operation.Storage = undefined;
+    var batch: Io.Batch = .init(&storage);
+    defer batch.cancel(io);
+    batch.addAt(0, operation);
+    try batch.awaitConcurrent(io, .none);
+    return batch.next().?.result;
+}
+
+test "a send of no datagrams sends none and says so, alone and in a batch, and the next send goes out" {
+    for (all) |backend| {
+        var r: Runtime = undefined;
+        try runtime(&r, backend, 1);
+        defer r.deinit();
+        const io = r.io();
+        const any: net.IpAddress = .{ .ip4 = .loopback(0) };
+        var a = try any.bind(io, .{ .mode = .dgram });
+        defer a.close(io);
+        var b = try any.bind(io, .{ .mode = .dgram });
+        defer b.close(io);
+        const failure, const sent = b.sendManyTimeout(io, &.{}, .{}, .none);
+        try testing.expectEqual(null, failure);
+        try testing.expectEqual(0, sent);
+        const timed_failure, const timed_sent = b.sendManyTimeout(io, &.{}, .{}, .{ .duration = .{ .raw = .fromSeconds(30), .clock = .awake } });
+        try testing.expectEqual(null, timed_failure);
+        try testing.expectEqual(0, timed_sent);
+        const batched_failure, const batched_sent = (try inBatch(io, .{ .net_send = .{ .socket_handle = b.handle, .messages = &.{}, .flags = .{} } })).net_send;
+        try testing.expectEqual(null, batched_failure);
+        try testing.expectEqual(0, batched_sent);
+        try b.send(io, &a.address, "first");
+        var buffer: [16]u8 = undefined;
+        try testing.expectEqualStrings("first", (try receiveOne(io, &a, &buffer)).data);
+    }
+}
+
+test "a write of nothing in a batch ends at once, with a header, pieces and a pattern all empty or none at all" {
+    for (all) |backend| {
+        var r: Runtime = undefined;
+        try runtime(&r, backend, 1);
+        defer r.deinit();
+        const io = r.io();
+        const pair = try tcpPair(io);
+        defer for (pair) |s| s.close(io);
+        const socket = pair[0].socket.handle;
+        for ([_][]const []const u8{ &.{}, &.{""}, &.{ "", "" } }) |data| {
+            try testing.expectEqual(0, try (try inBatch(io, .{ .net_write = .{ .socket_handle = socket, .data = data } })).net_write);
+        }
+        try testing.expectEqual(0, try (try inBatch(io, .{ .net_write = .{ .socket_handle = socket, .data = &.{"never"}, .splat = 0 } })).net_write);
+    }
+}
+
 test "short reads of datagrams queued together each return one, none waits for more" {
     for (all) |backend| {
         var r: Runtime = undefined;

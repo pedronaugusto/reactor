@@ -305,9 +305,9 @@ pub fn kind(l: *const Loop) ?backends.Kind {
 /// timers, not in the look under way, so a callback that always submits its
 /// timer again does not keep `run` from returning. A `close` or an `abort` is
 /// taken also where the loop has `max_ops` operations, as it ends some of
-/// them. An operation that completes at once (a zero-length read or write; on
-/// epoll and kqueue, a call the descriptor is ready for) is delivered by the
-/// next `run` like any other. A descriptor an operation names is the loop's
+/// them. An operation that completes at once (a zero-length read or write, a
+/// send of no messages; on epoll and kqueue, a call the descriptor is ready
+/// for) is delivered by the next `run` like any other. A descriptor an operation names is the loop's
 /// until it is closed through a `close` operation or announced with
 /// `closing`; closed any other way and its number taken by another, an
 /// operation on the new descriptor waits forever.
@@ -333,7 +333,7 @@ pub fn start(l: *Loop, o: *Op) SubmitError!bool {
             l.in_flight += 1;
             return false;
         },
-        .io => |*operation| if (empty(operation)) |result| {
+        .io => |*operation| if (op.ofNothing(operation)) |result| {
             o.backend.result = .{ .io = result };
             return true;
         },
@@ -522,31 +522,6 @@ pub fn complete(l: *Loop, entries: []const PortEntry) u32 {
 
 fn assertOwner(l: *const Loop) void {
     if (builtin.optimize == .debug) assert(l.owner == std.Thread.getCurrentId(), "l.owner == std.Thread.getCurrentId()");
-}
-
-/// The result of an operation that moves no bytes, which needs no
-/// syscall; null for one that does.
-fn empty(operation: *const Io.Operation) ?Io.Cancelable!Io.Operation.Result {
-    switch (operation.*) {
-        .file_read_streaming => |o| if (total(o.data) == 0) return .{ .file_read_streaming = 0 },
-        .file_write_streaming => |o| if (o.header.len == 0 and writeTotal(o.data, o.splat) == 0) return .{ .file_write_streaming = 0 },
-        .net_write => |o| if (o.header.len == 0 and o.control.len == 0 and writeTotal(o.data, o.splat) == 0) return .{ .net_write = 0 },
-        else => {},
-    }
-    return null;
-}
-
-fn total(data: []const []u8) usize {
-    var n: usize = 0;
-    for (data) |d| n += d.len;
-    return n;
-}
-
-fn writeTotal(data: []const []const u8, splat: usize) usize {
-    if (data.len == 0) return 0;
-    var n: usize = 0;
-    for (data[0 .. data.len - 1]) |d| n += d.len;
-    return n + data[data.len - 1].len * splat;
 }
 
 /// A timestamp on any clock as a point on the loop's awake timeline.

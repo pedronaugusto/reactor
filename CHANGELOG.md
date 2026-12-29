@@ -10,6 +10,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The docs of `Runtime.Options.offload` and `Runtime.Options.stack_size` say what a file call by path takes of a task's stack on Windows with `offload = .none`, and that a stack there keeps what a task committed of it.
 
+### Fixed
+
+- A send of an empty list of datagrams (`Socket.sendMany`, `Socket.sendManyTimeout`, a `net_send` in a batch) answers that none were sent, on io_uring and on Windows too, as std's own `Io` does.
+- An operation in a batch that moves nothing (a file or socket write of no bytes) ends at once, as it does outside a batch.
+
 ## [0.12.0] - 2026-12-28
 
 ### Breaking

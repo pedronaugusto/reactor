@@ -312,7 +312,7 @@ fn drain(borrowed: Io, batch: *Io.Batch, concurrency: bool) (Io.ConcurrentError 
         const storage = &batch.storage[i];
         const next = storage.submission.node.next;
         const operation = storage.submission.operation;
-        if (trivial(operation)) |result| {
+        if (backend.op.ofNothing(&operation)) |result| {
             complete(batch, index, result);
         } else if (!loop_internal.canPend(&p.loop, operation)) {
             // No evented form here (device control; on IOCP a handle opened
@@ -334,19 +334,6 @@ fn drain(borrowed: Io, batch: *Io.Batch, concurrency: bool) (Io.ConcurrentError 
         index = next;
     }
     batch.submitted = .{ .head = .none, .tail = .none };
-}
-
-fn trivial(operation: Io.Operation) ?Io.Operation.Result {
-    return switch (operation) {
-        .file_read_streaming => |o| if (total(o.data) == 0) .{ .file_read_streaming = 0 } else null,
-        else => null,
-    };
-}
-
-fn total(data: []const []u8) usize {
-    var n: usize = 0;
-    for (data) |d| n += d.len;
-    return n;
 }
 
 /// The result of an operation the kernel could not take.
