@@ -509,12 +509,12 @@ fn read(fd: posix.fd_t, pieces: []const posix.iovec) Answer {
 /// number for it) may still come in between, and the read then waits for the
 /// next writer, as it would on any `Io`, with the loop.
 fn readReady(fd: posix.fd_t, pieces: []const posix.iovec) ?Answer {
-    if (comptime builtin.target.os.tag == .linux) {
-        // glint-ignore: Z026 -- a file with no such read takes its turn below
-        if (readNoWait(fd, pieces)) |answer| return answer else |err| switch (err) {
-            error.Unsupported => {},
-        }
-    }
+    if (comptime builtin.target.os.tag == .linux) switch (readNoWait(fd, pieces)) {
+        .answer => |answer| return answer,
+        .nothing => return null,
+        // The file takes its turn.
+        .unsupported => {},
+    };
     var turn = turns[@as(u32, @bitCast(fd)) % turns.len].acquireScheduling();
     defer turn.deinit();
     return if (ready(fd, .read)) read(fd, pieces) else null;
@@ -523,18 +523,21 @@ fn readReady(fd: posix.fd_t, pieces: []const posix.iovec) ?Answer {
 /// A turn at each descriptor number, shared by the numbers so far apart.
 var turns: [64]aegis.Guarded(void) = @splat(.init({}));
 
-fn readNoWait(fd: posix.fd_t, pieces: []const posix.iovec) error{Unsupported}!?Answer {
+/// What a read told not to wait came to: its answer, that nothing is there,
+/// or that the kernel or the kind of file (a terminal, a pipe on an older
+/// kernel) knows no such read.
+const NoWait = union(enum) { answer: Answer, nothing, unsupported };
+
+fn readNoWait(fd: posix.fd_t, pieces: []const posix.iovec) NoWait {
     const linux = std.os.linux;
     while (true) {
         const rc = linux.preadv2(fd, pieces.ptr, pieces.len, -1, linux.RWF.NOWAIT);
         switch (linux.errno(rc)) {
-            .SUCCESS => return .{ .moved = rc },
+            .SUCCESS => return .{ .answer = .{ .moved = rc } },
             .INTR => {},
-            .AGAIN => return null,
-            // A kernel, or a kind of file (a terminal, a pipe on an older
-            // kernel), that knows no such read.
-            .OPNOTSUPP, .NOSYS => return error.Unsupported,
-            else => |e| return .{ .failed = e },
+            .AGAIN => return .nothing,
+            .OPNOTSUPP, .NOSYS => return .unsupported,
+            else => |e| return .{ .answer = .{ .failed = e } },
         }
     }
 }

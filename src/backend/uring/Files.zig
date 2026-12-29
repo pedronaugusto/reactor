@@ -95,8 +95,19 @@ pub fn use(f: *Files, ring: *linux.IoUring, sqe: *linux.io_uring_sqe) void {
     seen.left = retry;
     const index = vacant orelse return;
     if (!regular(fd)) return;
-    // glint-ignore: Z026 -- one the kernel refuses goes by its number, as a file with no room does
-    ring.register_files_update(index, &.{fd}) catch return;
+    const registered = if (ring.register_files_update(index, &.{fd})) |_| true else |err| switch (err) {
+        // One the kernel refuses goes by its number, as a file with no room
+        // does; the operation itself says what is wrong with the file.
+        error.FileDescriptorInvalid,
+        error.FilesAlreadyRegistered,
+        error.FilesEmpty,
+        error.UserFdQuotaExceeded,
+        error.SystemResources,
+        error.RingShuttingDownOrAlreadyRegisteringFiles,
+        error.Unexpected,
+        => false,
+    };
+    if (!registered) return;
     seen.* = .{};
     f.slots[index].store(.of(fd), .release);
     fix(sqe, index);
