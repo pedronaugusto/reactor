@@ -542,6 +542,65 @@ test "a lookup of an absolute name the hosts file has asks no name server: resol
     try testing.expectEqual(results[0], results[1]);
 }
 
+/// An `Io` on which the hosts file ends as `hosts` says and resolv.conf cannot
+/// be read: a lookup that goes on to a name server fails, and asks none.
+fn withoutServers(hosts: anyerror) !*shakedown.FaultIo {
+    return shakedown.FaultIo.init(testing.allocator, testing.io, .{ .plan = &.{
+        .{ .at = .{ .nth = .{ .call = .dirOpenFile, .n = 1 } }, .fault = .{ .fail = hosts } },
+        .{ .at = .{ .nth = .{ .call = .dirOpenFile, .n = 2 } }, .fault = .{ .fail = error.AccessDenied } },
+    } });
+}
+
+test "a lookup of an address written as a name is that address, with no file read and no name server asked" {
+    const faults = try withoutServers(error.AccessDenied);
+    defer faults.deinit();
+    const io = faults.io();
+    const name: Io.net.HostName = try .init("192.0.2.4");
+    for ([_]?Io.net.IpAddress.Family{ null, .ip4 }) |family| {
+        var out: [2]Io.net.IpAddress = undefined;
+        var canonical: stub.Name = .{};
+        try testing.expectEqual(1, try stub.lookupNamed(io, name, 8080, family, &out, &canonical));
+        try testing.expectEqual([4]u8{ 192, 0, 2, 4 }, out[0].ip4.bytes);
+        try testing.expectEqual(8080, out[0].getPort());
+        try testing.expectEqualStrings("192.0.2.4", canonical.bytes[0..canonical.len]);
+    }
+    var out: [2]Io.net.IpAddress = undefined;
+    try testing.expectError(error.UnknownHostName, stub.lookup(io, name, 8080, .ip6, &out));
+    try testing.expectEqual(0, faults.count(.dirOpenFile));
+}
+
+test "localhost and the names under it are the loopback addresses where no hosts file has them, with no name server asked" {
+    if (builtin.target.os.tag == .windows) return error.SkipZigTest;
+    const v4: Io.net.IpAddress = .{ .ip4 = .loopback(80) };
+    const v6: Io.net.IpAddress = .{ .ip6 = .loopback(80) };
+    for ([_][]const u8{ "localhost", "LocalHost.", "db.localhost", "a.b.localhost." }) |text| {
+        const name: Io.net.HostName = try .init(text);
+        for ([_]?Io.net.IpAddress.Family{ null, .ip4, .ip6 }) |family| {
+            const faults = try withoutServers(error.FileNotFound);
+            defer faults.deinit();
+            var out: [4]Io.net.IpAddress = undefined;
+            var canonical: stub.Name = .{};
+            const n = try stub.lookupNamed(faults.io(), name, 80, family, &out, &canonical);
+            try testing.expectEqualStrings("localhost", canonical.bytes[0..canonical.len]);
+            try testing.expectEqual(@as(usize, if (family == null) 2 else 1), n);
+            // Which comes first is this machine's routes' to say.
+            var four: usize = 0;
+            for (out[0..n]) |address| {
+                try testing.expect(address.eql(if (address == .ip4) &v4 else &v6));
+                if (address == .ip4) four += 1;
+            }
+            try testing.expectEqual(@as(usize, if (family == .ip6) 0 else 1), four);
+        }
+    }
+    // A name that only ends in the same letters is any other.
+    for ([_][]const u8{ "notlocalhost", "localhost.example" }) |text| {
+        const faults = try withoutServers(error.FileNotFound);
+        defer faults.deinit();
+        var out: [4]Io.net.IpAddress = undefined;
+        try testing.expectError(error.DetectingNetworkConfigurationFailed, stub.lookup(faults.io(), try .init(text), 80, null, &out));
+    }
+}
+
 test "a cancel that stops the read of resolv.conf or the hosts file is Canceled, not a name unresolved" {
     const gpa = testing.allocator;
     const Read = struct {

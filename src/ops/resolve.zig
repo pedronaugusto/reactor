@@ -220,9 +220,20 @@ pub fn lookup(io: Io, name: HostName, port: u16, family: ?net.IpAddress.Family, 
     return lookupNamed(io, name, port, family, out, &canonical);
 }
 
+/// What the machine answers itself is asked of no name server: an address
+/// written as the name, a name the hosts file has, and `localhost`.
 pub fn lookupNamed(io: Io, name: HostName, port: u16, family: ?net.IpAddress.Family, out: []net.IpAddress, canonical: *Name) Error!usize {
-    if (try hosts(io, name.bytes, port, family, out[0..@min(64, out.len)], canonical)) |n| {
-        try order.sort(io, out[0..n]);
+    aegis.assert.invariant(out.len != 0, "out.len != 0");
+    if (literal(name.bytes, port)) |address| {
+        if (family) |f| if (address != f) return error.UnknownHostName;
+        out[0] = address;
+        canonical.* = .of(name.bytes);
+        return 1;
+    }
+    const own = out[0..@min(64, out.len)];
+    const found = (try hosts(io, name.bytes, port, family, own, canonical)) orelse localhost(name.bytes, port, family, own, canonical);
+    if (found) |n| {
+        try order.sort(io, own[0..n]);
         return n;
     }
     const config = try Config.read(io);
@@ -297,6 +308,31 @@ fn candidateIn(buffer: *[HostName.max_len]u8, bare: []const u8, domain: []const 
         error.NameTooLong, error.InvalidHostName => return null,
     };
     return full;
+}
+
+/// `host` as an address, IPv6 brackets allowed, or null when it is a name.
+pub fn literal(host: []const u8, port: u16) ?net.IpAddress {
+    const bare = if (host.len >= 2 and host[0] == '[' and host[host.len - 1] == ']') host[1 .. host.len - 1] else host;
+    return addressOf(bare, port);
+}
+
+/// The loopback addresses `localhost` and every name under it stand for,
+/// whatever a name server says of them (RFC 6761, 6.3); null for any other
+/// name.
+fn localhost(name: []const u8, port: u16, family: ?net.IpAddress.Family, out: []net.IpAddress, canonical: *Name) ?usize {
+    const top = "localhost";
+    const bare = std.mem.trimEnd(u8, name, ".");
+    if (!std.ascii.endsWithIgnoreCase(bare, top)) return null;
+    if (bare.len != top.len and bare[bare.len - top.len - 1] != '.') return null;
+    var n: usize = 0;
+    for ([_]net.IpAddress{ .{ .ip6 = .loopback(port) }, .{ .ip4 = .loopback(port) } }) |address| {
+        if (family) |f| if (address != f) continue;
+        if (n == out.len) break;
+        out[n] = address;
+        n += 1;
+    }
+    canonical.* = .of(top);
+    return n;
 }
 
 /// The address a configuration line writes, at `port`; null for text that

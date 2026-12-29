@@ -138,7 +138,4 @@ fn mapLookup(err: HostName.LookupError) Error {
 }
 
 /// `host` as an address, IPv6 brackets allowed, or null when it is a name.
-pub fn literal(host: []const u8, port: u16) ?IpAddress {
-    const bare = if (host.len >= 2 and host[0] == '[' and host[host.len - 1] == ']') host[1 .. host.len - 1] else host;
-    return IpAddress.parse(bare, port) catch null;
-}
+pub const literal = stub.literal;
