@@ -427,7 +427,7 @@ fn batched(io: Io, set: []const Waitable, deadline: Io.Timeout) WaitError!?usize
                 return i;
             }
         }
-        return try once(io, set, poll.look);
+        return once(io, set, poll.look);
     }
 }
 
