@@ -329,6 +329,9 @@ pub const UringState = struct {
     zero_copy: bool = false,
     fixed_buffer: ?u16 = null,
     timed_out: bool = false,
+    /// The deadline is a timer of its own, the kernel having refused the one
+    /// linked to the operation.
+    timed_alone: bool = false,
     timespec: std.os.linux.kernel_timespec = undefined,
     primary: std.os.linux.io_uring_cqe = undefined,
 

@@ -890,10 +890,10 @@ const Unfound = struct {
         };
     }
 
-    fn answer(loop: *Loop, data: u64, tag: Uring.Tag) void {
+    fn answer(loop: *Loop, data: u64, tag: Uring.Tag, err: std.os.linux.E) void {
         var key: Uring.Key = @bitCast(data);
         key.tag = tag;
-        loop.backend.io_uring.complete(.{ .user_data = @bitCast(key), .res = -@as(i32, @backingInt(std.os.linux.E.NOENT)), .flags = 0 }, Refused{});
+        loop.backend.io_uring.complete(.{ .user_data = @bitCast(key), .res = -@as(i32, @backingInt(err)), .flags = 0 }, Refused{});
     }
 
     /// The next operation completed, for which the loop runs ten seconds at most.
@@ -923,7 +923,7 @@ test "a cancel the kernel finds nothing for is asked for again while its operati
     // As a cancel leaves it whose request the kernel answered with nothing found.
     read.backend.state.canceled = true;
     const asked = read.backend.state.uring.key;
-    Unfound.answer(&loop, asked, .ignore);
+    Unfound.answer(&loop, asked, .ignore, .NOENT);
     try testing.expectEqual(&read, try Unfound.one(&loop));
     try testing.expectError(error.Canceled, read.backend.result.io);
 
@@ -931,7 +931,7 @@ test "a cancel the kernel finds nothing for is asked for again while its operati
     const ring = loop.backend.io_uring;
     const stale = ring.targets.stale;
     const queued = ring.ring.sq_ready();
-    Unfound.answer(&loop, asked, .ignore);
+    Unfound.answer(&loop, asked, .ignore, .NOENT);
     try testing.expectEqual(queued, ring.ring.sq_ready());
     try testing.expectEqual(stale, ring.targets.stale);
 }
@@ -999,6 +999,37 @@ test "an abort or a close submitted with a connect that waits for a full backlog
     }
 }
 
+test "a connect whose linked deadline the kernel refused has it all the same, and ends without it" {
+    if (builtin.target.os.tag != .linux or !supported) return error.SkipZigTest;
+    var full: Full = undefined;
+    try full.start();
+    defer full.stop();
+    // The deadline comes, or a cancel does long before it.
+    for ([_]i64{ 50, 3_600_000 }) |after_ms| {
+        var loop: Unfound.Loop = undefined;
+        try Unfound.start(&loop);
+        defer loop.deinit();
+        const fd = try Full.socket();
+        defer closeAll(&.{fd});
+        var connect: Unfound.Loop.Op = .{ .backend = .{ .kind = .{ .connect = .{ .socket = fd, .address = .{ .unix = &full.address } } } } };
+        try loop.submit(&connect);
+        try testing.expectEqual(@as(u32, 0), try loop.run(.nowait));
+        // As a submission leaves it that the kernel cut between the two.
+        const at = Io.Clock.Timestamp.now(Full.sys, .awake).addDuration(.{ .raw = .fromMilliseconds(after_ms), .clock = .awake });
+        const ownership = &connect.backend.state.uring;
+        connect.backend.linked = .of(at);
+        ownership.timespec = .{ .sec = @intCast(@divTrunc(at.raw.nanoseconds, std.time.ns_per_s)), .nsec = @intCast(@mod(at.raw.nanoseconds, std.time.ns_per_s)) };
+        ownership.timeout_pending = true;
+        Unfound.answer(&loop, ownership.key, .auxiliary, .INVAL);
+        try testing.expect(ownership.timeout_pending);
+        const deadline_comes = after_ms == 50;
+        if (!deadline_comes) loop.cancel(&connect);
+        try testing.expectEqual(&connect, try Unfound.one(&loop));
+        try testing.expectError(error.Canceled, connect.backend.result.connect);
+        try testing.expectEqual(deadline_comes, ownership.timed_out);
+    }
+}
+
 test "a connect whose deadline the kernel found nothing to end at ends all the same" {
     if (builtin.target.os.tag != .linux or !supported) return error.SkipZigTest;
     var full: Full = undefined;
@@ -1015,7 +1046,7 @@ test "a connect whose deadline the kernel found nothing to end at ends all the s
     connect.backend.linked = .of(Io.Clock.Timestamp.now(Full.sys, .awake).addDuration(.{ .raw = .fromSeconds(3600), .clock = .awake }));
     try loop.submit(&connect);
     try testing.expectEqual(@as(u32, 0), try loop.run(.nowait));
-    Unfound.answer(&loop, connect.backend.state.uring.key, .auxiliary);
+    Unfound.answer(&loop, connect.backend.state.uring.key, .auxiliary, .NOENT);
     try testing.expectEqual(&connect, try Unfound.one(&loop));
     try testing.expectError(error.Canceled, connect.backend.result.connect);
     try testing.expect(connect.backend.state.uring.timed_out);

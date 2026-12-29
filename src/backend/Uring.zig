@@ -575,13 +575,8 @@ fn queue(u: *Uring, o: *op.Op) error{SystemResources}!void {
             o.state.storage.scratch = .{ .io_uring = .{ .timespec = undefined } };
             const ts = &o.state.storage.scratch.io_uring.timespec;
             ts.* = timespecOf(kernel_time.of(deadline.raw));
-            const clock_flag: u32 = switch (deadline.clock) {
-                .real => linux.IORING_TIMEOUT_REALTIME,
-                .boot => linux.IORING_TIMEOUT_BOOTTIME,
-                else => 0,
-            };
             const sqe = u.entry();
-            sqe.prep_timeout(ts, 0, linux.IORING_TIMEOUT_ABS | clock_flag);
+            sqe.prep_timeout(ts, 0, deadlineOn(deadline.clock));
             sqe.user_data = ud;
         },
         .wait => |w| {
@@ -607,14 +602,32 @@ fn queue(u: *Uring, o: *op.Op) error{SystemResources}!void {
         o.state.uring.timespec = timespecOf(at.at);
         o.state.uring.timeout_pending = true;
         const sqe = u.entry();
-        sqe.prep_link_timeout(&o.state.uring.timespec, linux.IORING_TIMEOUT_ABS | @as(u32, switch (at.clock) {
-            .real => linux.IORING_TIMEOUT_REALTIME,
-            .boot => linux.IORING_TIMEOUT_BOOTTIME,
-            else => 0,
-        }));
+        sqe.prep_link_timeout(&o.state.uring.timespec, deadlineOn(at.clock));
         sqe.user_data = Key.retagged(ud, .auxiliary);
     }
     u.active += 1;
+}
+
+/// A timeout's flags for a time on `clock`.
+fn deadlineOn(clock: Io.Clock) u32 {
+    return linux.IORING_TIMEOUT_ABS | @as(u32, switch (clock) {
+        .real => linux.IORING_TIMEOUT_REALTIME,
+        .boot => linux.IORING_TIMEOUT_BOOTTIME,
+        else => 0,
+    });
+}
+
+/// The deadline of `o` as a timer of its own. The kernel took the operation
+/// alone and refused its linked timeout, as when memory for the second
+/// request was short: a linked timeout that follows nothing is invalid. The
+/// timer ends nothing by itself; its completion asks for the operation's end.
+fn timeAlone(u: *Uring, o: *op.Op) void {
+    const ownership = &o.state.uring;
+    ownership.timed_alone = true;
+    ownership.timeout_pending = true;
+    const sqe = u.entry();
+    sqe.prep_timeout(&ownership.timespec, 0, deadlineOn(o.linked.clock));
+    sqe.user_data = Key.retagged(ownership.key, .auxiliary);
 }
 
 fn reserveEntries(u: *Uring, count: u32) void {
@@ -1039,12 +1052,20 @@ pub fn complete(u: *Uring, cqe: linux.io_uring_cqe, sink: anytype) void {
                 return sink.notified();
             }
             const o = u.opOf(ud) orelse return;
-            o.state.uring.timeout_pending = false;
+            const ownership = &o.state.uring;
+            ownership.timeout_pending = false;
             // The deadline came. The kernel's own cancel at it answers in
             // the timeout's place when it did not end the operation.
             switch (cqe.err()) {
-                .TIME, .NOENT, .ALREADY => o.state.uring.timed_out = true,
-                else => {},
+                .TIME, .NOENT, .ALREADY => if (!ownership.timed_alone) {
+                    ownership.timed_out = true;
+                } else if (!ownership.primary_done) {
+                    ownership.timed_out = true;
+                    u.requestCancel(ownership.key);
+                },
+                // The operation ended first.
+                .SUCCESS, .CANCELED => {},
+                else => if (!ownership.primary_done and !ownership.timed_alone) return u.timeAlone(o),
             }
             u.cancelAnswered(ud, cqe.err());
             u.settle(o, sink);
@@ -1116,7 +1137,12 @@ fn opOf(u: *Uring, data: u64) ?*op.Op {
 
 fn settle(u: *Uring, o: *op.Op, sink: anytype) void {
     const ownership = &o.state.uring;
-    if (!ownership.ready()) return;
+    if (!ownership.ready()) {
+        // A linked timeout ends with its operation; a timer of its own is
+        // taken back.
+        if (ownership.timed_alone and ownership.primary_done and ownership.timeout_pending) u.requestCancel(Key.retagged(ownership.key, .auxiliary));
+        return;
+    }
     // Every completion of it has come: its key names nothing from here.
     u.release(ownership.key);
     const primary = ownership.primary;

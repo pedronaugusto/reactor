@@ -32,6 +32,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On io_uring a read, a write or a sync of a file whose cancel or deadline interrupts it in a kernel worker, as on a network file system, reports that, not `error.Unexpected`.
 - `Loop.wake` ends the next `Loop.run` on io_uring also when a submission that found the ring short of room took the wake in, and `Loop.nextTimeout` is zero until then.
 - On io_uring a close or an abort of a descriptor ends the operations on it that the kernel is moving between its queues as they come, a connect to a Unix socket with a full backlog among them.
+- A connect under a deadline on io_uring keeps it when the kernel, short of memory, takes the connect without the timeout linked to it.
 
 ## [0.12.0] - 2026-12-28
 
