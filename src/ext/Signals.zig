@@ -109,13 +109,18 @@ pub fn start(io: Io, which: []const Signal) StartError!Signals {
 }
 
 /// Stops listening; a signal no listener wants any more gets its previous
-/// handler back.
+/// handler back. A signal that arrives meanwhile reaches this listener or that
+/// handler. What was delivered here and not taken by `next` is let go of.
 pub fn stop(s: *Signals, io: Io) void {
     const l = s.listener;
     {
         var held = registry.acquireUncancelable(system());
         defer held.deinit(system());
+        // The previous handler first, while this listener is still told: from
+        // here on a signal is the previous one's, or was this listener's.
         var it = l.wanted.iterator();
+        if (!is_windows) while (it.next()) |sig| if (count(sig) == 1) restore(held.value(), sig);
+        it = l.wanted.iterator();
         while (it.next()) |sig| {
             for (&table[@backingInt(sig)]) |*slot| if (slot.load(.acquire) == Slot.of(l)) slot.store(.none, .seq_cst);
         }
@@ -123,8 +128,7 @@ pub fn stop(s: *Signals, io: Io) void {
         // Sequentially consistent with the handler's count and load, so that
         // either it saw the slot empty or this sees it counted.
         while (!in_handler.load(.seq_cst).eql(.fromRaw(0))) std.atomic.spinLoopHint();
-        it = l.wanted.iterator();
-        while (it.next()) |sig| if (count(sig) == 0) uninstall(held.value(), sig);
+        if (is_windows) releaseConsole(held.value());
     }
     // Keep the record reserved while the close may yield.
     l.notify.close(io);
@@ -315,21 +319,22 @@ fn install(r: *Registry, s: Signal) void {
     posix.sigaction(number(s).?, &action, &r.previous[@backingInt(s)]);
 }
 
-fn uninstall(r: *Registry, s: Signal) void {
-    if (is_windows) {
-        for (std.enums.values(Signal)) |other| if (count(other) != 0) return;
-        // One handler serves every event: out already, for another of the
-        // signals the last listener wanted.
-        if (!r.console_handler) return;
-        // A handler that stays in the system's call may hold the system's
-        // list of handlers, and taking it out would wait for it. With no
-        // listener left it handles nothing, as if it were out.
-        if (ending.raised(.acquire)) return;
-        _ = win32.SetConsoleCtrlHandler(consoleHandler, .FALSE);
-        r.console_handler = false;
-        return;
-    }
+/// POSIX: `s` goes to the handler it had before the first listener.
+fn restore(r: *Registry, s: Signal) void {
     posix.sigaction(number(s).?, &r.previous[@backingInt(s)], null);
+}
+
+/// Windows: takes the console's handler out once no listener is left; one
+/// handler serves every event.
+fn releaseConsole(r: *Registry) void {
+    for (std.enums.values(Signal)) |s| if (count(s) != 0) return;
+    if (!r.console_handler) return;
+    // A handler that stays in the system's call may hold the system's
+    // list of handlers, and taking it out would wait for it. With no
+    // listener left it handles nothing, as if it were out.
+    if (ending.raised(.acquire)) return;
+    _ = win32.SetConsoleCtrlHandler(consoleHandler, .FALSE);
+    r.console_handler = false;
 }
 
 fn handler(sig: posix.SIG) callconv(.c) void {
@@ -350,7 +355,20 @@ fn handler(sig: posix.SIG) callconv(.c) void {
         .CHLD => .child,
         else => return,
     };
-    _ = deliver(s);
+    if (!deliver(s)) passOn(sig);
+}
+
+/// A signal whose handler ran as the last listener left: it goes to the
+/// handler put back meanwhile, or the system's default, as this one returns,
+/// until when the signal is held back. Not where this one is still in place,
+/// put there again by a handler that found it there, which would have it back
+/// for ever.
+fn passOn(sig: posix.SIG) void {
+    var in_place: posix.Sigaction = undefined;
+    posix.sigaction(sig, null, &in_place);
+    const this: @TypeOf(in_place.handler.handler) = handler;
+    if (in_place.handler.handler == this) return;
+    posix.raise(sig) catch aegis.assert.never("a signal the system has just delivered is one it takes");
 }
 
 fn consoleHandler(kind: windows.DWORD) callconv(.winapi) windows.BOOL {
@@ -373,6 +391,32 @@ fn consoleHandler(kind: windows.DWORD) callconv(.winapi) windows.BOOL {
     // nothing, while the listener acts.
     while (stays) win32.Sleep(win32.infinite);
     return if (told) .TRUE else .FALSE;
+}
+
+test "a signal whose handler finds no listener left goes to the handler put back" {
+    if (is_windows) return error.SkipZigTest;
+    const io = std.testing.io;
+    const Previous = struct {
+        var seen: std.atomic.Value(u32) = .init(0);
+        fn see(_: posix.SIG) callconv(.c) void {
+            _ = seen.fetchAdd(1, .monotonic);
+        }
+    };
+    const previous: posix.Sigaction = .{ .handler = .{ .handler = Previous.see }, .mask = posix.sigemptyset(), .flags = 0 };
+    var before: posix.Sigaction = undefined;
+    posix.sigaction(.USR1, &previous, &before);
+    defer posix.sigaction(.USR1, &before, null);
+    var s = try start(io, &.{.user1});
+    try posix.raise(.USR1);
+    try std.testing.expectEqual(Signal.user1, try s.next(io, .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } }));
+    try std.testing.expectEqual(0, Previous.seen.load(.monotonic));
+    s.stop(io);
+    // The handler runs late: it was called before `stop`, and looks for its
+    // listener after.
+    handler(.USR1);
+    try std.testing.expectEqual(1, Previous.seen.load(.monotonic));
+    try posix.raise(.USR1);
+    try std.testing.expectEqual(2, Previous.seen.load(.monotonic));
 }
 
 test "Windows: a console's close keeps the process while its listener acts, and the listener stops meanwhile" {
