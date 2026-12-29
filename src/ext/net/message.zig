@@ -51,7 +51,9 @@ pub const Receive = struct {
 /// One receive: data into `data`, control data into `control`, waiting
 /// until the socket has something or the timeout passes. `data_len` 0 is the
 /// end of the stream when `data` had room. At most `max_pieces` of `data`
-/// are filled. A cancelation point whether or not it waits.
+/// are filled. A descriptor that comes in `control` is closed when a child
+/// starts another program, but on Darwin, which cannot be asked for it: set
+/// `FD_CLOEXEC` there. A cancelation point whether or not it waits.
 pub const receive = if (is_windows) @compileError("socket messages are POSIX's") else receivePosix;
 
 /// One send: as much of `data` as the socket takes, with `control` going

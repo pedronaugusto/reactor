@@ -40,6 +40,10 @@ pub const Received = struct {
 /// its sockets say so themselves (`SO_NOSIGPIPE`).
 const no_signal: u32 = if (@hasDecl(posix.MSG, "NOSIGNAL")) posix.MSG.NOSIGNAL else 0;
 
+/// A descriptor that comes with a message is closed at an exec, where the
+/// flag exists; Darwin has none.
+const close_on_exec: u32 = if (@hasDecl(posix.MSG, "CMSG_CLOEXEC")) posix.MSG.CMSG_CLOEXEC else 0;
+
 /// What one `recvmsg` takes now; null when nothing is there.
 pub fn receive(socket: posix.socket_t, data: []const []u8, control: []u8) Error!?Received {
     var iovecs: [max_pieces]posix.iovec = undefined;
@@ -54,7 +58,7 @@ pub fn receive(socket: posix.socket_t, data: []const []u8, control: []u8) Error!
         .flags = 0,
     };
     while (true) {
-        const rc = posix.system.recvmsg(socket, &msg, posix.MSG.DONTWAIT);
+        const rc = posix.system.recvmsg(socket, &msg, posix.MSG.DONTWAIT | close_on_exec);
         switch (posix.errno(rc)) {
             .SUCCESS => return .{
                 .data_len = @intCast(rc),

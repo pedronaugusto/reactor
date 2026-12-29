@@ -72,6 +72,13 @@ fn passesData(io: Io) !void {
     try testing.expectEqual(@as(c_int, posix.SOL.SOCKET), @as(c_int, @intCast(room.header.level)));
     defer _ = posix.system.close(room.fd);
 
+    // A child started from here does not get it, where the system can say so
+    // as it comes.
+    if (@hasDecl(posix.MSG, "CMSG_CLOEXEC")) {
+        const flags = posix.system.fcntl(room.fd, posix.F.GETFD, @as(usize, 0));
+        try testing.expectEqual(posix.E.SUCCESS, posix.errno(flags));
+        try testing.expect(flags & posix.FD_CLOEXEC != 0);
+    }
     // The descriptor that came is the pipe's write end.
     try testing.expectEqual(@as(isize, 1), @as(isize, @bitCast(posix.system.write(room.fd, "x", 1))));
     var byte: [1]u8 = undefined;
