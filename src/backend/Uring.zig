@@ -997,8 +997,10 @@ pub fn complete(u: *Uring, cqe: linux.io_uring_cqe, sink: anytype) void {
             u.settle(o, sink);
         },
         .batch => {
-            const token = (u.batchOf(ud) orelse return).token;
+            const batched = u.batchOf(ud) orelse return;
+            const token = batched.token;
             u.active -= 1;
+            if (batched.canceled and results.stopped(cqe.err())) return sink.completePending(token, .canceled);
             sink.completePending(token, results.ofPending(token.pending().tag, cqe));
         },
         .batch_ready => {
@@ -1078,8 +1080,7 @@ fn settle(u: *Uring, o: *op.Op, sink: anytype) void {
         }
     }
     u.active -= 1;
-    // A connect interrupted in a kernel worker says so (`results.of`).
-    if (ownership.timed_out and (primary.err() == .CANCELED or (o.kind == .connect and primary.err() == .INTR))) o.state.canceled = true;
+    if (ownership.timed_out and results.stopped(primary.err())) o.state.canceled = true;
     o.result = results.of(o, primary);
     sink.complete(o);
 }

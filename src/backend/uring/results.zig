@@ -20,18 +20,25 @@ fn unexpected(e: E) error{Unexpected} {
     return posix.unexpectedErrno(e);
 }
 
+/// Whether an operation ended with nothing done because something ended it:
+/// the kernel canceled it where it waited, or interrupted the kernel worker
+/// it ran in, whose call then answers as any a signal interrupts (a read, a
+/// write or a sync of a file on a network file system, a connect to a Unix
+/// socket whose listener has a full backlog).
+pub fn stopped(e: E) bool {
+    return e == .CANCELED or e == .INTR;
+}
+
 /// The result of a completed operation.
 pub fn of(o: *op.Op, cqe: linux.io_uring_cqe) op.Result {
     const e = cqe.err();
-    const canceled = e == .CANCELED;
-    const ours = canceled and o.state.canceled;
+    const ended = stopped(e);
+    const ours = ended and o.state.canceled;
     return switch (o.kind) {
         .raw => .{ .raw = if (ours) error.Canceled else .{ .uring = cqe.res } },
         .io => |operation| .{ .io = if (ours) error.Canceled else io(o, operation, cqe) },
-        .accept => .{ .accept = if (ours) error.Canceled else if (canceled) error.SocketNotListening else accept(o, cqe) },
-        // A cancel interrupts a connect that waits in a kernel worker: one to
-        // a Unix socket whose listener has a full backlog.
-        .connect => .{ .connect = if (ours or (e == .INTR and o.state.canceled)) error.Canceled else if (canceled) error.ConnectionResetByPeer else if (e == .SUCCESS) {} else connect(e) },
+        .accept => .{ .accept = if (ours) error.Canceled else if (ended) error.SocketNotListening else accept(o, cqe) },
+        .connect => .{ .connect = if (ours) error.Canceled else if (ended) error.ConnectionResetByPeer else if (e == .SUCCESS) {} else connect(e) },
         .read_at => .{ .read_at = if (ours) error.Canceled else if (e == .SUCCESS) @intCast(cqe.res) else readAt(e) },
         .write_at => .{ .write_at = if (ours) error.Canceled else if (e == .SUCCESS) @intCast(cqe.res) else writeAt(e) },
         .sync => .{ .sync = if (ours) error.Canceled else if (e == .SUCCESS) {} else sync(e) },
@@ -42,7 +49,7 @@ pub fn of(o: *op.Op, cqe: linux.io_uring_cqe) op.Result {
             else => error.Canceled,
         } },
         // A descriptor that is not open is ready, as a poll says: the call reports it.
-        .wait => .{ .wait = if (canceled) error.Canceled else if (cqe.res >= 0 or e == .BADF) {} else error.Unexpected },
+        .wait => .{ .wait = if (e == .CANCELED) error.Canceled else if (cqe.res >= 0 or e == .BADF) {} else error.Unexpected },
     };
 }
 
@@ -65,8 +72,8 @@ pub fn ofPending(tag: Io.Operation.Tag, cqe: linux.io_uring_cqe) pending.Outcome
 fn io(o: *op.Op, operation: Io.Operation, cqe: linux.io_uring_cqe) Io.Operation.Result {
     const e = cqe.err();
     const n: usize = if (cqe.res >= 0) @intCast(cqe.res) else 0;
-    // Cancelled though nobody here asked: its descriptor was closed.
-    const closed = e == .CANCELED;
+    // Ended though nobody here asked: its descriptor was closed.
+    const closed = stopped(e);
     return switch (operation) {
         .file_read_streaming => .{ .file_read_streaming = if (e == .SUCCESS) (if (n == 0) error.EndOfStream else n) else if (e == .INTR) 0 else if (closed) error.SocketUnconnected else fileRead(e) },
         .file_write_streaming => .{ .file_write_streaming = if (e == .SUCCESS) n else if (e == .INTR) 0 else if (closed) error.BrokenPipe else fileWrite(e) },

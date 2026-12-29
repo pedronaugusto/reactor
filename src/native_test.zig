@@ -1103,6 +1103,28 @@ test "native: SQPOLL close leaves what is queued after the published entries unp
     }
 }
 
+test "native: an operation a cancel interrupted in a kernel worker is canceled, and one nobody canceled is not" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    const Op = @import("backend/op.zig").Op;
+    const results = @import("backend/uring/results.zig");
+    var buffer: [1]u8 = undefined;
+    const interrupted: linux.io_uring_cqe = .{ .user_data = 0, .res = -@as(i32, @backingInt(linux.E.INTR)), .flags = 0 };
+    var read: Op = .{ .kind = .{ .read_at = .{ .file = 0, .buffer = &buffer, .offset = 0 } }, .state = .{ .canceled = true } };
+    try testing.expectError(error.Canceled, results.of(&read, interrupted).read_at);
+    var write: Op = .{ .kind = .{ .write_at = .{ .file = 0, .bytes = &buffer, .offset = 0 } }, .state = .{ .canceled = true } };
+    try testing.expectError(error.Canceled, results.of(&write, interrupted).write_at);
+    var sync: Op = .{ .kind = .{ .sync = 0 }, .state = .{ .canceled = true } };
+    try testing.expectError(error.Canceled, results.of(&sync, interrupted).sync);
+    var raw: UringRequest = undefined;
+    var pieces: Op = .{ .kind = .{ .raw = .{ .uring = &raw } }, .state = .{ .canceled = true } };
+    try testing.expectError(error.Canceled, results.of(&pieces, interrupted).raw);
+    const data = [_][]u8{&buffer};
+    var streaming: Op = .{ .kind = .{ .io = .{ .file_read_streaming = .{ .file = .{ .handle = 0, .flags = .{ .nonblocking = false } }, .data = &data } } } };
+    try testing.expectEqual(@as(usize, 0), try (try results.of(&streaming, interrupted).io).file_read_streaming);
+    streaming.state.canceled = true;
+    try testing.expectError(error.Canceled, results.of(&streaming, interrupted).io);
+}
+
 noinline fn shallowAfterDeep(io: Io, duration: Io.Duration) !u8 {
     var address: usize = 0;
     try testing.expectEqual(@as(u8, 73), try deepLive(io, &address));
