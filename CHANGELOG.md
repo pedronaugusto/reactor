@@ -40,6 +40,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On a libc target a lookup of an address with the other family asked for, `127.0.0.1` with `.ip6`, is `UnknownHostName` where libc answers `EAI_ADDRFAMILY`, as it is elsewhere.
 - `net.resolve` gives at most `net.max_addresses` addresses on every `Io`, however many it is given room for.
 - On a target without libc a name in a DNS reply is followed through at most 127 compression pointers, one for each label a name can have. A reply with more is no usable answer.
+- On Windows `net.connectUnix` with a path a socket address does not hold, 108 bytes or more, is `error.NameTooLong`, and `net.unixPathFits` says that it does not fit, as on POSIX.
 
 ## [0.12.0] - 2026-12-28
 

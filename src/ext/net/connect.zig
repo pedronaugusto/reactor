@@ -147,8 +147,8 @@ pub const UnixError = net.UnixAddress.ConnectError || error{NameTooLong};
 /// std's `UnixAddress.listen` must not be given one. std's own limit,
 /// `UnixAddress.max_len`, is Linux's 108 on every POSIX system, where macOS
 /// and the BSDs hold 104, and it copies a path between the two past the
-/// address. On Windows every path fits, where the system takes the path
-/// itself.
+/// address. On Windows the address holds 108 too, and a connect to a longer
+/// path, which std's listen takes there, is refused.
 pub const unixPathFits = system.unixPathFits;
 
 /// A Unix stream socket connected to `address` on any `Io`, its errors

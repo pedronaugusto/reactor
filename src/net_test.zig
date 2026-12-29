@@ -954,15 +954,15 @@ test "unixPathFits takes the longest path a socket address holds with the zero t
     const room = @typeInfo(@FieldType(std.posix.sockaddr.un, "path")).array.len;
     const path: [room]u8 = @splat('a');
     try testing.expect(net.unixPathFits(path[0 .. room - 1]));
-    // Windows is given the path itself, and no address to fit.
-    try testing.expectEqual(builtin.target.os.tag == .windows, net.unixPathFits(&path));
+    try testing.expect(!net.unixPathFits(&path));
 }
 
 test "connectUnix names a path past the system's socket address NameTooLong before std copies it, on Threaded too" {
-    if (!Io.net.has_unix_sockets or builtin.target.os.tag == .windows) return error.SkipZigTest;
+    if (!Io.net.has_unix_sockets) return error.SkipZigTest;
     const io = testing.io;
     const room = @typeInfo(@FieldType(std.posix.sockaddr.un, "path")).array.len;
-    // std's limit is Linux's 108 everywhere; macOS and the BSDs hold 104.
+    // std's limit is Linux's 108 on every POSIX system, where macOS and the
+    // BSDs hold 104, and the system's longest path on Windows, which holds 108.
     const long: [room]u8 = @splat('a');
     try testing.expectError(error.NameTooLong, net.connectUnix(io, &try Io.net.UnixAddress.init(&long)));
     const over: [Io.net.UnixAddress.max_len]u8 = @splat('a');

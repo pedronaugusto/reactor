@@ -205,10 +205,9 @@ pub const OpenUnixError = OpenError || error{FileNotFound};
 
 /// Whether `path` fits a socket address with the zero that ends it. std's
 /// `UnixAddress.max_len` is Linux's 108 on every POSIX system, where macOS
-/// and the BSDs hold 104. On Windows AFD takes the path itself, the socket
-/// address only informational.
+/// and the BSDs hold 104; on Windows it is the longest path the system opens,
+/// where Winsock's address, which a connect takes, holds 108.
 pub fn unixPathFits(path: []const u8) bool {
-    if (is_windows) return true;
     return path.len < @typeInfo(@FieldType(posix.sockaddr.un, "path")).array.len;
 }
 
