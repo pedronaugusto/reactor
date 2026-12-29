@@ -483,6 +483,41 @@ test "an absolute name, with the root's trailing dot, is found in a hosts file a
     try testing.expectEqual(@as(?usize, null), try stub.hostsIn(&reader, "example.", 80, null, &out, &canonical));
 }
 
+/// `text` in a file, read through a buffer of `buffer.len` bytes, so that a line
+/// longer than it is one too long.
+fn inFile(io: Io, dir: Io.Dir, text: []const u8, buffer: []u8) !Io.File.Reader {
+    try dir.writeFile(io, .{ .sub_path = "lines", .data = text });
+    const file = try dir.openFile(io, "lines", .{});
+    return file.reader(io, buffer);
+}
+
+test "a line too long to read is passed over, in a hosts file and a resolv.conf, and the lines around it count" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const long: [300]u8 = @splat('#');
+    var buffer: [64]u8 = undefined;
+    var canonical: stub.Name = .{};
+    var out: [2]Io.net.IpAddress = undefined;
+    {
+        var reader = try inFile(io, tmp.dir, "192.0.2.4 here\n" ++ long ++ "\n192.0.2.5 here\n", &buffer);
+        defer reader.file.close(io);
+        try testing.expectEqual(@as(?usize, 2), try stub.hostsIn(&reader.interface, "here", 80, null, &out, &canonical));
+    }
+    // The last line, with no newline to end it.
+    {
+        var reader = try inFile(io, tmp.dir, "192.0.2.4 here\n" ++ long, &buffer);
+        defer reader.file.close(io);
+        try testing.expectEqual(@as(?usize, 1), try stub.hostsIn(&reader.interface, "here", 80, null, &out, &canonical));
+    }
+    {
+        var reader = try inFile(io, tmp.dir, "nameserver 192.0.2.4\n" ++ long ++ "\nnameserver 192.0.2.5\n", &buffer);
+        defer reader.file.close(io);
+        const config: stub.Config = try .readFrom(&reader.interface);
+        try testing.expectEqual(2, config.server_count);
+    }
+}
+
 test "a hosts line whose first name is no host name answers for its aliases, with no canonical name" {
     var reader: Io.Reader = .fixed("192.0.2.4 build_box build\n");
     var canonical: stub.Name = .{};

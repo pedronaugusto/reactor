@@ -40,7 +40,8 @@ pub const Error = error{
     NoAddressReturned,
     /// `/etc/hosts` or `/etc/resolv.conf` is there but could not be read.
     DetectingNetworkConfigurationFailed,
-    /// A resolv.conf line too long to read.
+    /// std's own lookup could not read resolv.conf; reactor's own says
+    /// `DetectingNetworkConfigurationFailed`.
     ResolvConfParseFailed,
     /// Memory or descriptors ran out.
     SystemResources,

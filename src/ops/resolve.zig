@@ -12,10 +12,9 @@ const timed = @import("timeout.zig");
 /// exist or has no record of the family (`UnknownHostName`); no server gave a usable
 /// answer (`NameServerFailure`); an answer whose chain ends at no address
 /// (`NoAddressReturned`); `/etc/hosts` or `/etc/resolv.conf` there but unreadable
-/// (`DetectingNetworkConfigurationFailed`), a resolv.conf line too long to read
-/// (`ResolvConfParseFailed`); a reply, or a name, that is no DNS message
-/// (`InvalidPacket`).
-pub const Error = error{ UnknownHostName, NameServerFailure, NoAddressReturned, DetectingNetworkConfigurationFailed, ResolvConfParseFailed, InvalidPacket } || Io.Cancelable;
+/// (`DetectingNetworkConfigurationFailed`); a reply, or a name, that is no DNS
+/// message (`InvalidPacket`).
+pub const Error = error{ UnknownHostName, NameServerFailure, NoAddressReturned, DetectingNetworkConfigurationFailed, InvalidPacket } || Io.Cancelable;
 
 /// A canonical name as text: a host name, or empty where the answer's was
 /// none. The addresses found under a name do not depend on how it is spelled.
@@ -128,12 +127,16 @@ pub const Config = struct {
         defer f.close(io);
         var buffer: [4096]u8 = undefined;
         var reader = f.reader(io, &buffer);
-        while (reader.interface.takeDelimiter('\n') catch |err| switch (err) {
-            error.StreamTooLong => return error.ResolvConfParseFailed,
-            error.ReadFailed => return stopped(reader.err, error.DetectingNetworkConfigurationFailed),
-        }) |text| {
-            c.line(text);
-        }
+        return readFrom(&reader.interface) catch |err| switch (err) {
+            error.ReadFailed => stopped(reader.err, error.DetectingNetworkConfigurationFailed),
+        };
+    }
+
+    /// The configuration `reader`'s lines write; the machine's own server
+    /// where they name none.
+    pub fn readFrom(reader: *Io.Reader) error{ReadFailed}!Config {
+        var c: Config = .{};
+        while (try nextLine(reader)) |text| c.line(text);
         if (c.server_count == 0) {
             c.servers[0] = .{ .ip4 = .loopback(53) };
             c.server_count = 1;
@@ -181,6 +184,24 @@ pub const Config = struct {
         }
     }
 };
+
+/// The next line of a hosts file or a resolv.conf, null at its end. A line
+/// longer than the reader's buffer is passed over, as std passes over one in a
+/// hosts file: the others say what they say without it.
+fn nextLine(reader: *Io.Reader) error{ReadFailed}!?[]const u8 {
+    while (true) {
+        return reader.takeDelimiter('\n') catch |err| switch (err) {
+            error.ReadFailed => |e| return e,
+            error.StreamTooLong => {
+                _ = reader.discardDelimiterInclusive('\n') catch |stop| switch (stop) {
+                    error.ReadFailed => |e| return e,
+                    error.EndOfStream => return null,
+                };
+                continue;
+            },
+        };
+    }
+}
 
 /// A file or stream that could not be read or written to its end, by the
 /// error its reader or writer recorded: canceled, or `otherwise`.
@@ -246,7 +267,7 @@ fn worse(a: Error, b: Error) Error {
         fn of(e: Error) u8 {
             return switch (e) {
                 error.Canceled => 6,
-                error.DetectingNetworkConfigurationFailed, error.ResolvConfParseFailed => 5,
+                error.DetectingNetworkConfigurationFailed => 5,
                 error.NameServerFailure => 4,
                 error.InvalidPacket => 3,
                 error.UnknownHostName => 2,
@@ -326,10 +347,7 @@ pub fn absoluteInHosts(io: Io, name: []const u8, port: u16, family: ?net.IpAddre
 pub fn hostsIn(reader: *Io.Reader, name: []const u8, port: u16, family: ?net.IpAddress.Family, out: []net.IpAddress, canonical: *Name) (Error || error{ReadFailed})!?usize {
     const bare = std.mem.trimEnd(u8, name, ".");
     var n: usize = 0;
-    lines: while (reader.takeDelimiter('\n') catch |err| switch (err) {
-        error.ReadFailed => return error.ReadFailed,
-        error.StreamTooLong => return error.DetectingNetworkConfigurationFailed,
-    }) |line| {
+    lines: while (try nextLine(reader)) |line| {
         var words = std.mem.tokenizeAny(u8, line[0 .. std.mem.findScalar(u8, line, '#') orelse line.len], " \t\r");
         const text = words.next() orelse continue;
         const primary = words.next() orelse continue;
