@@ -486,7 +486,9 @@ is busy, so sequential calls reuse one warm thread.
 When a lane cannot grow (the system refuses a thread), the call queues behind
 the calls the lane runs, which hold their threads; a lane running none refuses
 it: a raw call returns `ConcurrencyUnavailable`, and a fixed signature, which
-has no error for it, waits and tries again as it waits for admission.
+has no error for it, waits and tries again as it waits for admission. A call
+the lane refused is the lane's no more: a cancel that comes before it has
+finished only marks it, and its task sees the cancel when it looks.
 
 Admission reserves execution and cancellation together. A queued call has its
 own reservation; completing a call may serve the next queue member without

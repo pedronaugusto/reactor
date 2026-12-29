@@ -27,6 +27,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A descriptor that comes with `net.message.receive` is close-on-exec, on every system but Darwin, which has no such receive.
 - Under `sqpoll` a file closes at once whatever else its loop has queued behind an operation the kernel's thread has yet to take.
 - Under `sqpoll` an operation submitted just as the kernel's thread goes to sleep wakes it.
+- A cancel that reaches a call just as its lane, able to make no thread, refuses it ends the call: `error.Canceled`, at once.
+- A call with no error for a refusal, queued on a lane that then can make no thread, waits for one like any other.
 
 ## [0.12.0] - 2026-12-28
 

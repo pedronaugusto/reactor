@@ -19,6 +19,8 @@ const Task = @import("scheduler/Task.zig");
 const Runtime = @import("Runtime.zig");
 const futex = @import("ops/futex.zig");
 const lane_call = @import("ops/lane_call.zig");
+const Lanes = @import("Lanes.zig");
+const Raised = @import("sync/Raised.zig");
 const blocking = @import("ext/blocking.zig").blocking;
 
 /// The task a window cancels: armed by the task itself, taken once.
@@ -131,6 +133,54 @@ test "a cancel landing after a lane call publishes its hook and before its job i
     defer lane_call.window_for_test.store(null, .release);
     ran.store(false, .release);
     var future = try io.concurrent(callInWindow, .{io});
+    try testing.expectError(error.Canceled, future.await(io));
+    try testing.expect(!ran.load(.acquire));
+    try testing.expectEqual(@as(?*Task, null), armed.load(.acquire));
+}
+
+fn cancelRefused(_: *Lanes, _: *Lanes.Job) void {
+    const t = armed.swap(null, .acq_rel) orelse return;
+    t.requestCancel();
+}
+
+fn callRefused(lanes: *Lanes) Io.Cancelable!void {
+    armed.store(Scheduler.current().?, .release);
+    defer armed.store(null, .release);
+    return lane_call.call(lanes, .general, &untilCanceled, .{});
+}
+
+/// Ends the process of a run whose cancel waits for a thread that never
+/// comes: it spins under the lane's lock, so nothing else can.
+fn endUnlessDone(done: *const Raised) void {
+    for (0..10_000) |_| {
+        if (done.raised(.acquire)) return;
+        testing.io.sleep(.fromMilliseconds(1), .awake) catch return;
+    }
+    std.process.exit(97);
+}
+
+test "a cancel landing after a lane that can make no thread refused a call, and before the call is over, ends it canceled" {
+    if (!supported) return error.SkipZigTest;
+    const runtime = try testing.allocator.create(Runtime);
+    defer testing.allocator.destroy(runtime);
+    runtime.init(testing.allocator, .{ .workers = 1, .max_tasks = 16 }) catch |err| switch (err) {
+        error.BackendUnavailable => return error.SkipZigTest,
+        else => |e| return e,
+    };
+    defer runtime.deinit();
+    const io = runtime.io();
+    const lanes = &runtime.core.lanes;
+    lanes.threaded[@backingInt(Lanes.Lane.general)].concurrent_limit = .nothing;
+    var done: Raised = .{};
+    const guard = try std.Thread.spawn(.{}, endUnlessDone, .{&done});
+    defer {
+        _ = done.raise(.release);
+        guard.join();
+    }
+    Lanes.refused_for_test.store(&cancelRefused, .release);
+    defer Lanes.refused_for_test.store(null, .release);
+    ran.store(false, .release);
+    var future = try io.concurrent(callRefused, .{lanes});
     try testing.expectError(error.Canceled, future.await(io));
     try testing.expect(!ran.load(.acquire));
     try testing.expectEqual(@as(?*Task, null), armed.load(.acquire));

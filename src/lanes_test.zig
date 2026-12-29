@@ -1,6 +1,7 @@
 const std = @import("std");
 const Io = std.Io;
 const testing = std.testing;
+const aegis = @import("aegis");
 const shakedown = @import("shakedown");
 const Lanes = @import("Lanes.zig");
 
@@ -292,6 +293,33 @@ test "admission: a lane that cannot make threads queues behind its running calls
     try testing.expect(refused.finished and refused.job.rejected and refused.job.short and !refused.ran);
     other.retire(&refused.job);
     try testing.expectEqual(@as(u32, 0), other.charged());
+}
+
+/// Submits a call where another was refused and has not finished yet.
+const Behind = struct {
+    var next: aegis.Atomic(?*Lanes.Job) = .init(null);
+    fn submit(lanes: *Lanes, _: *Lanes.Job) void {
+        lanes.submit(next.swap(null, .acq_rel) orelse return);
+    }
+};
+
+test "admission: a call queued behind a refused one, on a lane that can make no thread, is refused for the same reason" {
+    var lanes: Lanes = undefined;
+    try lanes.init(testing.allocator, .{ .owned = .{ .general = 2 } }, .{});
+    defer lanes.deinit(testing.allocator);
+    try lanes.prepare();
+    lanes.threaded[@backingInt(Lanes.Lane.general)].concurrent_limit = .nothing;
+    var first: Observed = .{};
+    var second: Observed = .{};
+    Behind.next.store(&second.job, .release);
+    Lanes.refused_for_test.store(&Behind.submit, .release);
+    defer Lanes.refused_for_test.store(null, .release);
+    lanes.submit(&first.job);
+    for ([_]*Observed{ &first, &second }) |refused| {
+        try testing.expect(refused.finished and refused.job.rejected and refused.job.short and !refused.ran);
+        lanes.retire(&refused.job);
+    }
+    try testing.expectEqual(@as(u32, 0), lanes.stats(.general).running);
 }
 
 /// A task of the test's own on a lane's executor, kept busy until let go:

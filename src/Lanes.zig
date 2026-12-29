@@ -28,6 +28,7 @@
 //! waits and tries again, as it waits for admission.
 const Lanes = @This();
 
+const builtin = @import("builtin");
 const std = @import("std");
 const aegis = @import("aegis");
 const Raised = @import("sync/Raised.zig");
@@ -35,6 +36,11 @@ const assert = aegis.assert.invariant;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const SlotPool = @import("lanes/SlotPool.zig");
+
+/// Tests only: called by `submit` between the executor refusing a job and
+/// the job finishing as rejected, off every lock, where a test lands a cancel
+/// or another call.
+pub var refused_for_test: aegis.Atomic(?*const fn (l: *Lanes, job: *Job) void) = .init(null);
 
 pub const Lane = enum(u2) { sync, lookup, wait, general };
 pub const count = 4;
@@ -93,11 +99,13 @@ pub const Job = struct {
     pending: aegis.Atomic(Holders) = .init(.fromRaw(1)),
     /// Cancelled before it started: `run` never ran.
     dropped: bool = false,
-    /// Under the lane's queue lock: `submit` has handed it to the lane.
+    /// Under the lane's queue lock: the lane has it, queued or started. Not
+    /// before `submit` hands it over, nor once the executor refused it.
     dispatched: bool = false,
-    /// Under the lane's queue lock: cancelled before `submit` handed it to
-    /// the lane (its caller's cancel hook is published first), so the lane
-    /// drops it when it comes.
+    /// Under the lane's queue lock: cancelled while the lane did not have it.
+    /// Before `submit` handed it over (its caller's cancel hook is published
+    /// first) the lane drops it when it comes; one refused finishes as
+    /// rejected all the same, and its caller sees the cancel by itself.
     canceled_early: bool = false,
     /// The executor refused the call; no user code ran.
     rejected: bool = false,
@@ -449,21 +457,17 @@ pub fn submit(l: *Lanes, job: *Job) void {
             job.dropped = true;
             finish(job);
         },
-        .short => {
-            job.short = true;
+        .refused => {
+            if (builtin.is_test) if (refused_for_test.load(.acquire)) |window| window(l, job);
             if (job.control) {
                 job.rejected = true;
                 finish(job);
             } else l.reject(job);
         },
-        .refused => if (job.control) {
-            job.rejected = true;
-            finish(job);
-        } else l.reject(job),
     }
 }
 
-const Dispatch = enum { started, queued, short, refused, dropped };
+const Dispatch = enum { started, queued, refused, dropped };
 
 /// Under the lane's lock: the call starts if a slot is free, else it waits;
 /// one cancelled before it came is dropped.
@@ -475,25 +479,41 @@ fn dispatch(l: *Lanes, job: *Job) Dispatch {
     job.dispatched = true;
     if (job.control) return switch (l.start(job, queue.running)) {
         .started => .started,
-        .short => .short,
-        .refused => .refused,
+        .short, .refused => |why| refused: {
+            takeBack(job, why);
+            break :refused .refused;
+        },
     };
     if (queue.running < l.states[@backingInt(job.lane)].cap) {
         queue.running += 1;
         switch (l.start(job, queue.running)) {
             .started => return .started,
-            .refused => return .refused,
+            .refused => {
+                takeBack(job, .refused);
+                return .refused;
+            },
             // No thread to be had: behind the calls the lane runs, which
             // hold theirs; refused, holding the slot `reject` passes on,
             // when it runs none.
             .short => {
-                if (queue.running == 1) return .short;
+                if (queue.running == 1) {
+                    takeBack(job, .short);
+                    return .refused;
+                }
                 queue.running -= 1;
             },
         }
     }
     queue.push(job);
     return .queued;
+}
+
+/// Under the lane's lock: the executor refused `job`, and until it finishes
+/// as rejected no cancel may look for it there. Its group is empty, and a
+/// lane with no thread has none to run a cancel on.
+fn takeBack(job: *Job, why: Start) void {
+    job.dispatched = false;
+    job.short = why == .short;
 }
 
 /// After execution and cancellation have retired, release their reservation.
@@ -571,7 +591,10 @@ fn next(l: *Lanes, lane: Lane) ?*Job {
     // The slot passes on, so the lane holds the threads it needs already.
     return switch (l.start(job, queue.running)) {
         .started => null,
-        .short, .refused => job,
+        .short, .refused => |why| refused: {
+            takeBack(job, why);
+            break :refused job;
+        },
     };
 }
 
@@ -581,7 +604,8 @@ fn finish(job: *Job) void {
 
 /// From any thread: cancels `job` by std's own mechanism. A call still
 /// queued is dropped without running, and so is one not submitted yet,
-/// when `submit` hands it to the lane.
+/// when `submit` hands it to the lane; one the executor refused is about to
+/// finish as rejected, and is left to.
 pub fn cancel(l: *Lanes, job: *Job) void {
     var held = l.states[@backingInt(job.lane)].queue.acquireUncancelable(system());
     if (held.value().remove(job)) {
