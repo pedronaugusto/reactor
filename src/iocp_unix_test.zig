@@ -13,6 +13,7 @@ const Loop = @import("Loop.zig");
 const supported = @import("Scheduler.zig").supported;
 const sys = @import("sys/windows.zig");
 const sys_socket = @import("sys/socket.zig");
+const cancel = @import("testing/cancel.zig");
 
 const is_windows = builtin.target.os.tag == .windows;
 const Handle = net.Socket.Handle;
@@ -414,6 +415,27 @@ test "a Unix read on a runtime keeps its timeout, its cancel and its place in a 
     try batch.awaitConcurrent(io, .{ .duration = .{ .raw = .fromSeconds(30), .clock = .awake } });
     const ended = batch.next() orelse return error.TestUnexpectedResult;
     try testing.expectEqual(@as(usize, 0), (try ended.result.net_read).data_len);
+}
+
+/// Connects with this task's cancel asked for and not yet reported.
+fn connectCanceled(io: Io, address: *const net.UnixAddress) !void {
+    cancel.requested(io);
+    const stream = try address.connect(io);
+    stream.close(io);
+}
+
+test "a Unix connect on a runtime is a cancelation point, whether or not a server listens" {
+    var r: reactor.Runtime = undefined;
+    try onRuntime(&r);
+    defer r.deinit();
+    const io = r.io();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try testing.allocator.print(".zig-cache/tmp/{s}/s", .{&tmp.sub_path});
+    defer testing.allocator.free(path);
+    const address: net.UnixAddress = try .init(path);
+    var connecting = try io.concurrent(connectCanceled, .{ io, &address });
+    try testing.expectError(error.Canceled, connecting.cancel(io));
 }
 
 fn writeLong(io: Io, stream: net.Stream, bytes: []const u8) anyerror!void {

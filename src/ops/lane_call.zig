@@ -221,9 +221,9 @@ pub fn onWorker(func: anytype, args: anytype) ?ReturnOf(@TypeOf(func)) {
     return result;
 }
 
-/// std's code run on the calling worker: for calls that never block and
-/// never call back into their own `Io`. A cancelation point at entry, which
-/// the task's budget pays for.
+/// std's code, or a call of the system's made here, run on the calling
+/// worker: for calls that never block and never call back into their own
+/// `Io`. A cancelation point at entry, which the task's budget pays for.
 pub fn borrow(func: anytype, args: anytype) ReturnOf(@TypeOf(func)) {
     const R = ReturnOf(@TypeOf(func));
     if (comptime cancelable(R)) {

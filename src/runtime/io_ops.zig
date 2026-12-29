@@ -537,7 +537,8 @@ pub fn netConnectUnix(userdata: ?*anyopaque, address: *const net.UnixAddress) ne
         // as it refuses std 0.17's `Io.Threaded`. Winsock's provider makes and
         // connects one, answered at once as a Unix socket is, and the handle
         // is AFD's after: the backend binds it to its port on first use.
-        return @import("../sys/unix_windows.zig").connectUnix(address);
+        // A cancelation point at entry, as every connect is one.
+        return lane_call.borrow(&@import("../sys/unix_windows.zig").connectUnix, .{address});
     }
     const start: socket.Start = if (readiness(r)) .nonblocking else .blocking;
     const fd = socket.openUnix(address, start) catch |err| return switch (err) {
