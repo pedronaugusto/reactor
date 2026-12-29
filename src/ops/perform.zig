@@ -14,7 +14,7 @@ const Io = std.Io;
 
 const Loop = @import("../Loop.zig");
 const loop_internal = @import("../loop/internal.zig");
-const timers = @import("../backend/op.zig");
+const op = @import("../backend/op.zig");
 const Task = @import("../scheduler/Task.zig");
 const Processor = @import("../Scheduler.zig").Processor;
 const Scheduler = @import("../Scheduler.zig");
@@ -54,7 +54,7 @@ const Waiter = struct {
     fn done(c: *Loop.Completion, l: *Loop, o: *Loop.Op) void {
         _ = l;
         const w: *Waiter = @alignCast(@fieldParentPtr("completion", c)); // safe: the field belongs to this record
-        if (descriptorOf(o.backend.kind)) |fd| w.processor.release(fd);
+        if (op.descriptorOf(&o.backend.kind)) |fd| w.processor.release(fd);
         w.processor.scheduler.ready(w.task, .completed);
     }
 
@@ -103,7 +103,7 @@ pub const Deadline = struct {
             return d.processor.scheduler.ready(d.task, .completed);
         }
         // A canceled timer's deadline does not fire.
-        if (timers.expired(o.backend.result.timer)) d.fire(d);
+        if (op.expired(o.backend.result.timer)) d.fire(d);
     }
 
     /// From the task that armed it: no `fire` after this, and the loop
@@ -141,7 +141,7 @@ pub fn run(o: *Loop.Op, options: Options) Error!void {
     // The waiter is this frame's: the caller's op keeps no pointer to it.
     defer o.completion = null;
     if (options.cancelable) try t.enterWait(&w.hook);
-    const fd = descriptorOf(o.backend.kind);
+    const fd = op.descriptorOf(&o.backend.kind);
     if (fd) |d| p.hold(d);
     if (builtin.target.os.tag == .linux) o.backend.linked = .of(options.deadline);
     const done = p.loop.start(o) catch {
@@ -241,36 +241,6 @@ const RemoteAccept = struct {
     }
 };
 
-/// The descriptor an operation waits on in the kernel, which a close
-/// elsewhere must end it on.
-pub fn descriptorOf(kind: Loop.Op.Kind) ?Io.File.Handle {
-    return switch (kind) {
-        .io => |operation| switch (operation) {
-            .file_read_streaming => |o| o.file.handle,
-            .file_write_streaming => |o| o.file.handle,
-            .device_io_control => |o| o.file.handle,
-            .net_receive => |o| o.socket_handle,
-            .net_send => |o| o.socket_handle,
-            .net_read => |o| o.socket_handle,
-            .net_write => |o| o.socket_handle,
-        },
-        .accept => |fd| fd,
-        .connect => |c| c.socket,
-        .read_at => |r| r.file,
-        .write_at => |w| w.file,
-        .sync => |fd| fd,
-        .wait => |w| switch (w) {
-            .readable, .writable, .priority => |fd| fd,
-            .object => |h| if (builtin.target.os.tag == .windows) h else unreachable, // unreachable: only Windows has objects
-        },
-        .raw => |raw| switch (raw) {
-            .uring => |request| request.descriptor,
-            .windows => |request| if (builtin.target.os.tag == .windows) request.handle else unreachable, // unreachable: only Windows issues overlapped requests
-        },
-        .close, .abort, .timer => null,
-    };
-}
-
 /// Whether a completed operation's result is the kernel's cancel.
 fn canceledResult(o: *const Loop.Op) bool {
     if (!o.backend.state.canceled) return false;
@@ -358,7 +328,7 @@ const Elsewhere = struct {
         e.processor = p;
         const o = e.op;
         o.completion = &e.finishing;
-        const fd = descriptorOf(o.backend.kind);
+        const fd = op.descriptorOf(&o.backend.kind);
         if (fd) |d| p.hold(d);
         p.loop.submit(o) catch {
             if (fd) |d| p.release(d);
@@ -373,7 +343,7 @@ const Elsewhere = struct {
 
     fn finished(c: *Loop.Completion, l: *Loop, o: *Loop.Op) void {
         const e: *Elsewhere = @alignCast(@fieldParentPtr("finishing", c)); // safe: the field belongs to this record
-        if (descriptorOf(o.backend.kind)) |fd| e.processor.release(fd);
+        if (op.descriptorOf(&o.backend.kind)) |fd| e.processor.release(fd);
         // The timer still armed: its cancel completes it, now or later.
         if (e.left == 2) l.cancel(&e.timer);
         e.settle();
@@ -382,7 +352,7 @@ const Elsewhere = struct {
     fn expired(c: *Loop.Completion, l: *Loop, t: *Loop.Op) void {
         const e: *Elsewhere = @alignCast(@fieldParentPtr("expiring", c)); // safe: the field belongs to this record
         // A canceled timer: the operation did not time out.
-        if (timers.expired(t.backend.result.timer)) {
+        if (op.expired(t.backend.result.timer)) {
             e.timed_out = true;
             l.cancel(e.op);
         }

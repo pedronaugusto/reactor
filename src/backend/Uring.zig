@@ -156,7 +156,19 @@ fn tagOf(user_data: u64) Tag {
 /// it. Null when the table is full.
 pub fn register(u: *Uring, tag: Tag, target: Target) ?u64 {
     const key = u.targets.put(target) orelse return null;
+    u.descriptors[key.index] = heldOn(target) orelse -1;
     return @bitCast(Key{ .tag = tag, .generation = key.generation, .index = key.index });
+}
+
+/// The descriptor an operation in the ring's table is on, which a close or an
+/// abort of it ends; null for one on none, and for what is no operation (a
+/// listener's requests its table ends itself).
+fn heldOn(target: Target) ?linux.fd_t {
+    return switch (target) {
+        .op => |o| op.descriptorOf(&o.kind),
+        .batch => |batched| socketOf(pending.unpack(batched.token.pending())),
+        .listener, .message => null,
+    };
 }
 
 /// What `data` names, or null, counted, when it names nothing now.
@@ -176,6 +188,10 @@ pub fn release(u: *Uring, data: u64) void {
 ring: linux.IoUring,
 /// What every completion's key names (`register`).
 targets: Targets,
+/// For each entry of the table, the descriptor its operation is on, -1 for
+/// none: apart from the table, so that a close looks through them quickly.
+/// One whose entry was freed since is left as it was.
+descriptors: []linux.fd_t,
 zero_copy_min: ?usize,
 /// The last buffer group id issued (`nextGroup`), shared by every ring.
 groups: aegis.Atomic(BufferRing.Id) = .init(.fromRaw(0)),
@@ -233,11 +249,14 @@ pub fn init(gpa: Allocator, options: Options) (InitError || Allocator.Error)!Uri
         .enabled = !options.disabled,
         .deferred = try slab.unwritten(gpa, linux.io_uring_cqe, options.pending_bound),
         .targets = undefined,
+        .descriptors = undefined,
     };
     errdefer slab.giveBack(gpa, linux.io_uring_cqe, u.deferred);
     // Every operation, every accept a listener keeps armed, and the rest.
     u.targets = try .init(gpa, options.pending_bound +| options.entries *| Accept.bound +| options.persistent);
     errdefer u.targets.deinit(gpa);
+    u.descriptors = try slab.unwritten(gpa, linux.fd_t, u.targets.slots.len);
+    errdefer slab.giveBack(gpa, linux.fd_t, u.descriptors);
     try u.setup(options);
     errdefer u.ring.deinit();
     u.features.waitid = !options.off.waitid and u.has(.WAITID);
@@ -340,6 +359,7 @@ pub fn deinit(u: *Uring, gpa: Allocator) void {
     u.accepts.deinit(gpa);
     slab.giveBack(gpa, linux.io_uring_cqe, u.deferred);
     u.targets.deinit(gpa);
+    slab.giveBack(gpa, linux.fd_t, u.descriptors);
     u.files.deinit(gpa);
     u.buffers.deinit(gpa);
     if (u.notify_fd) |fd| _ = linux.close(fd);
@@ -702,6 +722,7 @@ fn submitClose(u: *Uring, fd: linux.fd_t, ud: u64) void {
     u.accepts.close(u, fd);
     u.files.remove(u, fd);
     if (u.active != 0) {
+        u.endHeld(fd);
         const cancel_sqe = u.entry();
         cancel_sqe.prep_cancel_fd(fd, linux.IORING_ASYNC_CANCEL_ALL);
         // Hard-linked: the close runs whatever the cancel found.
@@ -720,6 +741,32 @@ fn submitAbort(u: *Uring, fd: linux.fd_t, ud: u64) void {
     const sqe = u.entry();
     sqe.prep_cancel_fd(fd, linux.IORING_ASYNC_CANCEL_ALL);
     sqe.user_data = ud;
+    // After it, which counts what it ends.
+    u.endHeld(fd);
+}
+
+/// Asks by its key for the end of each operation the ring holds on `fd`. A
+/// cancel by descriptor ends what it finds, and answers the same whether or
+/// not it missed one on its way between two of the kernel's queues: a connect
+/// to a Unix socket whose listener has a full backlog is such for as long as
+/// the kernel tries it again. A cancel by key says so and is asked again
+/// (`cancelAnswered`).
+fn endHeld(u: *Uring, fd: linux.fd_t) void {
+    var from: usize = 0;
+    while (std.mem.findScalarPos(linux.fd_t, u.descriptors[0..u.targets.used], from, fd)) |index| {
+        from = index + 1;
+        const target = if (u.targets.slots[index].value) |*t| t else continue;
+        if (heldOn(target.*) != fd) continue;
+        switch (target.*) {
+            .op => |o| if (!o.state.uring.primary_done) u.requestCancel(o.state.uring.key),
+            .batch => |*batched| {
+                // Not to wait again on a number that is another file's then.
+                batched.canceled = true;
+                u.requestCancel(pending.backendWord(batched.token.pending()).*);
+            },
+            .listener, .message => {},
+        }
+    }
 }
 
 pub fn cancel(u: *Uring, o: *op.Op) void {

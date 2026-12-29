@@ -71,6 +71,36 @@ pub const Kind = union(enum) {
     raw: Raw,
 };
 
+/// The descriptor an operation waits on in the kernel, which a close
+/// elsewhere must end it on.
+pub fn descriptorOf(kind: *const Kind) ?Io.File.Handle {
+    return switch (kind.*) {
+        .io => |operation| switch (operation) {
+            .file_read_streaming => |o| o.file.handle,
+            .file_write_streaming => |o| o.file.handle,
+            .device_io_control => |o| o.file.handle,
+            .net_receive => |o| o.socket_handle,
+            .net_send => |o| o.socket_handle,
+            .net_read => |o| o.socket_handle,
+            .net_write => |o| o.socket_handle,
+        },
+        .accept => |fd| fd,
+        .connect => |c| c.socket,
+        .read_at => |r| r.file,
+        .write_at => |w| w.file,
+        .sync => |fd| fd,
+        .wait => |w| switch (w) {
+            .readable, .writable, .priority => |fd| fd,
+            .object => |h| if (builtin.target.os.tag == .windows) h else unreachable, // unreachable: only Windows has objects
+        },
+        .raw => |raw| switch (raw) {
+            .uring => |request| request.descriptor,
+            .windows => |request| if (builtin.target.os.tag == .windows) request.handle else unreachable, // unreachable: only Windows issues overlapped requests
+        },
+        .close, .abort, .timer => null,
+    };
+}
+
 pub const Connect = struct {
     socket: Io.net.Socket.Handle,
     address: Address,

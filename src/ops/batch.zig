@@ -322,7 +322,7 @@ fn drain(borrowed: Io, batch: *Io.Batch, concurrency: bool) (Io.ConcurrentError 
             complete(batch, index, result);
         } else {
             toPending(batch, t, index, operation);
-            const fd = perform.descriptorOf(.{ .io = operation }).?;
+            const fd = backend.op.descriptorOf(&.{ .io = operation }).?;
             p.hold(fd);
             const now: ?pending.Outcome = loop_internal.submitPending(&p.loop, .of(batch, i), operation) catch .{ .result = failure(operation) };
             // Finished at once (IOCP's skip on success), or refused.
@@ -482,7 +482,7 @@ pub fn completed(context: *anyopaque, token: pending.Token, outcome: pending.Out
     const batch = token.batch();
     const index: Index = .fromIndex(token.index());
     const entry = token.pending();
-    Scheduler.processor().?.release(perform.descriptorOf(.{ .io = pending.unpack(entry) }).?);
+    Scheduler.processor().?.release(backend.op.descriptorOf(&.{ .io = pending.unpack(entry) }).?);
     switch (Held.of(batch)) {
         .waiter => |w| {
             pending.finish(entry, outcome, w.returned);

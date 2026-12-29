@@ -896,14 +896,15 @@ const Unfound = struct {
         loop.backend.io_uring.complete(.{ .user_data = @bitCast(key), .res = -@as(i32, @backingInt(std.os.linux.E.NOENT)), .flags = 0 }, Refused{});
     }
 
-    /// Runs the loop until one operation completes, for ten seconds at most.
+    /// The next operation completed, for which the loop runs ten seconds at most.
     fn one(loop: *Loop) !*Loop.Op {
-        const until = Io.Clock.Timestamp.now(Io.Threaded.global_single_threaded.io(), .awake).addDuration(.{ .raw = .fromSeconds(10), .clock = .awake });
-        while (try loop.run(.{ .within = until }) == 0) {
-            if (Io.Clock.Timestamp.now(Io.Threaded.global_single_threaded.io(), .awake).raw.nanoseconds >= until.raw.nanoseconds) return error.NothingCompleted;
-        }
         var out: [1]*Loop.Op = undefined;
-        return loop.reap(&out)[0];
+        const until = Io.Clock.Timestamp.now(Io.Threaded.global_single_threaded.io(), .awake).addDuration(.{ .raw = .fromSeconds(10), .clock = .awake });
+        while (loop.reap(&out).len == 0) {
+            if (Io.Clock.Timestamp.now(Io.Threaded.global_single_threaded.io(), .awake).raw.nanoseconds >= until.raw.nanoseconds) return error.NothingCompleted;
+            _ = try loop.run(.{ .within = until });
+        }
+        return out[0];
     }
 };
 
@@ -935,31 +936,83 @@ test "a cancel the kernel finds nothing for is asked for again while its operati
     try testing.expectEqual(stale, ring.targets.stale);
 }
 
+/// A Unix listener whose backlog is full: the next connect to it waits.
+const Full = struct {
+    tmp: testing.TmpDir,
+    path: [Io.net.UnixAddress.max_len]u8,
+    address: Io.net.UnixAddress,
+    listener: Io.net.Server,
+    held: [2]Io.net.Stream,
+    made: usize,
+
+    const sys = Io.Threaded.global_single_threaded.io();
+
+    fn start(f: *Full) !void {
+        f.tmp = testing.tmpDir(.{});
+        errdefer f.tmp.cleanup();
+        f.address = try .init(try std.mem.print(&f.path, ".zig-cache/tmp/{s}/full", .{&f.tmp.sub_path}));
+        f.listener = try f.address.listen(sys, .{ .kernel_backlog = 1 });
+        f.made = 0;
+        errdefer f.closeListener();
+        // The two connections its backlog holds.
+        while (f.made < f.held.len) : (f.made += 1) f.held[f.made] = try f.address.connect(sys);
+    }
+
+    fn closeListener(f: *Full) void {
+        for (f.held[0..f.made]) |stream| stream.close(sys);
+        f.listener.deinit(sys);
+    }
+
+    fn stop(f: *Full) void {
+        f.closeListener();
+        f.tmp.cleanup();
+    }
+
+    fn socket() !posix.fd_t {
+        const made = std.os.linux.socket(std.os.linux.AF.UNIX, std.os.linux.SOCK.STREAM | std.os.linux.SOCK.CLOEXEC, 0);
+        try testing.expectEqual(std.os.linux.E.SUCCESS, std.os.linux.errno(made));
+        return @intCast(made);
+    }
+};
+
+test "an abort or a close submitted with a connect that waits for a full backlog ends it" {
+    if (builtin.target.os.tag != .linux or !supported) return error.SkipZigTest;
+    var full: Full = undefined;
+    try full.start();
+    defer full.stop();
+    for ([_]bool{ false, true }) |closes| {
+        var loop: Unfound.Loop = undefined;
+        try Unfound.start(&loop);
+        defer loop.deinit();
+        const fd = try Full.socket();
+        defer if (!closes) closeAll(&.{fd});
+        var connect: Unfound.Loop.Op = .{ .backend = .{ .kind = .{ .connect = .{ .socket = fd, .address = .{ .unix = &full.address } } } } };
+        var end: Unfound.Loop.Op = .{ .backend = .{ .kind = if (closes) .{ .close = fd } else .{ .abort = fd } } };
+        // Both go to the kernel at once: the connect has not settled into
+        // where a cancel by its descriptor finds it.
+        try loop.submit(&connect);
+        try loop.submit(&end);
+        const first = try Unfound.one(&loop);
+        const last = try Unfound.one(&loop);
+        try testing.expect(first != last);
+        try testing.expectError(error.ConnectionResetByPeer, connect.backend.result.connect);
+    }
+}
+
 test "a connect whose deadline the kernel found nothing to end at ends all the same" {
     if (builtin.target.os.tag != .linux or !supported) return error.SkipZigTest;
-    const sys = Io.Threaded.global_single_threaded.io();
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var path_buffer: [Io.net.UnixAddress.max_len]u8 = undefined;
-    const address = try Io.net.UnixAddress.init(try std.mem.print(&path_buffer, ".zig-cache/tmp/{s}/full", .{&tmp.sub_path}));
-    var listener = try address.listen(sys, .{ .kernel_backlog = 1 });
-    defer listener.deinit(sys);
-    // The two connections its backlog holds: the next connect waits.
-    var held: [2]Io.net.Stream = undefined;
-    var n: usize = 0;
-    defer for (held[0..n]) |stream| stream.close(sys);
-    while (n < held.len) : (n += 1) held[n] = try address.connect(sys);
+    var full: Full = undefined;
+    try full.start();
+    defer full.stop();
 
     var loop: Unfound.Loop = undefined;
     try Unfound.start(&loop);
     defer loop.deinit();
     if (!loop.backend.io_uring.features.linked_timeout) return error.SkipZigTest;
-    const socket = std.os.linux.socket(std.os.linux.AF.UNIX, std.os.linux.SOCK.STREAM | std.os.linux.SOCK.CLOEXEC, 0);
-    try testing.expectEqual(std.os.linux.E.SUCCESS, std.os.linux.errno(socket));
-    const fd: posix.fd_t = @intCast(socket);
+    const fd = try Full.socket();
     defer closeAll(&.{fd});
-    var connect: Unfound.Loop.Op = .{ .backend = .{ .kind = .{ .connect = .{ .socket = fd, .address = .{ .unix = &address } } } } };
-    connect.backend.linked = .of(Io.Clock.Timestamp.now(sys, .awake).addDuration(.{ .raw = .fromSeconds(3600), .clock = .awake }));
+    var connect: Unfound.Loop.Op = .{ .backend = .{ .kind = .{ .connect = .{ .socket = fd, .address = .{ .unix = &full.address } } } } };
+    connect.backend.linked = .of(Io.Clock.Timestamp.now(Full.sys, .awake).addDuration(.{ .raw = .fromSeconds(3600), .clock = .awake }));
     try loop.submit(&connect);
     try testing.expectEqual(@as(u32, 0), try loop.run(.nowait));
     Unfound.answer(&loop, connect.backend.state.uring.key, .auxiliary);
