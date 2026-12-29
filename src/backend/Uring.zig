@@ -416,13 +416,29 @@ fn drainPressure(u: *Uring) void {
 
 /// SQPOLL may consume published entries concurrently. Wait until it has
 /// acquired their file references before editing or unregistering a slot.
+/// Nothing is published here: the entries after those are still the caller's
+/// to edit, and the kernel's head, which moves past all it finds at once,
+/// comes to rest at the last published. Completions taken under pressure may
+/// fill the queue and publish it, so that is looked up each time.
 pub fn consumePublished(u: *Uring) void {
     if (u.ring.flags & linux.IORING_SETUP_SQPOLL == 0) return;
-    const tail = u.ring.sq.sqe_head;
-    while (@atomicLoad(u32, u.ring.sq.head, .acquire) != tail) {
-        u.enter(.nowait) catch |err| std.debug.panic("reactor: SQPOLL submission failed: {t}", .{err});
+    while (@atomicLoad(u32, u.ring.sq.head, .acquire) != u.ring.sq.sqe_head) {
+        u.stirPoller();
         if (u.ring.cq_ready() == u.ring.cq.cqes.len) u.drainPressure();
         std.atomic.spinLoopHint();
+    }
+}
+
+/// Wakes the kernel's submission thread if it sleeps, and has completions
+/// past the queue's size put in it, which may hold the thread up.
+fn stirPoller(u: *Uring) void {
+    const flags = @atomicLoad(u32, u.ring.sq.flags, .seq_cst);
+    if (flags & (linux.IORING_SQ_NEED_WAKEUP | linux.IORING_SQ_CQ_OVERFLOW) == 0) return;
+    const rc = linux.io_uring_enter(u.ring.fd, 0, 0, linux.IORING_ENTER_GETEVENTS | linux.IORING_ENTER_SQ_WAKEUP, null);
+    switch (linux.errno(rc)) {
+        // The caller looks again whatever it says of now.
+        .SUCCESS, .INTR, .BUSY, .AGAIN, .NOMEM => {},
+        else => |err| std.debug.panic("reactor: waking the submission thread failed: {t}", .{err}),
     }
 }
 

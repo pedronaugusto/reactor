@@ -1043,6 +1043,66 @@ test "native: SQPOLL close captures published fixed-file references before unreg
     }
 }
 
+test "native: SQPOLL close leaves what is queued after the published entries unpublished, and by its number" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    var kept = try Loop.Kept.init(testing.allocator);
+    defer kept.deinit(testing.allocator);
+    var loop: Loop = undefined;
+    loop.init(testing.allocator, .{ .backend = .io_uring, .max_ops = 8, .sqpoll = .{ .idle = .literal("1ms") }, .kept = &kept }) catch |err| switch (err) {
+        error.BackendUnavailable => return error.SkipZigTest,
+        else => return err,
+    };
+    defer loop.deinit();
+    const engine = loop.backend.io_uring;
+    if (!engine.features.fixed_files) return error.SkipZigTest;
+    var done = std.atomic.Value(bool).init(false);
+    const guard = try std.Thread.spawn(.{}, ringGuard, .{&done});
+    defer {
+        done.store(true, .release);
+        guard.join();
+    }
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile(testing.io, "queued", .{ .read = true });
+    defer file.close(testing.io);
+    try file.writePositionalAll(testing.io, "held", 0);
+    kept.record(file.handle);
+    defer kept.forget(file.handle);
+    var bytes: [2][4]u8 = undefined;
+    for (1..@import("backend/uring/Files.zig").earned) |_| {
+        var earlier: linux.io_uring_sqe = undefined;
+        earlier.prep_read(file.handle, &bytes[0], 0);
+        engine.files.use(&engine.ring, &earlier);
+    }
+    // The kernel's thread asleep, so that it takes nothing before it is woken.
+    while (@atomicLoad(u32, engine.ring.sq.flags, .acquire) & linux.IORING_SQ_NEED_WAKEUP == 0) std.atomic.spinLoopHint();
+    var reads: [2]Loop.Op = undefined;
+    const ring = &engine.ring;
+    for (&reads, &bytes) |*op, *buffer| {
+        op.* = .{ .backend = .{ .kind = .{ .read_at = .{ .file = file.handle, .buffer = buffer, .offset = 0 } } } };
+        try loop.submit(op);
+        try testing.expect(ring.sq.sqes[(ring.sq.sqe_tail -% 1) & ring.sq.mask].flags & linux.IOSQE_FIXED_FILE != 0);
+        // The first is published, the second only queued.
+        if (op == &reads[0]) _ = ring.flush_sq();
+    }
+    engine.files.remove(engine, file.handle);
+    try testing.expectEqual(ring.sq.sqe_tail -% 1, ring.sq.sqe_head);
+    try testing.expectEqual(ring.sq.sqe_head, @atomicLoad(u32, ring.sq.head, .acquire));
+    const queued = &ring.sq.sqes[ring.sq.sqe_head & ring.sq.mask];
+    try testing.expectEqual(file.handle, queued.fd);
+    try testing.expect(queued.flags & linux.IOSQE_FIXED_FILE == 0);
+    var out: [2]*Loop.Op = undefined;
+    var ended: usize = 0;
+    while (ended < reads.len) {
+        _ = try loop.run(.once);
+        ended += loop.reap(&out).len;
+    }
+    for (&reads, &bytes) |*op, *buffer| {
+        try testing.expectEqual(@as(usize, 4), try op.backend.result.read_at);
+        try testing.expectEqualStrings("held", buffer);
+    }
+}
+
 noinline fn shallowAfterDeep(io: Io, duration: Io.Duration) !u8 {
     var address: usize = 0;
     try testing.expectEqual(@as(u8, 73), try deepLive(io, &address));
