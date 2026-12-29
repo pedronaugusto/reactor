@@ -25,8 +25,7 @@ pub const max_events = 256;
 /// the descriptor afresh, so one that is ready then is reported by the next
 /// wait, and on `ENOENT` (the descriptor was closed behind the loop's back
 /// and its number taken by another, whose registration the kernel dropped)
-/// it is added again (`register`). A wait trusted the record, and one on a
-/// number closed with a plain close and opened again was never reported.
+/// it is added again (`register`).
 pub const rearms = true;
 
 /// Events of these keys are reactor's own, never a record's.
@@ -93,7 +92,8 @@ pub fn full(e: *const Epoll) bool {
     return false;
 }
 
-/// `fd` reports readiness every way under `key`, from now on.
+/// `fd` reports readiness under `key` from now on; every way, which it
+/// says.
 pub fn register(e: *Epoll, fd: linux.fd_t, key: u64, have: readiness.Directions, direction: readiness.Direction) readiness.RegisterError!readiness.Directions {
     _ = direction;
     if (fd < 0) return error.Unpollable;

@@ -169,12 +169,13 @@ fn filterOf(direction: readiness.Direction) ?i32 {
 pub fn register(k: *Kqueue, fd: posix.fd_t, key: u64, have: readiness.Directions, direction: readiness.Direction) readiness.RegisterError!readiness.Directions {
     if (fd < 0) return error.Unpollable;
     const filter = filterOf(direction) orelse return error.Unpollable;
+    _ = have; // a change is the same whether it adds or renews
     k.queue(change(@intCast(fd), filter, c.EV.ADD | c.EV.CLEAR, 0, 0, key));
-    return have.with(switch (direction) {
+    return switch (direction) {
         .read => .{ .read = true },
         .write => .{ .write = true },
         .priority => unreachable, // unreachable: it has no filter, so it returned above
-    });
+    };
 }
 
 /// `fd` no longer reports readiness here. A descriptor about to close

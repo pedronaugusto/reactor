@@ -90,7 +90,16 @@ pub fn Records(comptime Waiter: type) type {
             generation: u32 = 0,
             /// The descriptor's close epoch when it was registered.
             epoch: closes.Epoch = .fromRaw(0),
+            /// The ways the kernel reports it, by a registration an operation
+            /// made: one that is not a wait trusts these alone.
             registered: Directions = .{},
+            /// The ways a wait alone had it registered. Such a descriptor is
+            /// its holder's, who may close it with no word to the loop: the
+            /// registration goes with it, and the number to another file.
+            waited: Directions = .{},
+            /// An operation other than a wait has been made on the
+            /// descriptor: from there on it closes through the loop.
+            used: bool = false,
             /// The ways the descriptor may be ready: cleared when a call
             /// finds it is not (`EAGAIN`, or a short TCP read or stream
             /// write, which drains it), set by the next readiness event. A
@@ -133,6 +142,42 @@ pub fn Records(comptime Waiter: type) type {
             pub fn idle(r: *const Record) bool {
                 for (&r.waiters) |*list| if (!list.isEmpty()) return false;
                 return true;
+            }
+
+            /// The ways the kernel may hold a registration of it.
+            pub fn known(r: *const Record) Directions {
+                return r.registered.with(r.waited);
+            }
+
+            /// The kernel reports it `ways` from now on.
+            pub fn report(r: *Record, ways: Directions) void {
+                if (!r.used) {
+                    r.waited = r.waited.with(ways);
+                    return;
+                }
+                r.registered = r.registered.with(ways);
+                r.waited = r.waited.without(ways);
+            }
+
+            /// Its first operation other than a wait: what was learned of
+            /// the number before may be of a file closed since. Those who
+            /// wait on it keep the key they wait under.
+            pub fn adopt(r: *Record) void {
+                r.used = true;
+                if (r.idle()) r.generation +%= 1;
+                r.forget();
+            }
+
+            /// Nothing is known of the descriptor but its number.
+            pub fn forget(r: *Record) void {
+                r.ready = .both;
+                r.available = null;
+                r.room = null;
+                r.room_counted = null;
+                r.read_ended = false;
+                r.tcp = null;
+                r.urgent = false;
+                r.nonblocking = false;
             }
         };
 

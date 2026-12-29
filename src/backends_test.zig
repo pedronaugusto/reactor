@@ -326,7 +326,22 @@ fn writeSoon(io: Io, fd: posix.fd_t) !void {
 
 /// A new pipe, its ends at `numbers` whatever the system handed out.
 fn pipeAt(numbers: [2]posix.fd_t) ![2]posix.fd_t {
-    const made = try Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
+    return moved(try Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true }), numbers);
+}
+
+/// A new pair of connected Unix sockets, its ends at `numbers` whatever the
+/// system handed out.
+fn socketsAt(numbers: [2]posix.fd_t) ![2]posix.fd_t {
+    return moved(try socketPair(), numbers);
+}
+
+fn socketPair() ![2]posix.fd_t {
+    var made: [2]posix.fd_t = undefined;
+    try testing.expectEqual(posix.E.SUCCESS, posix.errno(posix.system.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &made)));
+    return made;
+}
+
+fn moved(made: [2]posix.fd_t, numbers: [2]posix.fd_t) ![2]posix.fd_t {
     for (made, numbers) |fd, number| if (fd != number) {
         if (posix.errno(posix.system.dup2(fd, number)) != .SUCCESS) return error.NotMoved;
         _ = posix.system.close(fd);
@@ -390,6 +405,61 @@ test "a descriptor closed behind the loop's back, its number taken by another, i
             return err;
         };
         try writing.await(io);
+    }
+}
+
+test "a socket that takes a number only waited on before, and closed behind the loop's back, is read, on each readiness backend" {
+    for (readiness) |backend| for ([_]bool{ true, false }) |became_ready| {
+        var r: Runtime = undefined;
+        try runtime(&r, backend, 0);
+        defer r.deinit();
+        const io = r.io();
+        const first = try Io.Threaded.pipe2(.{ .NONBLOCK = true, .CLOEXEC = true });
+        if (became_ready) {
+            var writing = try io.concurrent(writeSoon, .{ io, first[1] });
+            try reactor.wait(io, .{ .readable = first[0] }, .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } });
+            try writing.await(io);
+        } else {
+            try testing.expectError(error.Timeout, reactor.wait(io, .{ .readable = first[0] }, .{ .duration = .{ .raw = .fromMilliseconds(5), .clock = .awake } }));
+        }
+        // A plain close, which no loop hears of: the descriptor was its
+        // holder's, and only waited on.
+        for (first) |fd| _ = posix.system.close(fd);
+        const second = try socketsAt(first);
+        defer for (second) |fd| (Io.File{ .handle = fd, .flags = .{ .nonblocking = true } }).close(io);
+        // Twice: the second read trusts what the first registered.
+        for (0..2) |_| {
+            var writing = try io.concurrent(writeSoon, .{ io, second[1] });
+            defer writing.cancel(io) catch {};
+            var byte: [1]u8 = undefined;
+            var data: [1][]u8 = .{&byte};
+            const result = io.operateTimeout(.{ .net_read = .{ .socket_handle = second[0], .data = &data } }, .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } }) catch |err| {
+                std.debug.print("{t}, ready before {}: a read on a number closed behind the loop's back: {t}\n", .{ backend, became_ready, err });
+                return err;
+            };
+            try testing.expectEqual(@as(usize, 1), (try result.net_read).data_len);
+            try writing.await(io);
+        }
+    };
+}
+
+test "a connect whose socket takes a number only waited on before, and closed behind the loop's back, ends, on each readiness backend" {
+    for (readiness) |backend| {
+        var r: Runtime = undefined;
+        try runtime(&r, backend, 0);
+        defer r.deinit();
+        const io = r.io();
+        var server = try (net.IpAddress{ .ip4 = .loopback(0) }).listen(io, .{ .reuse_address = true });
+        defer server.deinit(io);
+        const first = try socketPair();
+        try reactor.wait(io, .{ .writable = first[0] }, .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } });
+        for (first) |fd| _ = posix.system.close(fd);
+        // The lowest free number is the new socket's.
+        var connected = try reactor.net.connect(io, &server.socket.address, .{ .timeout = .{ .duration = .{ .raw = .fromSeconds(2), .clock = .awake } } });
+        var stream: net.Stream = undefined;
+        connected.stream.take(&stream);
+        defer stream.close(io);
+        try testing.expectEqual(first[0], stream.socket.handle);
     }
 }
 

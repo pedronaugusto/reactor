@@ -33,6 +33,8 @@ const Scripted = struct {
     taken: [max_events]readiness.Decoded = @splat(.ignore),
     /// The key each descriptor was last registered under.
     keys: [1024]u64 = @splat(0),
+    /// How many times a descriptor was registered.
+    registrations: usize = 0,
 
     pub fn init() readiness.InitError!Scripted {
         return .{};
@@ -42,13 +44,14 @@ const Scripted = struct {
         p.* = undefined;
     }
 
-    pub fn register(p: *Scripted, fd: posix.fd_t, key: u64, have: readiness.Directions, direction: readiness.Direction) readiness.RegisterError!readiness.Directions {
+    pub fn register(p: *Scripted, fd: posix.fd_t, key: u64, _: readiness.Directions, direction: readiness.Direction) readiness.RegisterError!readiness.Directions {
         p.keys[@intCast(fd)] = key;
-        return have.with(switch (direction) {
+        p.registrations += 1;
+        return switch (direction) {
             .read => .{ .read = true },
             .write => .{ .write = true },
             .priority => .{ .priority = true },
-        });
+        };
     }
 
     pub fn deregister(_: *Scripted, _: posix.fd_t, _: readiness.Directions, _: readiness.Leaving) void {}
@@ -372,6 +375,45 @@ test "a batch's read makes no call on a socket known to be empty" {
     try core.poll(.nowait, &completed);
     try testing.expectEqual(@as(usize, 4), completed.count);
     try testing.expectEqualStrings("gh", buffer[0..2]);
+}
+
+test "an operation registers a descriptor only waits have registered, once, and trusts nothing learned of it before" {
+    if (comptime !has_poller) return error.SkipZigTest;
+    var sockets: [2]posix.fd_t = undefined;
+    try testing.expectEqual(posix.E.SUCCESS, posix.errno(posix.system.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &sockets)));
+    defer for (sockets) |fd| {
+        _ = posix.system.close(fd);
+    };
+    const fd = sockets[0];
+    if (fd >= 1024) return error.SkipZigTest; // past the descriptors the script keeps
+    var core = try readiness.Readiness(Scripted).init(testing.allocator, 4);
+    defer core.deinit();
+    var completed: Completed = .{};
+    var buffer: [8]u8 = undefined;
+    var data: [1][]u8 = .{&buffer};
+    var read: op.Op = .{ .kind = .{ .io = .{ .net_read = .{ .socket_handle = fd, .data = &data } } } };
+    var readable: op.Op = .{ .kind = .{ .wait = .{ .readable = fd } } };
+    // A wait that a cancel ends: the descriptor was not ready.
+    try park(&core, &readable);
+    core.cancel(&readable);
+    try core.poll(.nowait, &completed);
+    try testing.expectEqual(@as(usize, 1), core.poller.registrations);
+    // The read is tried all the same, and finds what came meanwhile.
+    try testing.expectEqual(posix.E.SUCCESS, posix.errno(posix.system.write(sockets[1], "ab", 2)));
+    read.state.storage = .{ .scratch = undefined };
+    try testing.expect(try core.submit(&read));
+    try testing.expectEqual(@as(usize, 2), (try (try read.result.io).net_read).data_len);
+    // One that waits registers the descriptor for itself, and the next
+    // trusts that.
+    for (0..2) |_| {
+        try park(&core, &read);
+        try testing.expectEqual(@as(usize, 2), core.poller.registrations);
+        try testing.expectEqual(posix.E.SUCCESS, posix.errno(posix.system.write(sockets[1], "cd", 2)));
+        core.poller.pushReadable(@intCast(fd));
+        try core.poll(.nowait, &completed);
+        try testing.expectEqual(@as(usize, 2), (try (try read.result.io).net_read).data_len);
+    }
+    try testing.expectEqual(@as(usize, 3), completed.count);
 }
 
 test "epoll sets a wait's timer again only for a nearer deadline, and after it has fired" {

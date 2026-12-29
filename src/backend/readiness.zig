@@ -276,7 +276,7 @@ pub fn Readiness(comptime Poller: type) type {
                     return self.park(w, fd, direction, how);
                 },
                 .accept => |fd| {
-                    const index = try self.recordFor(fd);
+                    const index = try self.recordFor(fd, .call);
                     const r = self.records.at(index);
                     if (!r.nonblocking) {
                         _ = calls.makeNonblocking(fd) catch |err| {
@@ -352,7 +352,7 @@ pub fn Readiness(comptime Poller: type) type {
                         .object => unreachable, // unreachable: Windows objects never reach a POSIX backend
                     };
                     // A number no descriptor has is ready, as `poll` says.
-                    if (Poller.rearms and fd >= 0) return self.parkAfresh(w, fd, direction, .readiness);
+                    if (Poller.rearms and fd >= 0) return self.park(w, fd, direction, .readiness);
                     if (calls.ready(fd, direction)) {
                         o.result = .{ .wait = {} };
                         return true;
@@ -419,7 +419,7 @@ pub fn Readiness(comptime Poller: type) type {
                 .net_write, .net_send => {},
                 else => return,
             }
-            const index = try self.recordFor(fd);
+            const index = try self.recordFor(fd, .call);
             const r = self.records.at(index);
             if (r.nonblocking) return;
             _ = try calls.makeNonblocking(fd);
@@ -467,7 +467,7 @@ pub fn Readiness(comptime Poller: type) type {
         /// descriptor's comes back at once with its room (kqueue's
         /// `kevent64` with `KEVENT_FLAG_IMMEDIATE`, cheaper than `poll`).
         fn askRoom(self: *Self, fd: posix.fd_t) Room {
-            const index = self.recordFor(fd) catch return .unknown;
+            const index = self.recordFor(fd, .ready_then_call) catch return .unknown;
             const r = self.records.at(index);
             if (r.room == null) {
                 if (!counts(r)) return .unknown;
@@ -475,7 +475,7 @@ pub fn Readiness(comptime Poller: type) type {
                 // The events either takes may let the record go.
                 self.room() catch return .unknown;
                 if (!self.holds(fd, index, generation)) return .unknown;
-                r.registered = self.poller.register(fd, (@as(u64, generation) << 32) | index, r.registered, .write) catch return .unknown;
+                self.register(index, .write) catch return .unknown;
                 _ = self.pump(.nowait) catch return .unknown;
                 if (!self.holds(fd, index, generation)) return .unknown;
             }
@@ -585,13 +585,19 @@ pub fn Readiness(comptime Poller: type) type {
         /// operation cannot (its descriptor cannot be polled) and was made
         /// in place, its result set.
         fn park(self: *Self, w: *Waiter, fd: posix.fd_t, direction: Direction, how: How) SubmitError!bool {
-            const index = try self.recordToWaitOn(fd, direction);
+            const index = try self.recordToWaitOn(fd, direction, how);
             const r = self.records.at(index);
             w.direction = direction;
-            if (!r.registered.has(directions(direction))) {
-                const key = (@as(u64, r.generation) << 32) | index;
-                r.registered = self.poller.register(fd, key, r.registered, direction) catch |err| switch (err) {
+            if (registers(r, direction, how)) {
+                self.register(index, direction) catch |err| switch (err) {
                     error.Unpollable => {
+                        // Closed since it was registered, with a plain
+                        // `close`, and its number nobody's or a file's that
+                        // has no readiness: the registration went with it.
+                        if (r.known().has(directions(direction))) {
+                            r.registered = .{};
+                            r.waited = .{};
+                        }
                         // Always ready (a regular file): made in place.
                         // An operation's result is taken at once; a batch
                         // entry's goes out with the next poll.
@@ -616,42 +622,34 @@ pub fn Readiness(comptime Poller: type) type {
             return false;
         }
 
-        /// The record of `fd`, with room in the poller's changelist for its
-        /// registration where it is not registered `direction`'s way yet.
-        /// Making the room takes events, which may let go of the record
-        /// found: it is looked up again after. One registered that way needs
-        /// no room, and none is made, as an event taken now would be the one
-        /// the caller is about to wait for.
-        fn recordToWaitOn(self: *Self, fd: posix.fd_t, direction: Direction) SubmitError!u32 {
-            while (true) {
-                const index = try self.recordFor(fd);
-                if (self.records.at(index).registered.has(directions(direction)) or !self.poller.full()) return index;
-                try self.room();
-            }
+        /// Whether what waits on `r` has it registered first. A wait always
+        /// does, so the poller reports the descriptor at its next wait if it
+        /// is ready now (`Poller.rearms`), the readiness question without a
+        /// call of its own; anything else trusts the registration another
+        /// operation made, and never one a wait alone did.
+        fn registers(r: *const Records.Record, direction: Direction, how: How) bool {
+            return how == .readiness or !r.registered.has(directions(direction));
         }
 
-        /// Parks `w` with the descriptor registered anew, so the poller
-        /// reports it at its next wait if it is ready now (`Poller.rearms`):
-        /// the readiness question without a call of its own.
-        fn parkAfresh(self: *Self, w: *Waiter, fd: posix.fd_t, direction: Direction, how: How) SubmitError!bool {
-            // Before the record is found: the events it takes may let go of
-            // records. An event of `fd`'s among them is reported again.
-            try self.room();
-            const index = try self.recordFor(fd);
+        /// The descriptor of record `index` registered `direction`'s way,
+        /// under the record's key.
+        fn register(self: *Self, index: u32, direction: Direction) RegisterError!void {
             const r = self.records.at(index);
-            if (r.registered.has(directions(direction))) {
-                const key = (@as(u64, r.generation) << 32) | index;
-                r.registered = self.poller.register(fd, key, r.registered, direction) catch |err| switch (err) {
-                    // Closed since it was registered, with a plain `close`,
-                    // and its number nobody's or a file's that has no
-                    // readiness: the registration went with it, and `park`
-                    // finds there is none to make.
-                    error.Unpollable => .{},
-                    error.SystemResources => return error.SystemResources,
-                    error.Unexpected => return error.Unexpected,
-                };
+            r.report(try self.poller.register(r.fd, (@as(u64, r.generation) << 32) | index, r.known(), direction));
+        }
+
+        /// The record of `fd`, with room in the poller's changelist for its
+        /// registration where it needs one. Making the room takes events,
+        /// which may let go of the record found: it is looked up again
+        /// after. One that needs none has no room made, as an event taken now
+        /// would be the one the caller is about to wait for; a wait's is
+        /// reported again.
+        fn recordToWaitOn(self: *Self, fd: posix.fd_t, direction: Direction, how: How) SubmitError!u32 {
+            while (true) {
+                const index = try self.recordFor(fd, how);
+                if (!registers(self.records.at(index), direction, how) or !self.poller.full()) return index;
+                try self.room();
             }
-            return self.park(w, fd, direction, how);
         }
 
         fn act(self: *Self, w: *Waiter, fd: posix.fd_t, action: Action, limit: usize) Outcome {
@@ -672,8 +670,16 @@ pub fn Readiness(comptime Poller: type) type {
         }
 
         /// The record of `fd`, made if there is none, and checked against
-        /// the descriptor's close epoch.
-        fn recordFor(self: *Self, fd: posix.fd_t) SubmitError!u32 {
+        /// the descriptor's close epoch. For anything but a wait nothing in
+        /// it is of an earlier file that only waits knew.
+        fn recordFor(self: *Self, fd: posix.fd_t, how: How) SubmitError!u32 {
+            const index = try self.recordOf(fd);
+            const r = self.records.at(index);
+            if (!r.used and how != .readiness) r.adopt();
+            return index;
+        }
+
+        fn recordOf(self: *Self, fd: posix.fd_t) SubmitError!u32 {
             const epoch = closes.epoch(fd);
             if (self.records.find(fd)) |index| {
                 const r = self.records.at(index);
@@ -682,14 +688,9 @@ pub fn Readiness(comptime Poller: type) type {
                     // kernel has dropped that registration.
                     _ = self.endAll(index);
                     r.registered = .{};
-                    r.nonblocking = false;
-                    r.ready = .both;
-                    r.available = null;
-                    r.room = null;
-                    r.room_counted = null;
-                    r.tcp = null;
-                    r.urgent = false;
-                    r.read_ended = false;
+                    r.waited = .{};
+                    r.used = false;
+                    r.forget();
                     r.generation +%= 1;
                     r.epoch = epoch;
                 }
@@ -712,7 +713,7 @@ pub fn Readiness(comptime Poller: type) type {
         /// Whether letting go of `r` deregisters its descriptor: it is the
         /// one registered, not one opened since under its number.
         fn deregisters(r: anytype) bool {
-            return r.epoch == closes.epoch(r.fd) and !r.registered.none();
+            return r.epoch == closes.epoch(r.fd) and !r.known().none();
         }
 
         /// Frees an idle record, deregistering its descriptor where it needs
@@ -722,7 +723,7 @@ pub fn Readiness(comptime Poller: type) type {
             assert(r.idle(), "r.idle()");
             if (deregisters(r)) {
                 assert(!self.poller.full(), "!self.poller.full()");
-                self.poller.deregister(r.fd, r.registered, .open);
+                self.poller.deregister(r.fd, r.known(), .open);
             }
             self.records.remove(index);
         }
@@ -754,7 +755,7 @@ pub fn Readiness(comptime Poller: type) type {
         fn close(self: *Self, fd: posix.fd_t) void {
             if (self.records.find(fd)) |index| {
                 _ = self.endAll(index);
-                self.poller.deregister(fd, self.records.at(index).registered, .closing);
+                self.poller.deregister(fd, self.records.at(index).known(), .closing);
                 self.records.remove(index);
             }
             closes.bump(fd);
@@ -807,6 +808,7 @@ pub fn Readiness(comptime Poller: type) type {
                     if (!r.in_use or r.generation != @as(u32, @intCast(e.key >> 32))) return;
                     if (e.refused) |direction| {
                         r.registered = r.registered.without(directions(direction));
+                        r.waited = r.waited.without(directions(direction));
                         return self.serve(index, direction, .attempt_unwaitable);
                     }
                     // Ready again, waited on or not: the next call tries.

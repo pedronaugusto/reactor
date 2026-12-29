@@ -220,6 +220,12 @@ the numbers under 65,536 are in the program's memory; a process that goes past
 them takes the next 65,536 from the system as a loop first registers one, and
 a registration it refuses fails with `SystemResources`.
 
+A descriptor only waited on is its holder's, who may close it with no word to
+the loop. A wait registers its descriptor each time, and a record keeps apart
+the ways waits alone had it registered: the first operation of another kind
+trusts neither those nor what was learned of the number, and registers the
+descriptor for itself. From there on it is one the loop closes.
+
 Any processor's loop may come to hold every task's operation, under `per_core`
 or with no processor idle to take some, so each takes what the whole runtime can
 have in flight: an operation and its deadline for each of `max_tasks`. Its

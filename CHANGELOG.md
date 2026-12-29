@@ -22,6 +22,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A signal that arrives while the last `Signals` listening for it stops reaches that listener or the handler that was there before, on POSIX.
 - On Windows an accept whose connection is gone by the time it is taken is `error.ConnectionAborted`, as on POSIX, not `error.SocketNotListening`: the listener listens on.
 - On Linux a kernel before io_uring's floor gives `Loop.init` and `Runtime.init` epoll under `.auto`, and `error.BackendUnavailable` under `.io_uring`, with `Loop.Options.sqpoll` or `Runtime.Options.sqpoll` set too. The ring is asked for its operations, and one that cannot be asked counts as before the floor.
+- On epoll and kqueue a descriptor that was only waited on may be closed as its holder likes, and the next file of its number is read, written, accepted on and connected as any other.
 
 ## [0.12.0] - 2026-12-28
 
