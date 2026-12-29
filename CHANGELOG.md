@@ -26,6 +26,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A socket write, a send or a receive longer than one system call takes (2 GiB on macOS, 4 GiB in one piece on io_uring) moves what the call does and says how much, as any short one.
 - A descriptor that comes with `net.message.receive` is close-on-exec, on every system but Darwin, which has no such receive.
 - Under `sqpoll` a file closes at once whatever else its loop has queued behind an operation the kernel's thread has yet to take.
+- Under `sqpoll` an operation submitted just as the kernel's thread goes to sleep wakes it.
 
 ## [0.12.0] - 2026-12-28
 

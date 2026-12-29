@@ -922,9 +922,10 @@ fn enter(u: *Uring, wait: Wait) error{ SystemResources, Unexpected }!void {
         },
     };
     const queued = u.ring.flush_sq();
-    var sq_flags: u32 = 0;
-    const needs_enter = u.ring.sq_ring_needs_enter(&sq_flags) and (queued > 0 or sq_flags != 0);
-    const to_submit = if (u.ring.flags & linux.IORING_SETUP_SQPOLL == 0) queued else 0;
+    const polled = u.ring.flags & linux.IORING_SETUP_SQPOLL != 0;
+    const sq_flags: u32 = if (polled and u.pollerSleeps()) linux.IORING_ENTER_SQ_WAKEUP else 0;
+    const to_submit = if (polled) 0 else queued;
+    const needs_enter = to_submit > 0 or sq_flags != 0;
     // Nothing to submit and nothing to wait for: no syscall, unless the
     // kernel holds completions back until asked (deferred task work, or an
     // overflow), which it flags when it can.
@@ -942,6 +943,18 @@ fn enter(u: *Uring, wait: Wait) error{ SystemResources, Unexpected }!void {
             else => |err| return posix.unexpectedErrno(err),
         }
     }
+}
+
+/// Whether the kernel's submission thread sleeps, asked after the tail was
+/// published. The thread says that it sleeps and then looks at the tail once
+/// more; here the tail is written and then what it says is read. A full
+/// barrier stands between the two on either side, or each could miss the
+/// other's write and the entries wait for a thread nobody wakes. The one here
+/// is the tail written again with its own value: a release, which publishes
+/// it, may still pass a later read.
+fn pollerSleeps(u: *Uring) bool {
+    _ = @atomicRmw(u32, u.ring.sq.tail, .Xchg, u.ring.sq.tail.*, .seq_cst);
+    return @atomicLoad(u32, u.ring.sq.flags, .seq_cst) & linux.IORING_SQ_NEED_WAKEUP != 0;
 }
 
 fn pendingInKernel(u: *Uring) bool {
