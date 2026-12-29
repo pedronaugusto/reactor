@@ -562,7 +562,7 @@ code before.
 ### Raw sites kept
 
 A plain integer or hand-written lock stays where one of these holds, and says
-which beside the code (`glint-ignore: A004 -- <reason>: docs/design.md#safety-types`):
+which beside the code (`// c-os-boundary: <reason>`):
 
 - **c-os-boundary**: the raw call itself: a `timespec`, `poll`'s i32 of
   milliseconds, an epoll or kevent field, a ring's index mask, a buffer group
