@@ -47,6 +47,12 @@ fn closeAll(fds: []const posix.fd_t) void {
     for (fds) |fd| _ = posix.system.close(fd);
 }
 
+/// Closes sockets that `io` did operations on: a runtime keeps what it knows of
+/// a descriptor until it is closed through it, and the next has its number.
+fn closeThrough(io: Io, sockets: []const posix.fd_t) void {
+    for (sockets) |fd| (Io.net.Socket{ .handle = fd, .address = .{ .ip4 = .unspecified(0) } }).close(io);
+}
+
 /// Sends "hello" with a pipe's write end as a control message, and reads
 /// both back: the data, and a descriptor that writes into the same pipe.
 fn passesData(io: Io) !void {
@@ -139,7 +145,7 @@ fn passesVastPieces(io: Io) !void {
 /// std's stream write and read of such pieces, on a runtime.
 fn operatesVastPieces(io: Io) !void {
     const ends = try pair();
-    defer closeAll(&ends);
+    defer closeThrough(io, &ends);
     const bytes = try vast();
     defer posix.munmap(bytes);
     const wrote = try io.operateTimeout(.{ .net_write = .{ .socket_handle = ends[0], .data = &.{ bytes, bytes } } }, ms(5_000));
@@ -178,7 +184,7 @@ fn closeCarried(room: *const Rights, control_len: usize) void {
 /// std's stream write and read, on a runtime.
 fn operatesControlAlone(io: Io) !void {
     const ends = try pair();
-    defer closeAll(&ends);
+    defer closeThrough(io, &ends);
     var rights: Rights = .{
         .header = .{ .len = @offsetOf(Rights, "fd") + @sizeOf(posix.fd_t), .level = posix.SOL.SOCKET, .type = 1 }, // SCM_RIGHTS
         .fd = ends[0],
@@ -216,6 +222,44 @@ test "messages carry data and control data, on Threaded and on a runtime" {
     try operating.await(r.io());
     var vastly = try r.io().concurrent(operatesVastPieces, .{r.io()});
     try vastly.await(r.io());
+}
+
+/// A descriptor sent with "x", received as std's datagram receive carries it.
+fn receivesRights(io: Io) !void {
+    const ends = try pair();
+    defer closeThrough(io, &ends);
+    var rights: Rights = .{
+        .header = .{ .len = @offsetOf(Rights, "fd") + @sizeOf(posix.fd_t), .level = posix.SOL.SOCKET, .type = 1 }, // SCM_RIGHTS
+        .fd = ends[0],
+    };
+    try testing.expectEqual(@as(usize, 1), try message.send(io, ends[0], &.{"x"}, std.mem.asBytes(&rights)[0..rights.header.len], ms(5_000)));
+    var room: Rights align(@alignOf(usize)) = undefined;
+    var data: [16]u8 = undefined;
+    var messages: [1]Io.net.IncomingMessage = .{.init};
+    messages[0].control = std.mem.asBytes(&room);
+    const failure, const received = (try io.operateTimeout(.{ .net_receive = .{ .socket_handle = ends[1], .message_buffer = &messages, .data_buffer = &data, .flags = .{} } }, ms(5_000))).net_receive;
+    if (failure) |err| return err;
+    try testing.expectEqual(@as(usize, 1), received);
+    try testing.expect(messages[0].control.len >= @offsetOf(Rights, "fd") + @sizeOf(posix.fd_t));
+    defer _ = posix.system.close(room.fd);
+    const flags = posix.system.fcntl(room.fd, posix.F.GETFD, @as(usize, 0));
+    try testing.expectEqual(posix.E.SUCCESS, posix.errno(flags));
+    try testing.expect(flags & posix.FD_CLOEXEC != 0);
+}
+
+test "a descriptor that comes with a receive is close-on-exec, on each backend" {
+    if (is_windows or !supported or !@hasDecl(posix.MSG, "CMSG_CLOEXEC")) return error.SkipZigTest;
+    const backends: []const reactor.Loop.Backend = if (builtin.target.os.tag == .linux) &.{ .io_uring, .epoll } else &.{.auto};
+    for (backends) |backend| {
+        var r: reactor.Runtime = undefined;
+        r.init(testing.allocator, .{ .backend = backend, .workers = 0, .max_tasks = 256, .stack_size = .fromRaw(256 << 10), .offload = .none }) catch |err| switch (err) {
+            error.BackendUnavailable => continue,
+            else => |e| return e,
+        };
+        defer r.deinit();
+        var task = try r.io().concurrent(receivesRights, .{r.io()});
+        try task.await(r.io());
+    }
 }
 
 /// One byte and the descriptor sent with it, read as std's stream read

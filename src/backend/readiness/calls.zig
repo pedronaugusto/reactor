@@ -264,7 +264,7 @@ fn netRead(r: Io.Operation.NetRead) ?Io.Operation.NetRead.Error!net.Stream.ReadR
         count = 1;
     }
     var msg: posix.msghdr = .{ .name = null, .namelen = 0, .iov = &iovecs, .iovlen = @intCast(count), .control = if (r.control.len == 0) null else r.control.ptr, .controllen = @intCast(r.control.len), .flags = 0 };
-    const flags: u32 = posix.MSG.DONTWAIT | @as(u32, if (@hasDecl(posix.MSG, "CMSG_CLOEXEC")) posix.MSG.CMSG_CLOEXEC else 0);
+    const flags: u32 = posix.MSG.DONTWAIT | close_on_exec;
     // One buffer and no control messages: `recv`, which costs less than
     // `recvmsg` (~7% on Darwin for a 64-byte message).
     const simple = count == 1 and r.control.len == 0;
@@ -325,8 +325,12 @@ fn netWrite(w: Io.Operation.NetWrite) ?Io.Operation.NetWrite.Error!usize {
     }
 }
 
+/// A descriptor that comes with a message is closed at an exec, where the
+/// flag exists; Darwin has none.
+const close_on_exec: u32 = if (@hasDecl(posix.MSG, "CMSG_CLOEXEC")) posix.MSG.CMSG_CLOEXEC else 0;
+
 fn receiveFlags(flags: net.ReceiveFlags) u32 {
-    return @as(u32, if (flags.oob) posix.MSG.OOB else 0) |
+    return close_on_exec | @as(u32, if (flags.oob) posix.MSG.OOB else 0) |
         @as(u32, if (flags.peek) posix.MSG.PEEK else 0) |
         @as(u32, if (flags.trunc) posix.MSG.TRUNC else 0);
 }

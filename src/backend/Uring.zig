@@ -706,7 +706,7 @@ fn submitIo(u: *Uring, o: *op.Op, operation: *const Io.Operation, ud: u64) void 
             const message = &r.message_buffer[0];
             m.iovecs[0] = .{ .base = r.data_buffer.ptr, .len = r.data_buffer.len };
             m.header = .{ .name = &m.address.any, .namelen = @sizeOf(Threaded.PosixAddress), .iov = &m.iovecs, .iovlen = 1, .control = message.control.ptr, .controllen = @intCast(message.control.len), .flags = 0 };
-            sqe.prep_recvmsg(r.socket_handle, &m.header, receiveFlags(r.flags));
+            sqe.prep_recvmsg(r.socket_handle, &m.header, results.receiveFlags(r.flags));
         },
         .net_send => |s| {
             o.state.storage.scratch = .{ .io_uring = .{ .message = undefined } };
@@ -1216,12 +1216,6 @@ fn nonEmpty(data: []const []u8) usize {
     var n: usize = 0;
     for (data) |d| n += @intFromBool(d.len > 0);
     return n;
-}
-
-fn receiveFlags(flags: net.ReceiveFlags) u32 {
-    return @as(u32, if (flags.oob) posix.MSG.OOB else 0) |
-        @as(u32, if (flags.peek) posix.MSG.PEEK else 0) |
-        @as(u32, if (flags.trunc) posix.MSG.TRUNC else 0);
 }
 
 fn unixToPosix(a: *const net.UnixAddress, storage: *posix.sockaddr.un) posix.socklen_t {

@@ -132,7 +132,7 @@ test "a socket write the send buffer has room for is made at once; one that woul
 }
 
 test "a socket write of more than a submission entry counts is sent short, at once and on the ring" {
-    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    if (builtin.target.os.tag != .linux or @sizeOf(usize) < 8) return error.SkipZigTest;
     const linux = std.os.linux;
     var l: Loop = undefined;
     l.init(testing.allocator, .{ .backend = .io_uring }) catch |err| switch (err) {

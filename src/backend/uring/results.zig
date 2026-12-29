@@ -145,6 +145,14 @@ pub fn sendFlags(flags: net.SendFlags) u32 {
         posix.MSG.NOSIGNAL;
 }
 
+/// std's receive flags as the kernel's; a descriptor that comes with the
+/// message is closed at an exec, as with a read's.
+pub fn receiveFlags(flags: net.ReceiveFlags) u32 {
+    return posix.MSG.CMSG_CLOEXEC | @as(u32, if (flags.oob) posix.MSG.OOB else 0) |
+        @as(u32, if (flags.peek) posix.MSG.PEEK else 0) |
+        @as(u32, if (flags.trunc) posix.MSG.TRUNC else 0);
+}
+
 fn accept(o: *op.Op, cqe: linux.io_uring_cqe) net.Server.AcceptError!net.Socket {
     const e = cqe.err();
     if (e != .SUCCESS) return switch (e) {
@@ -370,8 +378,7 @@ pub fn attempt(operation: Io.Operation) ?Io.Operation.Result {
             var iov: posix.iovec = .{ .base = r.data_buffer.ptr, .len = r.data_buffer.len };
             const message = &r.message_buffer[0];
             var msg: linux.msghdr = .{ .name = &address.any, .namelen = @sizeOf(Threaded.PosixAddress), .iov = (&iov)[0..1], .iovlen = 1, .control = message.control.ptr, .controllen = @intCast(message.control.len), .flags = 0 };
-            const flags = @as(u32, if (r.flags.oob) posix.MSG.OOB else 0) | @as(u32, if (r.flags.peek) posix.MSG.PEEK else 0) | @as(u32, if (r.flags.trunc) posix.MSG.TRUNC else 0);
-            const rc = linux.recvmsg(r.socket_handle, &msg, flags | posix.MSG.DONTWAIT);
+            const rc = linux.recvmsg(r.socket_handle, &msg, receiveFlags(r.flags) | posix.MSG.DONTWAIT);
             const e = linux.errno(rc);
             if (e == .AGAIN) return null;
             if (e != .SUCCESS) return .{ .net_receive = .{ receive(e), 0 } };
