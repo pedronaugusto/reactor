@@ -18,6 +18,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On a target without libc a search domain in resolv.conf written with the root's trailing dot (`search example.com.`) is searched as one without it.
 - On a target without libc a line of `/etc/hosts` or `/etc/resolv.conf` longer than 4,096 bytes is passed over, and the lines around it count.
 - On Windows a lookup whose wait the loop has no room for is `error.SystemResources`, and one canceled there is `error.Canceled`.
+- On Windows a wake of a loop, and an entry one loop passes on to another, is offered to the completion port again while the kernel has no memory for it. After ten seconds or more of that the program ends with a message.
 
 ## [0.12.0] - 2026-12-28
 

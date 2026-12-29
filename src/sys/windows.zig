@@ -8,6 +8,7 @@ const builtin = @import("builtin");
 const std = @import("std");
 const aegis = @import("aegis");
 const afd = @import("afd.zig");
+const win32 = @import("win32.zig");
 const windows = std.os.windows;
 const Handle = windows.HANDLE;
 const Status = windows.NTSTATUS;
@@ -66,6 +67,73 @@ pub fn post(port: Handle, key: usize, context: usize, status: Status, informatio
         .INSUFFICIENT_RESOURCES, .NO_MEMORY => error.SystemResources,
         else => |s| windows.unexpectedStatus(s),
     };
+}
+
+/// As `post`, for an entry something waits for and nobody would queue again:
+/// it is queued when this returns. The kernel takes memory for each entry;
+/// while it has none the thread offers the entry again, a millisecond or more
+/// apart, for ten seconds at least. Then, or on any other refusal, the program
+/// ends with a message, as what waits would wait for ever.
+pub fn deliver(port: Handle, key: usize, context: usize, status: Status, information: usize) void {
+    var delivery: Delivery = .{ .port = port, .key = key, .context = context, .status = status, .information = information };
+    offer(&delivery);
+}
+
+const Delivery = struct {
+    port: Handle,
+    key: usize,
+    context: usize,
+    status: Status,
+    information: usize,
+
+    fn attempt(d: *Delivery) PortError!void {
+        return post(d.port, d.key, d.context, d.status, d.information);
+    }
+
+    fn pause(_: *Delivery) void {
+        win32.Sleep(1);
+    }
+};
+
+/// How often `offer` pauses before it gives up.
+const most_pauses = 10_000;
+
+/// `delivery.attempt()` until it is taken, `delivery.pause()` between two tries.
+fn offer(delivery: anytype) void {
+    for (0..most_pauses) |_| {
+        delivery.attempt() catch |err| switch (err) {
+            error.SystemResources => {
+                delivery.pause();
+                continue;
+            },
+            error.Unexpected => break,
+        };
+        return;
+    }
+    std.debug.panic("reactor: a completion port took no entry", .{});
+}
+
+test "an entry the kernel has no memory for is offered again until it is taken" {
+    const Refusing = struct {
+        refusals: u32,
+        pauses: u32 = 0,
+        taken: u32 = 0,
+
+        fn attempt(r: *@This()) PortError!void {
+            if (r.pauses < r.refusals) return error.SystemResources;
+            r.taken += 1;
+        }
+
+        fn pause(r: *@This()) void {
+            r.pauses += 1;
+        }
+    };
+    for ([_]u32{ 0, 1, 50 }) |refusals| {
+        var refusing: Refusing = .{ .refusals = refusals };
+        offer(&refusing);
+        try std.testing.expectEqual(refusals, refusing.pauses);
+        try std.testing.expectEqual(1, refusing.taken);
+    }
 }
 
 /// How long `remove` waits: null for no limit, 0 for not at all, else a

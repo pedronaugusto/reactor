@@ -809,14 +809,15 @@ fn dispatch(b: *Iocp, e: sys.Entry, sink: anytype) void {
 /// An entry for an operation this loop did not submit: its handle is bound
 /// to this loop's port. It goes to the loop that did.
 fn forward(port: Handle, e: sys.Entry) void {
-    sys.post(port, e.key, e.context, e.iosb.u.Status, e.iosb.Information) catch |err|
-        std.debug.panic("reactor: an entry could not be passed on to its loop: {t}", .{err});
+    sys.deliver(port, e.key, e.context, e.iosb.u.Status, e.iosb.Information);
 }
 
-/// From any thread: ends a waiting `poll`.
+/// From any thread: ends a waiting `poll`. Its entry is on the port when this
+/// returns: whoever wakes the loop has left it something to do, and does not
+/// wake it again.
 pub fn wake(b: *Iocp) void {
     if (b.wake_pending.raise(.acq_rel)) return;
-    sys.post(b.port, key(), wake_context, .SUCCESS, 0) catch b.wake_pending.clear(.release);
+    sys.deliver(b.port, key(), wake_context, .SUCCESS, 0);
 }
 
 /// The port: what a host waits on, or its own.
