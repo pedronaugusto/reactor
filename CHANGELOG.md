@@ -6,8 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-29
+
+### Breaking
+
+- reactor's options, durations and sizes are the types of aegis 0.7, where they were aegis 0.6's: `Runtime.Options.stack_size` and `net.SocketOptions.ttl` are two of them. Migration: a program that names aegis in its own manifest pins 0.7.0 beside this version; what it writes for reactor stays as it is.
+
 ### Changed
 
+- Pins aegis 0.7.0 and shuttle 0.8.0.
 - The docs of `Runtime.Options.offload` and `Runtime.Options.stack_size` say what a file call by path takes of a task's stack on Windows with `offload = .none`, and that a stack there keeps what a task committed of it.
 - The doc of `kernel.overlapped` says what a handle opened for synchronous calls gets on a runtime: the status `INVALID_HANDLE`, the call not made.
 

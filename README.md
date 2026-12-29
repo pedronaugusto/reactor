@@ -10,7 +10,7 @@ drives it without giving up a thread.
 ## Install
 
 Requires Zig 0.17.1. Fetch with
-`zig fetch --save "git+https://github.com/pedronaugusto/reactor#v0.12.0"`, then
+`zig fetch --save "git+https://github.com/pedronaugusto/reactor#v0.13.0"`, then
 obtain the `reactor` module through `b.dependency` and add it to your
 executable's imports. reactor depends on std,
 [aegis](https://github.com/pedronaugusto/aegis) and
