@@ -474,13 +474,14 @@ pub fn waiting(l: *const Loop) bool {
 }
 
 /// The longest a host may wait before calling `run(.nowait)`; null when
-/// no timer is armed and nothing is ready. Zero while the kernel has not
+/// no timer is armed and nothing is ready. Zero after a `wake` no `run` has
+/// returned for yet. Zero while the kernel has not
 /// been handed an operation submitted since the loop last asked it, as by a
 /// callback: only a `run` does that, and until then `backendHandle` says
 /// nothing of the operation. Zero as well before io_uring's first `run`, which
 /// has the ring listen for a `wake`.
 pub fn nextTimeout(l: *const Loop) ?Io.Duration {
-    if (l.ready.head != null or l.backend.hasCompletions() or l.backend.hasUnsent()) return .zero;
+    if (l.ready.head != null or l.woken.raised(.acquire) or l.backend.hasCompletions() or l.backend.hasUnsent()) return .zero;
     const next = l.wheel.next() orelse return null;
     const left = l.clock.awake().durationTo(clocks.awakeAt(next)) catch return .zero; // a timer already due is zero away
     return left.toIoDuration();
@@ -536,7 +537,9 @@ fn deadlineTick(l: *const Loop, t: Io.Clock.Timestamp) clocks.Tick {
 }
 
 fn waitFor(l: *const Loop, deadline: ?clocks.Awake) backends.Wait {
-    if (l.ready.head != null) return .nowait;
+    // A wake's own completion may be gone: a submission takes what the ring
+    // has when it is short of room.
+    if (l.ready.head != null or l.woken.raised(.acquire)) return .nowait;
     const timer: ?clocks.Awake = if (l.wheel.count == 0) null else if (l.wheel.next()) |tick| clocks.awakeAt(tick) else null;
     const until: clocks.Awake = if (timer) |t| (if (deadline) |d| earlier(t, d) else t) else deadline orelse return .forever;
     const left = l.clock.awake().durationTo(until) catch return .nowait; // already past: no wait

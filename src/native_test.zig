@@ -1125,6 +1125,33 @@ test "native: an operation a cancel interrupted in a kernel worker is canceled, 
     try testing.expectError(error.Canceled, results.of(&streaming, interrupted).io);
 }
 
+test "native: a wake taken by a submission short of room ends the next run and the host's wait" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    var loop = pressureLoop() catch |err| switch (err) {
+        error.BackendUnavailable => return error.SkipZigTest,
+        else => return err,
+    };
+    defer loop.deinit();
+    var done = std.atomic.Value(bool).init(false);
+    const guard = try std.Thread.spawn(.{}, ringGuard, .{&done});
+    defer {
+        done.store(true, .release);
+        guard.join();
+    }
+    // The first run has the ring listen for a wake.
+    _ = try loop.run(.nowait);
+    try testing.expectEqual(@as(?Io.Duration, null), loop.nextTimeout());
+    loop.wake();
+    // What a submission does that the ring has no room for.
+    var cqes: [1]linux.io_uring_cqe = undefined;
+    while (try loop.backend.io_uring.ring.copy_cqes(&cqes, 1) == 0) {}
+    loop.pressure.complete(&loop.pressure, cqes[0]);
+    try testing.expect(!loop.backend.io_uring.wake_pending.raised(.acquire));
+    try testing.expectEqual(@as(?Io.Duration, .zero), loop.nextTimeout());
+    try testing.expectEqual(@as(u32, 0), try loop.run(.once));
+    try testing.expectEqual(@as(?Io.Duration, null), loop.nextTimeout());
+}
+
 noinline fn shallowAfterDeep(io: Io, duration: Io.Duration) !u8 {
     var address: usize = 0;
     try testing.expectEqual(@as(u8, 73), try deepLive(io, &address));

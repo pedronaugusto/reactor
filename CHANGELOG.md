@@ -30,6 +30,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A cancel that reaches a call just as its lane, able to make no thread, refuses it ends the call: `error.Canceled`, at once.
 - A call with no error for a refusal, queued on a lane that then can make no thread, waits for one like any other.
 - On io_uring a read, a write or a sync of a file whose cancel or deadline interrupts it in a kernel worker, as on a network file system, reports that, not `error.Unexpected`.
+- `Loop.wake` ends the next `Loop.run` on io_uring also when a submission that found the ring short of room took the wake in, and `Loop.nextTimeout` is zero until then.
 
 ## [0.12.0] - 2026-12-28
 

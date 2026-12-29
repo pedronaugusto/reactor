@@ -206,6 +206,9 @@ deferred: []linux.io_uring_cqe,
 deferred_head: usize = 0,
 deferred_count: usize = 0,
 draining_pressure: bool = false,
+/// Completions were taken under pressure since the last wait: that wait must
+/// not be for them.
+drained: bool = false,
 /// Installed by the loop on its owner before submissions. Pressure drains
 /// kernel ownership while leaving user callbacks queued until Loop.run.
 pressure: ?*Pressure = null,
@@ -411,6 +414,7 @@ fn drainPressure(u: *Uring) void {
     const previous = u.draining_pressure;
     u.draining_pressure = true;
     defer u.draining_pressure = previous;
+    if (count > 0) u.drained = true;
     for (cqes[0..count]) |cqe| pressure.complete(pressure, cqe);
 }
 
@@ -894,7 +898,9 @@ fn take(u: *Uring, wait: Wait, sink: anytype) error{ SystemResources, Unexpected
         u.complete(cqe, sink);
         taken = true;
     }
-    try u.enter(if (taken) .nowait else wait);
+    const drained = u.drained;
+    u.drained = false;
+    try u.enter(if (taken or drained) .nowait else wait);
     var cqes: [256]linux.io_uring_cqe = undefined;
     while (true) {
         const n = u.ring.copy_cqes(&cqes, 0) catch |err| switch (err) {
