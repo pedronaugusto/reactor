@@ -806,6 +806,16 @@ test "a timed out native overlapped request drains before its frame is overwritt
     try testing.expectEqualSlices(u8, &@as([32]u8, @splat(0xa5)), &buffer);
 }
 
+test "a connection gone between its report and its accept is that connection's end, not the listener's" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const results = @import("backend/iocp/results.zig");
+    for ([_]std.os.windows.NTSTATUS{ .INVALID_PARAMETER, .INVALID_CONNECTION, .CONNECTION_INVALID, .CONNECTION_RESET, .CONNECTION_ABORTED }) |status|
+        try testing.expectEqual(error.ConnectionAborted, results.take(status));
+    // Before a connection was reported the same status is the socket's own.
+    try testing.expectEqual(error.SocketNotListening, results.accept(.INVALID_PARAMETER));
+    try testing.expectEqual(error.SystemResources, results.take(.INSUFFICIENT_RESOURCES));
+}
+
 /// A lookup under way whose answer, or whose cancel, has come: its event is set.
 fn answeredLookup() !lookup_request.Request {
     const event = win32.CreateEventW(null, .TRUE, .TRUE, null) orelse return error.SystemResources;

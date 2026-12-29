@@ -470,7 +470,8 @@ fn advance(b: *Iocp, o: *op.Op, first_status: Status, first_information: usize) 
             if (status != .SUCCESS) {
                 sys.close(a.socket);
                 afd.deferAccept(s.target, a.response.info.Sequence);
-                o.result = results.of(o, status, 0);
+                // An abort is the client's here: the listener's end is a cancel.
+                o.result = if (status != .CONNECTION_ABORTED and results.ended(status)) results.of(o, status, 0) else .{ .accept = results.take(status) };
                 return true;
             }
             // The new socket's calls finish on the port of the loop that

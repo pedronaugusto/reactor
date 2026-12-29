@@ -20,6 +20,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On Windows a lookup whose wait the loop has no room for is `error.SystemResources`, and one canceled there is `error.Canceled`.
 - On Windows a wake of a loop, and an entry one loop passes on to another, is offered to the completion port again while the kernel has no memory for it. After ten seconds or more of that the program ends with a message.
 - A signal that arrives while the last `Signals` listening for it stops reaches that listener or the handler that was there before, on POSIX.
+- On Windows an accept whose connection is gone by the time it is taken is `error.ConnectionAborted`, as on POSIX, not `error.SocketNotListening`: the listener listens on.
 
 ## [0.12.0] - 2026-12-28
 

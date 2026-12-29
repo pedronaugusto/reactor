@@ -262,3 +262,13 @@ pub fn accept(status: Status) net.Server.AcceptError {
         else => unexpected(status),
     };
 }
+
+/// Why a connection the listener reported could not be taken. It was
+/// listening when it reported it, so what the driver finds invalid is the
+/// connection, ended by its client meanwhile: the next accept is another's.
+pub fn take(status: Status) net.Server.AcceptError {
+    return switch (status) {
+        .INVALID_PARAMETER, .INVALID_CONNECTION, .CONNECTION_INVALID => error.ConnectionAborted,
+        else => accept(status),
+    };
+}
