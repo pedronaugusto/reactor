@@ -252,18 +252,18 @@ fn listenWindows(sys: system.System, path: []const u8, options: ListenOptions) L
 /// Ends a server instance's client, from any task: its reads and writes
 /// under way and after end with the pipe's disconnection, as `abort` ends
 /// a socket's. The instance stays open: its owner closes it. A refusal
-/// means it is ended already. Under a hooked `Io` it does nothing: there
-/// is no named pipe to end.
+/// means it is ended already. It is no cancelation point, as `abort` is
+/// none. Under a hooked `Io` it does nothing: there is no named pipe to end.
 pub fn disconnect(io: Io, server_end: Io.File) void {
     if (system.of(io) == null) return;
     if (supported) disconnectWindows(io, server_end);
 }
 
 fn disconnectWindows(io: Io, server_end: Io.File) void {
-    // An instance that cannot be disconnected has no client, which is what this asks; a cancel stays asked for.
-    _ = control(io, server_end, pipe_windows.fsctl_pipe_disconnect) catch |err| switch (err) {
-        error.Canceled => return io.recancel(),
-    };
+    const protection = io.swapCancelProtection(.blocked);
+    defer _ = io.swapCancelProtection(protection); // what it was is this call's own `.blocked`
+    // An instance that cannot be disconnected has no client, which is what this asks.
+    _ = control(io, server_end, pipe_windows.fsctl_pipe_disconnect) catch aegis.assert.never("cancellation is protected");
 }
 
 /// One device control on a pipe's end: the status it ended with.

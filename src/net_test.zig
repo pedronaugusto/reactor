@@ -3,6 +3,7 @@
 //! and a lookup with too many answers.
 const builtin = @import("builtin");
 const std = @import("std");
+const aegis = @import("aegis");
 const testing = std.testing;
 const Io = std.Io;
 const IpAddress = Io.net.IpAddress;
@@ -11,6 +12,9 @@ const shakedown = @import("shakedown");
 const reactor = @import("reactor.zig");
 const net = reactor.net;
 const stub = @import("ops/resolve.zig");
+const cancel = @import("testing/cancel.zig");
+const Raised = @import("sync/Raised.zig");
+const Seam = @import("reactor.testing").Seam;
 
 fn ms(n: i64) Io.Timeout {
     return .{ .duration = .{ .raw = .fromMilliseconds(n), .clock = .awake } };
@@ -543,6 +547,58 @@ test "abort ends a read another task waits in" {
     net.abort(io, stream.socket.handle);
     // End of stream, or an error: either way, not waiting.
     if (reading.await(io)) |n| try testing.expectEqual(@as(usize, 0), n) else |_| {}
+}
+
+/// A read of one, that says when it has ended.
+fn readToEnd(io: Io, socket: Io.net.Socket.Handle, over: *Raised) !usize {
+    defer aegis.assert.invariant(!over.raise(.release), "one read ends once");
+    return readOne(io, socket);
+}
+
+/// Aborts `socket` with this task's cancel asked for and not yet reported,
+/// which the next cancelation point still reports.
+fn abortCanceled(io: Io, socket: Io.net.Socket.Handle) Io.Cancelable!void {
+    cancel.requested(io);
+    net.abort(io, socket);
+    return io.checkCancel();
+}
+
+/// `through` is the `Io` the abort is called with, over `io` or `io` itself.
+fn abortWithCancelDue(io: Io, through: Io) !void {
+    var listener = try (try IpAddress.parse("127.0.0.1", 0)).listen(io, .{ .reuse_address = true });
+    defer listener.deinit(io);
+    const stream = try listener.socket.address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+    var over: Raised = .{};
+    var reading = io.concurrent(readToEnd, .{ io, stream.socket.handle, &over }) catch return error.SkipZigTest;
+    defer if (reading.cancel(io)) |_| {} else |_| {}; // how it ended is checked below
+    var aborting = io.concurrent(abortCanceled, .{ through, stream.socket.handle }) catch return error.SkipZigTest;
+    try testing.expectError(error.Canceled, aborting.cancel(io));
+    for (0..1000) |_| {
+        if (over.raised(.acquire)) break;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    }
+    // Ended by the abort: the cancel here only takes what it ended with.
+    if (reading.cancel(io)) |n| try testing.expectEqual(@as(usize, 0), n) else |err| try testing.expect(err != error.Canceled);
+}
+
+test "abort ends a read another task waits in when its caller's cancel is asked for, and the cancel stays asked for" {
+    try abortWithCancelDue(testing.io, testing.io);
+    // Under a hooked `Io` the abort is the `Io`'s own shutdown, which on
+    // Windows leaves a waiting read to the peer.
+    if (builtin.target.os.tag != .windows) {
+        var s: Seam = undefined;
+        s.init(testing.io);
+        try abortWithCancelDue(testing.io, s.io());
+    }
+    if (!@import("Scheduler.zig").supported) return;
+    var r: reactor.Runtime = undefined;
+    r.init(testing.allocator, .{ .workers = 2, .max_tasks = 64 }) catch |err| switch (err) {
+        error.BackendUnavailable => return,
+        else => |e| return e,
+    };
+    defer r.deinit();
+    try abortWithCancelDue(r.io(), r.io());
 }
 
 test "abort of a connection its peer reset takes the reset as the end it already is" {

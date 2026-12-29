@@ -10,7 +10,9 @@ const Io = std.Io;
 /// disconnect, since AFD's graceful one leaves a pending receive waiting for
 /// the peer. The socket stays open: its owner closes it. Under a hooked
 /// `Io` (`reactor.testing`) it is the `Io`'s shutdown on Windows too: a
-/// simulation's sockets take no AFD control.
+/// simulation's sockets take no AFD control. It is no cancelation point: a
+/// caller whose cancel is asked for ends the socket's operations all the same,
+/// and the cancel stays asked for.
 ///
 /// It ends waits on a connection only. A socket with none (a datagram
 /// socket, which answers that it is not connected) has nothing a shutdown
@@ -24,37 +26,24 @@ const Io = std.Io;
 /// server closing its connections, a deadline poisoning one), which is why
 /// it is a check and not an error returned.
 pub fn abort(io: Io, socket: Io.net.Socket.Handle) void {
-    if (builtin.target.os.tag == .windows and system.of(io) != null) {
-        const windows = std.os.windows;
-        const info: windows.AFD.PARTIAL_DISCONNECT_INFO = .{
-            .DisconnectMode = .{ .SEND = true, .RECEIVE = true, .ABORTIVE = true },
-            .Timeout = -1,
-        };
-        const operation: Io.Operation = .{ .device_io_control = .{
-            .file = .{ .handle = socket, .flags = .{ .nonblocking = false } },
-            .code = windows.IOCTL.AFD.PARTIAL_DISCONNECT,
-            .in = std.mem.asBytes(&info),
-        } };
-        const result = io.operate(operation) catch |err| switch (err) {
-            // A cancel stays asked for.
-            error.Canceled => return io.recancel(),
-        };
+    if (builtin.target.os.tag == .windows) if (system.of(io)) |sys| {
         // No connection leaves nothing for it to end: a wait on such a socket
         // is ended by its own cancel, as on POSIX.
-        system.expectDisconnected(result.device_io_control.u.Status, "its operations waiting");
-        return;
-    }
+        return system.expectDisconnected(sys.call(.afd_reset, .{socket}), "its operations waiting");
+    };
     // The system's own shutdown, which names the reset FreeBSD answers; a hooked
     // `Io`'s sockets are its own, shut down its way.
-    if (builtin.target.os.tag != .windows) if (system.of(io)) |sys| return shutDown(io, sys.call(.socket_shutdown, .{socket}));
-    shutDown(io, io.vtable.netShutdown(io.userdata, socket, .both));
+    if (builtin.target.os.tag != .windows) if (system.of(io)) |sys| return shutDown(sys.call(.socket_shutdown, .{socket}));
+    const protection = io.swapCancelProtection(.blocked);
+    defer _ = io.swapCancelProtection(protection); // what it was is this call's own `.blocked`
+    shutDown(io.vtable.netShutdown(io.userdata, socket, .both));
 }
 
 /// What a shutdown's answer leaves: nothing, or a Debug build stopped at a
 /// refusal that leaves the socket's waits waiting.
-fn shutDown(io: Io, answer: Io.net.ShutdownError!void) void {
+fn shutDown(answer: Io.net.ShutdownError!void) void {
     answer catch |err| switch (err) {
-        error.Canceled => io.recancel(),
+        error.Canceled => aegis.assert.never("the system's shutdown reports no cancel, and the Io's is protected from one"),
         // Reset or disconnected: its waits have ended already.
         error.ConnectionAborted, error.ConnectionResetByPeer => {},
         // No connection: nothing for a shutdown to end (see above).

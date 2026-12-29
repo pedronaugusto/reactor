@@ -13,6 +13,7 @@ const net = reactor.net;
 const pipe = net.pipe;
 const Runtime = @import("Runtime.zig");
 const supported = @import("Scheduler.zig").supported;
+const cancel = @import("testing/cancel.zig");
 
 fn skipOffWindows() !void {
     if (builtin.target.os.tag != .windows) return error.SkipZigTest;
@@ -205,6 +206,38 @@ test "a server's disconnect ends its client's read under way" {
     try io.sleep(.fromMilliseconds(50), .awake);
     pipe.disconnect(io, conn);
     try testing.expect(std.meta.isError(reading.await(io)));
+}
+
+/// Disconnects `server_end` with this task's cancel asked for and not yet
+/// reported, which the next cancelation point still reports.
+fn disconnectCanceled(io: Io, server_end: Io.File) Io.Cancelable!void {
+    cancel.requested(io);
+    pipe.disconnect(io, server_end);
+    return io.checkCancel();
+}
+
+fn disconnectWithCancelDue(io: Io) !void {
+    var name_buffer: [64]u8 = undefined;
+    const name = uniqueName(io, &name_buffer);
+    var listener = try net.listenPipe(io, name, .{ .security = .token_default });
+    defer listener.deinit(io);
+    var connected = try net.connectPipe(io, name, .{});
+    defer connected.deinit(io);
+    var accepted = try listener.accept(io);
+    defer accepted.deinit(io);
+    var disconnecting = io.concurrent(disconnectCanceled, .{ io, accepted.borrow().* }) catch return error.SkipZigTest;
+    try testing.expectError(error.Canceled, disconnecting.cancel(io));
+    // A write to a client that is there is taken into the pipe's buffer.
+    try testing.expect(std.meta.isError(accepted.borrow().writeStreamingAll(io, "x")));
+}
+
+test "a server's disconnect ends its client when its caller's cancel is asked for, and the cancel stays asked for" {
+    try skipOffWindows();
+    try disconnectWithCancelDue(testing.io);
+    var r: Runtime = undefined;
+    try runtime(&r);
+    defer r.deinit();
+    try disconnectWithCancelDue(r.io());
 }
 
 test "off a runtime a pipe's readiness wait is unbounded, and a deadline ends its read" {
