@@ -77,7 +77,9 @@ test "getaddrinfo's and Winsock's codes are named as std names a lookup's failur
         try testing.expectEqual(error.NameServerFailure, getaddrinfo.failure(.AGAIN));
         try testing.expectEqual(error.NameServerFailure, getaddrinfo.failure(.FAIL));
         try testing.expectEqual(error.SystemResources, getaddrinfo.failure(.MEMORY));
-        if (@hasField(std.c.EAI, "NODATA")) try testing.expectEqual(error.UnknownHostName, getaddrinfo.failure(@field(std.c.EAI, "NODATA")));
+        inline for (.{ "NODATA", "ADDRFAMILY" }) |name| {
+            if (@hasField(std.c.EAI, name)) try testing.expectEqual(error.UnknownHostName, getaddrinfo.failure(@field(std.c.EAI, name)));
+        }
     }
     if (@import("builtin").target.os.tag == .windows) {
         const windows = @import("sys/lookup_windows.zig");

@@ -11,7 +11,7 @@ const IpAddress = Io.net.IpAddress;
 pub const available = builtin.link_libc and builtin.target.os.tag != .windows;
 
 /// getaddrinfo's failures, by std's lookup names: no such name, or none of
-/// the family (`EAI_NONAME`, `EAI_NODATA`); no usable answer from the
+/// the family (`EAI_NONAME`, `EAI_NODATA`, `EAI_ADDRFAMILY`); no usable answer from the
 /// resolver (`EAI_AGAIN`, `EAI_FAIL`, and the codes left: the system's own
 /// failure); an answer with no address; memory (`EAI_MEMORY`).
 pub const Error = error{ UnknownHostName, NameServerFailure, NoAddressReturned, SystemResources };
@@ -68,7 +68,10 @@ pub fn lookup(name: []const u8, port: u16, family: ?IpAddress.Family, out: []IpA
 /// A getaddrinfo code, as std names a lookup's failure.
 pub fn failure(code: std.c.EAI) Error {
     if (code == .NONAME) return error.UnknownHostName;
-    if (@hasField(std.c.EAI, "NODATA") and code == @field(std.c.EAI, "NODATA")) return error.UnknownHostName;
+    // Which of the two a system has, and gives for a name with no address of the family, differs.
+    inline for (.{ "NODATA", "ADDRFAMILY" }) |name| {
+        if (@hasField(std.c.EAI, name) and code == @field(std.c.EAI, name)) return error.UnknownHostName;
+    }
     if (code == .MEMORY) return error.SystemResources;
     // EAI_AGAIN and EAI_FAIL, and the rest: the resolver gave no usable answer.
     return error.NameServerFailure;
