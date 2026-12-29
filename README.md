@@ -291,7 +291,8 @@ off every runtime's task counted by `reactor.fallbacks()`.
 
 ## Scope
 
-Linux (io_uring 5.19+, epoll where io_uring is older, missing or refused),
+Linux (io_uring from 5.19 on; epoll where the kernel is older, or io_uring is
+missing or refused; asked for by name there, io_uring is `BackendUnavailable`),
 macOS, FreeBSD and NetBSD (kqueue), and Windows 8+ (IOCP). The kqueue code
 names OpenBSD and DragonFly BSD too, but no build of it for them is checked.
 On other systems `init` returns `BackendUnavailable`. No 32-bit targets: a

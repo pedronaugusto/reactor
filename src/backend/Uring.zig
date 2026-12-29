@@ -17,6 +17,7 @@
 //! it is canceled.
 const Uring = @This();
 
+const builtin = @import("builtin");
 const std = @import("std");
 const Raised = @import("../sync/Raised.zig");
 const aegis = @import("aegis");
@@ -234,14 +235,13 @@ pub fn init(gpa: Allocator, options: Options) (InitError || Allocator.Error)!Uri
     // Every operation, every accept a listener keeps armed, and the rest.
     u.targets = try .init(gpa, options.pending_bound +| options.entries *| Accept.bound +| options.persistent);
     errdefer u.targets.deinit(gpa);
-    u.ring = try setup(options, &u.features, &u.taskrun_flag);
+    try u.setup(options);
     errdefer u.ring.deinit();
-    u.supported = probe(&u.ring);
     u.features.waitid = !options.off.waitid and u.has(.WAITID);
     u.features.msg_ring = !options.off.msg_ring and u.has(.MSG_RING);
-    u.features.linked_timeout = !options.off.linked_timeout and u.has(.LINK_TIMEOUT);
+    u.features.linked_timeout = !options.off.linked_timeout;
     u.features.zero_copy = !options.off.zero_copy and u.has(.SEND_ZC);
-    u.accepts = try Accept.init(gpa, options.entries, !options.off.accept_ahead and u.has(.ACCEPT));
+    u.accepts = try Accept.init(gpa, options.entries, !options.off.accept_ahead);
     errdefer u.accepts.deinit(gpa);
     u.files = try Files.init(gpa, &u.ring, options.entries, !options.off.fixed_files, options.kept);
     errdefer u.files.deinit(gpa);
@@ -255,57 +255,68 @@ pub fn init(gpa: Allocator, options: Options) (InitError || Allocator.Error)!Uri
     return u;
 }
 
-/// The ring, with every flag the kernel takes, dropping them one by one.
-fn setup(options: Options, features: *Features, taskrun_flag: *bool) InitError!linux.IoUring {
+/// One way to ask for a ring.
+const Way = struct { flags: u32, defer_taskrun: bool = false, taskrun_flag: bool = false };
+
+/// The ways without a submission thread, the newest kernel's first: Linux
+/// 6.1, 6.0 and 5.19. `TASKRUN_FLAG`: the kernel marks the ring when
+/// completions wait to be run, so a poll that has nothing to submit or wait
+/// for can skip the syscall.
+const ways = [_]Way{
+    .{ .flags = linux.IORING_SETUP_SINGLE_ISSUER | linux.IORING_SETUP_DEFER_TASKRUN | linux.IORING_SETUP_TASKRUN_FLAG, .defer_taskrun = true, .taskrun_flag = true },
+    .{ .flags = linux.IORING_SETUP_SINGLE_ISSUER | linux.IORING_SETUP_COOP_TASKRUN | linux.IORING_SETUP_TASKRUN_FLAG, .taskrun_flag = true },
+    .{ .flags = linux.IORING_SETUP_COOP_TASKRUN },
+};
+
+/// The ring, by the newest way the kernel takes, and the opcodes it has. A
+/// kernel before the floor is refused, whichever way it took.
+fn setup(u: *Uring, options: Options) InitError!void {
     if (options.entries < 2) return error.BackendUnavailable;
-    const want_defer = options.sqpoll == null and !options.off.defer_taskrun;
-    // TASKRUN_FLAG: the kernel marks the ring when completions wait to be
-    // run, so a poll that has nothing to submit or wait for can skip the
-    // syscall.
-    const taskrun = linux.IORING_SETUP_TASKRUN_FLAG;
-    const tries = [_]struct { flags: u32, defer_taskrun: bool, taskrun_flag: bool }{
-        .{ .flags = linux.IORING_SETUP_SINGLE_ISSUER | linux.IORING_SETUP_DEFER_TASKRUN | linux.IORING_SETUP_SUBMIT_ALL | taskrun, .defer_taskrun = true, .taskrun_flag = true },
-        .{ .flags = linux.IORING_SETUP_SINGLE_ISSUER | linux.IORING_SETUP_COOP_TASKRUN | linux.IORING_SETUP_SUBMIT_ALL | taskrun, .defer_taskrun = false, .taskrun_flag = true },
-        .{ .flags = linux.IORING_SETUP_COOP_TASKRUN | linux.IORING_SETUP_SUBMIT_ALL, .defer_taskrun = false, .taskrun_flag = false },
-        .{ .flags = 0, .defer_taskrun = false, .taskrun_flag = false },
-    };
-    for (tries) |t| {
-        if (t.defer_taskrun and !want_defer) continue;
+    const polled = [1]Way{.{ .flags = linux.IORING_SETUP_SQPOLL | @as(u32, if (options.sqpoll) |polling| (if (polling.cpu != null) linux.IORING_SETUP_SQ_AFF else 0) else 0) }};
+    const tries: []const Way = if (options.sqpoll != null) &polled else if (options.off.defer_taskrun) ways[1..] else &ways;
+    for (tries) |way| {
         var params = std.mem.zeroInit(linux.io_uring_params, .{
-            .flags = (if (options.sqpoll) |polling| linux.IORING_SETUP_SQPOLL | linux.IORING_SETUP_SUBMIT_ALL | @as(u32, if (polling.cpu != null) linux.IORING_SETUP_SQ_AFF else 0) else t.flags) | linux.IORING_SETUP_CQSIZE | @as(u32, if (options.disabled) linux.IORING_SETUP_R_DISABLED else 0),
+            .flags = way.flags | linux.IORING_SETUP_SUBMIT_ALL | linux.IORING_SETUP_CQSIZE | @as(u32, if (options.disabled) linux.IORING_SETUP_R_DISABLED else 0),
             .sq_thread_idle = if (options.sqpoll) |polling| polling.idle.raw() else 0, // c-os-boundary: the kernel's ring parameters
             .sq_thread_cpu = if (options.sqpoll) |polling| polling.cpu orelse 0 else 0,
             .cq_entries = options.completions,
         });
-        const ring = linux.IoUring.init_params(options.entries, &params) catch |err| switch (err) {
+        u.ring = linux.IoUring.init_params(options.entries, &params) catch |err| switch (err) {
             error.ArgumentsInvalid => continue,
             error.PermissionDenied, error.SystemOutdated => return error.BackendUnavailable,
             error.ProcessFdQuotaExceeded, error.SystemFdQuotaExceeded, error.SystemResources => return error.SystemResources,
             else => return error.Unexpected,
         };
-        // The floor: completions never dropped, and a wait with a timeout.
-        if (params.features & linux.IORING_FEAT_NODROP == 0 or params.features & linux.IORING_FEAT_EXT_ARG == 0) {
-            var r = ring;
-            r.deinit();
-            return error.BackendUnavailable;
-        }
-        features.defer_taskrun = options.sqpoll == null and t.defer_taskrun;
-        taskrun_flag.* = options.sqpoll == null and t.taskrun_flag;
-        return ring;
+        errdefer u.ring.deinit();
+        u.supported = try probe(&u.ring);
+        if (!u.has(floor)) return error.BackendUnavailable;
+        u.features.defer_taskrun = way.defer_taskrun;
+        u.taskrun_flag = way.taskrun_flag;
+        return;
     }
     return error.BackendUnavailable;
 }
 
-/// The optional opcodes `ring`'s kernel supports: none where it cannot be
-/// probed.
-fn probe(ring: *linux.IoUring) std.EnumSet(linux.IORING_OP) {
+/// The operation that came with Linux 5.19, the oldest kernel whose io_uring
+/// reactor runs on: with it came the cancel by descriptor a close ends its
+/// socket's operations with, which has no mark of its own. A kernel is asked
+/// for its operations from 5.6 on.
+const floor: linux.IORING_OP = .SOCKET;
+
+/// A test's: while it is raised a ring's kernel is one before the floor.
+pub var before_floor_for_test: Raised = .{};
+
+/// The opcodes `ring`'s kernel has.
+fn probe(ring: *linux.IoUring) InitError!std.EnumSet(linux.IORING_OP) {
+    // One that cannot be asked cannot be held to the floor.
+    const p = ring.get_probe() catch return error.BackendUnavailable;
     var supported: std.EnumSet(linux.IORING_OP) = .empty;
-    const p = ring.get_probe() catch return supported;
     // Read by index: a newer kernel may name opcodes this enum does not.
     for (p.ops[0..@min(p.ops_len, p.ops.len)], 0..) |o, i| {
         if (o.flags & linux.IO_URING_OP_SUPPORTED == 0) continue;
         if (std.enums.fromInt(linux.IORING_OP, i)) |known| supported.insert(known);
     }
+    if (builtin.is_test and before_floor_for_test.raised(.acquire)) supported.remove(floor);
     return supported;
 }
 
@@ -670,7 +681,7 @@ fn submitIo(u: *Uring, o: *op.Op, operation: *const Io.Operation, ud: u64) void 
 fn submitClose(u: *Uring, fd: linux.fd_t, ud: u64) void {
     u.accepts.close(u, fd);
     u.files.remove(u, fd);
-    if (u.active != 0 and u.has(.ASYNC_CANCEL)) {
+    if (u.active != 0) {
         const cancel_sqe = u.entry();
         cancel_sqe.prep_cancel_fd(fd, linux.IORING_ASYNC_CANCEL_ALL);
         // Hard-linked: the close runs whatever the cancel found.

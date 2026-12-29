@@ -605,7 +605,8 @@ is kept by this list and the tests rather than a checked rank.
   a task with its own stack can suspend inside it.
 - **Work stealing with a budget by default** (tokio's and Go's shape; one hot connection must not starve its
   worker), `per_core` shared-nothing as an option.
-- **Backends:** io_uring, with epoll where io_uring is too old, missing or refused (Docker's default seccomp and
+- **Backends:** io_uring, with epoll where io_uring is missing, refused or below the README's floor, which a new ring
+  is held to by the operations its kernel names (Docker's default seccomp and
   `kernel.io_uring_disabled` refuse it in common deployments); kqueue on macOS, FreeBSD and NetBSD, one backend and no
   GCD threads; IOCP over AFD on Windows, where std's sockets already are AFD endpoints.
 - **Blocking calls run on lanes, never inline on a worker.** A refused lane call returns its refusal as an

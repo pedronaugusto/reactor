@@ -982,6 +982,27 @@ test "native: fixed-buffer registrations survive worker adoption and owner teard
     }
 }
 
+test "native: a kernel before the floor is refused by name, with a submission thread too, and gets epoll where none is named" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    const Uring = @import("backend/Uring.zig");
+    var loop: Loop = undefined;
+    // Where the system refuses every ring there is no floor to hold.
+    loop.init(testing.allocator, .{ .backend = .io_uring, .max_ops = 8 }) catch |err| switch (err) {
+        error.BackendUnavailable => return error.SkipZigTest,
+        else => return err,
+    };
+    loop.deinit();
+    _ = Uring.before_floor_for_test.raise(.release);
+    defer Uring.before_floor_for_test.clear(.release);
+    try testing.expectError(error.BackendUnavailable, loop.init(testing.allocator, .{ .backend = .io_uring, .max_ops = 8 }));
+    for ([_]Loop.Backend{ .io_uring, .auto }) |backend| {
+        try testing.expectError(error.BackendUnavailable, loop.init(testing.allocator, .{ .backend = backend, .max_ops = 8, .sqpoll = .{ .idle = .literal("1ms") } }));
+    }
+    try loop.init(testing.allocator, .{ .max_ops = 8 });
+    defer loop.deinit();
+    try testing.expect(loop.backend == .epoll);
+}
+
 test "native: SQPOLL close captures published fixed-file references before unregister" {
     if (builtin.target.os.tag != .linux) return error.SkipZigTest;
     var kept = try Loop.Kept.init(testing.allocator);
