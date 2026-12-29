@@ -39,6 +39,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On Windows `net.abort` and `net.pipe.disconnect` end what waits on the socket or the pipe whether or not the calling task's cancel is asked for, and the cancel stays asked for. Under a hooked `Io` (`reactor.testing`) `net.abort` does so on every system.
 - On a libc target a lookup of an address with the other family asked for, `127.0.0.1` with `.ip6`, is `UnknownHostName` where libc answers `EAI_ADDRFAMILY`, as it is elsewhere.
 - `net.resolve` gives at most `net.max_addresses` addresses on every `Io`, however many it is given room for.
+- On a target without libc a name in a DNS reply is followed through at most 127 compression pointers, one for each label a name can have. A reply with more is no usable answer.
 
 ## [0.12.0] - 2026-12-28
 

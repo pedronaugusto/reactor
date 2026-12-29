@@ -625,23 +625,27 @@ fn queryFor(out: *[288]u8, name: *const Wire, rr: u16, id: u16) []const u8 {
     return out[0 .. i + 11];
 }
 
+/// The most compression pointers followed for one name: one for each label it
+/// can have, 127 of one byte in the 255 a name takes (RFC 1035, 3.1).
+const max_pointers = 127;
+
 /// The name at `start` of `packet`, its compression followed, into `out`: how
 /// many bytes it takes there. Refuses the label encodings DNS keeps back, a
-/// name longer than DNS allows, and pointers that go round.
+/// name longer than DNS allows, and one with more pointers than
+/// `max_pointers`, those that go round among them.
 fn expand(packet: []const u8, start: usize, out: *Wire) Error!usize {
     out.len = 0;
     var i = start;
     var consumed: usize = 0;
-    var jumped = false;
-    var steps: usize = 0;
+    var pointers: usize = 0;
+    // Ends: a label takes room in `out`, and a pointer is counted.
     while (true) {
-        if (i >= packet.len or steps >= packet.len) return error.InvalidPacket;
-        steps += 1;
+        if (i >= packet.len) return error.InvalidPacket;
         const label = packet[i];
         if (label & 0xc0 == 0xc0) {
-            if (i + 1 >= packet.len) return error.InvalidPacket;
-            if (!jumped) consumed += 2;
-            jumped = true;
+            if (i + 1 >= packet.len or pointers == max_pointers) return error.InvalidPacket;
+            if (pointers == 0) consumed += 2;
+            pointers += 1;
             i = (@as(usize, label & 0x3f) << 8) | packet[i + 1];
             continue;
         }
@@ -650,7 +654,7 @@ fn expand(packet: []const u8, start: usize, out: *Wire) Error!usize {
         @memcpy(out.bytes[out.len..][0..taken], packet[i..][0..taken]);
         out.len += taken;
         i += taken;
-        if (!jumped) consumed += taken;
+        if (pointers == 0) consumed += taken;
         if (label == 0) return consumed;
     }
 }

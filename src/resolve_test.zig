@@ -172,6 +172,28 @@ test "DNS queries a local server and ignores a mismatched reply" {
     try server.await(io);
 }
 
+test "DNS follows as many compression pointers for a name as it can have labels, and no more" {
+    var qbuf: [288]u8 = undefined;
+    const q = try stub.makeQuery(&qbuf, "wanted.example", 1, 10);
+    var packet: [512]u8 = undefined;
+    const reply = response(&packet, q, 1);
+    // The answer's owner points past the answer, to pointers each to the next
+    // and the last to the question's name: with its own, `pointers` in all.
+    const chain = reply.len;
+    const owner = q.len - 11;
+    std.mem.writeInt(u16, packet[owner..][0..2], @intCast(0xc000 | chain), .big);
+    for ([_]usize{ 127, 128 }) |pointers| {
+        for (1..pointers) |i| {
+            const at = chain + 2 * (i - 1);
+            const next = if (i == pointers - 1) 12 else at + 2;
+            std.mem.writeInt(u16, packet[at..][0..2], @intCast(0xc000 | next), .big);
+        }
+        var addresses: [1]Io.net.IpAddress = undefined;
+        const found = stub.answers(packet[0 .. chain + 2 * (pointers - 1)], "wanted.example", 1, 80, &addresses);
+        if (pointers == 127) try testing.expectEqual(1, try found) else try testing.expectError(error.InvalidPacket, found);
+    }
+}
+
 test "DNS rejects reserved label encodings" {
     var qbuf: [288]u8 = undefined;
     const q = try stub.makeQuery(&qbuf, "wanted.example", 1, 10);
