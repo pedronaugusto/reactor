@@ -67,8 +67,9 @@ pub const Options = struct {
     /// The same budget in time.
     budget_time: std.Io.Duration = .fromMilliseconds(1),
     /// Each task's stack reservation; what a task costs is the pages it
-    /// touches. On Windows less than 2 MiB may not hold a stack trace:
-    /// `default_stack_size`.
+    /// touches, which on Windows stay committed until the runtime ends. There
+    /// less than 2 MiB may not hold a stack trace (`default_stack_size`), nor,
+    /// in a Debug build with `offload = .none`, a file opened by path.
     stack_size: aegis.units.Bytes(usize) = default_stack_size,
     /// Paint and scan task stacks to measure overall touched depth. This
     /// commits diagnostic pages and suspends trimming; leave off when timing.
@@ -83,6 +84,13 @@ pub const Options = struct {
     /// Windows jobs attached to the runtime's completion ports at once.
     max_jobs: u16 = 64,
     files: Files = .auto,
+    /// The threads that run what would block a worker, and on Windows every
+    /// file call but a read or write of an open file. With `.none` such a call
+    /// runs on the stack of the task that makes it, and on Windows std's frames
+    /// for a path are large. In a Debug build (x86_64, Zig 0.17.1) an open or a
+    /// stat by path takes 1,345 KiB, a symlink 1,618 KiB and a rename 1,794
+    /// KiB; an open in ReleaseSafe takes about 450 KiB. The default
+    /// `stack_size` holds each, but not a rename that prints a stack trace too.
     offload: Offload = .{ .owned = .{} },
     /// Submission queue entries per ring.
     ring_entries: u16 = 256,

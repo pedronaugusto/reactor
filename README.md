@@ -114,6 +114,8 @@ allocate is refused with an error. A task's stack is 1 MiB by default, and
 in a Debug build and 882 KiB in ReleaseSafe, on the stack of the task that
 prints it. A task given less there ends the program with a stack overflow at
 a panic, and in Debug at any `error.Unexpected`, before the trace is out.
+With `offload = .none` a task's file calls run on its own stack, and on Windows
+an open by path takes 1.3 MiB of it in a Debug build.
 
 `net.Receiver.Pool.Options.registered` registers the pool on each native
 ring for fixed file reads and writes. Keep the pool alive until its operations

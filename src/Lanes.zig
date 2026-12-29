@@ -49,7 +49,8 @@ pub const Config = union(enum) {
         /// Exclusive to reactor; the host must retain this capacity until stop.
         capacity: u16,
     },
-    /// No threads: calls run inline on the caller, counted.
+    /// No threads: calls run inline on the caller, counted, and on its stack
+    /// (`Runtime.Options.offload` says what that takes on Windows).
     none,
 };
 

@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- The docs of `Runtime.Options.offload` and `Runtime.Options.stack_size` say what a file call by path takes of a task's stack on Windows with `offload = .none`, and that a stack there keeps what a task committed of it.
+
 ## [0.12.0] - 2026-12-28
 
 ### Breaking

@@ -1,5 +1,6 @@
-//! std's stack traces on a task of the default stack: each in a child, as one
-//! that outgrows the stack ends the process. And what such stacks cost.
+//! std's stack traces and file calls on a task of the default stack: each in a
+//! child, as one that outgrows the stack ends the process. And what such stacks
+//! cost.
 const builtin = @import("builtin");
 const std = @import("std");
 const testing = std.testing;
@@ -79,6 +80,38 @@ test "a panic deep in a task of the default stack prints its trace" {
     try testing.expect(std.mem.find(u8, result.stderr, "deep in a task") != null);
     // A build with no debug information has no lines to print.
     if (is_windows and builtin.optimize.runtimeSafety()) try testing.expect(std.mem.find(u8, result.stderr, "trace_test.zig") != null);
+}
+
+/// Opens, stats and renames a file by path. With no lane to run on, std's
+/// frames for each path are on the stack of the task this runs on.
+fn byPath(io: Io, dir: Io.Dir) !void {
+    const file = try dir.createFile(io, "one", .{});
+    file.close(io);
+    const opened = try dir.openFile(io, "one", .{});
+    opened.close(io);
+    try testing.expectEqual(Io.File.Kind.file, (try dir.statFile(io, "one", .{})).kind);
+    try dir.rename("one", dir, "two", io);
+    try testing.expectError(error.FileNotFound, dir.statFile(io, "one", .{}));
+}
+
+const by_path_name = "a task of the default stack opens, stats and renames a file with no lane to do it on";
+test "a task of the default stack opens, stats and renames a file with no lane to do it on" {
+    const variable = "REACTOR_BY_PATH_CHILD";
+    if (try Again.is(variable)) {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var r: Runtime = undefined;
+        try r.init(testing.allocator, .{ .workers = 0, .max_tasks = 2, .offload = .none });
+        defer r.deinit();
+        var future = try r.io().concurrent(byPath, .{ r.io(), tmp.dir });
+        try future.await(r.io());
+        return Io.File.stdout().writeStreamingAll(testing.io, "the file was renamed\n");
+    }
+    const result = try run(by_path_name, variable);
+    defer testing.allocator.free(result.stdout);
+    defer testing.allocator.free(result.stderr);
+    try testing.expect(std.mem.find(u8, result.stdout, "the file was renamed") != null);
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, result.term);
 }
 
 /// The memory this process has committed.
