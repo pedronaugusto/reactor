@@ -14,6 +14,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - A send of an empty list of datagrams (`Socket.sendMany`, `Socket.sendManyTimeout`, a `net_send` in a batch) answers that none were sent, on io_uring and on Windows too, as std's own `Io` does.
 - An operation in a batch that moves nothing (a file or socket write of no bytes) ends at once, as it does outside a batch.
+- On a target without libc a lookup finds the addresses behind an alias whose name is no host name, one with an underscore for instance, and a hosts file's line whose first name is none answers for its other names. Such a name is not given as the canonical name: the name asked for stands there.
+- On a target without libc a search domain in resolv.conf written with the root's trailing dot (`search example.com.`) is searched as one without it.
 
 ## [0.12.0] - 2026-12-28
 

@@ -667,15 +667,16 @@ fn lookupOnLane(lane_io: Io, host_name: net.HostName, options: net.HostName.Look
             error.InvalidPacket => return error.NameServerFailure,
             else => |e| return e,
         };
-    try keepCanonical(kept, canonical, options);
+    keepCanonical(kept, canonical, options);
     for (addresses[0..n]) |address| keep(kept, .{ .address = address });
 }
 
-/// The canonical name the stub found, in the caller's buffer, where it gave one.
-fn keepCanonical(kept: *Kept, canonical: stub.Name, options: net.HostName.LookupOptions) net.HostName.LookupError!void {
+/// The canonical name the stub found, a host name where it found one, in the
+/// caller's buffer, where it gave one.
+fn keepCanonical(kept: *Kept, canonical: stub.Name, options: net.HostName.LookupOptions) void {
     if (canonical.len != 0) if (options.canonical_name_buffer) |buffer| {
         @memcpy(buffer[0..canonical.len], canonical.bytes[0..canonical.len]);
-        kept.canonical = net.HostName.init(buffer[0..canonical.len]) catch return error.InvalidDnsCnameRecord;
+        kept.canonical = .{ .bytes = buffer[0..canonical.len] };
     };
 }
 
@@ -704,7 +705,7 @@ pub fn netLookup(userdata: ?*anyopaque, host_name: net.HostName, resolved: *Io.Q
         var canonical: stub.Name = .{};
         if (try stub.absoluteInHosts(io, host_name.bytes, options.port, options.family, &addresses, &canonical)) |n| {
             try stub.order.sort(io, addresses[0..n]);
-            try keepCanonical(&kept, canonical, options);
+            keepCanonical(&kept, canonical, options);
             for (addresses[0..n]) |address| keep(&kept, .{ .address = address });
         } else {
             const result = try r.lookup.resolve(&r.lanes, getaddrinfo.lookup, host_name, options, &addresses);

@@ -196,14 +196,14 @@ fn cnameResponse(buffer: []u8, query: []const u8, target: []const u8) ![]u8 {
     return buffer[0 .. header_len + 12 + name_len];
 }
 
-fn serveCname(io: Io, socket: Io.net.Socket) !void {
+fn serveCname(io: Io, socket: Io.net.Socket, target: []const u8) !void {
     var query: [512]u8 = undefined;
     var packet: [512]u8 = undefined;
     const first = try socket.receive(io, &query);
-    try socket.send(io, &first.from, try cnameResponse(&packet, first.data, "canonical.example"));
+    try socket.send(io, &first.from, try cnameResponse(&packet, first.data, target));
     const second = try socket.receive(io, &query);
     var expected: [288]u8 = undefined;
-    const q = try stub.makeQuery(&expected, "canonical.example", 1, std.mem.readInt(u16, second.data[0..2], .big));
+    const q = try stub.makeQuery(&expected, target, 1, std.mem.readInt(u16, second.data[0..2], .big));
     try testing.expectEqualSlices(u8, q, second.data);
     try socket.send(io, &second.from, response(&packet, second.data, 2));
 }
@@ -215,13 +215,64 @@ test "DNS follows a CNAME-only reply and retains the canonical name" {
     var config: stub.Config = .{};
     config.servers[0] = socket.address;
     config.server_count = 1;
-    var server = try io.concurrent(serveCname, .{ io, socket });
-    defer server.cancel(io) catch {};
+    // An alias may name what is no host name: its addresses are the lookup's
+    // all the same, and there is no canonical name to give.
+    for ([_][]const u8{ "canonical.example", "a_b.cdn.example" }, [_][]const u8{ "canonical.example", "" }) |target, want| {
+        var server = try io.concurrent(serveCname, .{ io, socket, target });
+        defer server.cancel(io) catch {};
+        var addresses: [2]Io.net.IpAddress = undefined;
+        var canonical: stub.Name = .{};
+        try testing.expectEqual(@as(usize, 2), try stub.queryNamed(io, "alias.example", 80, .ip4, &addresses, &config, &canonical));
+        try testing.expectEqualStrings(want, canonical.bytes[0..canonical.len]);
+        try server.await(io);
+    }
+}
+
+/// `query`'s question answered with `records`, `count` of them, as they stand.
+fn answered(buffer: []u8, query: []const u8, count: u16, records: []const u8) []u8 {
+    const header = response(buffer, query, 0);
+    std.mem.writeInt(u16, buffer[6..8], count, .big);
+    @memcpy(buffer[header.len..][0..records.len], records);
+    return buffer[0 .. header.len + records.len];
+}
+
+test "DNS finds the address behind an alias with an underscore in its name, in one reply" {
+    var qbuf: [288]u8 = undefined;
+    const q = try stub.makeQuery(&qbuf, "www.example", 1, 10);
+    var packet: [512]u8 = undefined;
+    // The question's "example" is at 16; the alias's name follows its record's
+    // twelve bytes, and the address is that name's.
+    const alias_at: u8 = @intCast(q.len - 11 + 12);
+    const records = [_]u8{ 0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 60, 0, 10 } ++ "\x03a_b\x03cdn".* ++ [_]u8{ 0xc0, 16 } ++
+        [_]u8{ 0xc0, alias_at, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 4 };
+    const reply = answered(&packet, q, 2, &records);
     var addresses: [2]Io.net.IpAddress = undefined;
-    var canonical: stub.Name = .{};
-    try testing.expectEqual(@as(usize, 2), try stub.queryNamed(io, "alias.example", 80, .ip4, &addresses, &config, &canonical));
-    try testing.expectEqualStrings("canonical.example", canonical.bytes[0..canonical.len]);
-    try server.await(io);
+    try testing.expectEqual(1, try stub.answers(reply, "www.example", 1, 80, &addresses));
+    try testing.expectEqual([4]u8{ 192, 0, 2, 4 }, addresses[0].ip4.bytes);
+}
+
+test "DNS tells a dot inside a label from one between two" {
+    var qbuf: [288]u8 = undefined;
+    const q = try stub.makeQuery(&qbuf, "w.x.example", 1, 10);
+    var packet: [512]u8 = undefined;
+    const record = "\x03w.x\x07example\x00".* ++ [_]u8{ 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 4 };
+    var addresses: [1]Io.net.IpAddress = undefined;
+    try testing.expectError(error.UnknownHostName, stub.answers(answered(&packet, q, 1, &record), "w.x.example", 1, 80, &addresses));
+}
+
+test "DNS takes a name of 255 bytes, its lengths and the root counted, and none longer" {
+    var qbuf: [288]u8 = undefined;
+    // 127 labels of one letter are 254 bytes, and the root's one more.
+    var text: [254]u8 = undefined;
+    for (&text, 0..) |*c, i| c.* = if (i % 2 == 0) 'a' else '.';
+    const longest = text[0..253];
+    const q = try stub.makeQuery(&qbuf, longest, 1, 10);
+    try testing.expectEqual(12 + 255 + 4 + 11, q.len);
+    var packet: [512]u8 = undefined;
+    var addresses: [1]Io.net.IpAddress = undefined;
+    try testing.expectEqual(1, try stub.answers(response(&packet, q, 1), longest, 1, 80, &addresses));
+    text[253] = 'a';
+    try testing.expectError(error.InvalidPacket, stub.makeQuery(&qbuf, &text, 1, 10));
 }
 
 fn serveTruncated(io: Io, socket: Io.net.Socket) !void {
@@ -379,6 +430,26 @@ test "a search domain the server could not answer for is the lookup's failure, w
     }
 }
 
+test "a search domain written with the root's trailing dot is searched as one without it" {
+    const io = testing.io;
+    for ([_][]const u8{ "search example.com.", "search example.com" }) |domain| {
+        const socket = try (Io.net.IpAddress{ .ip4 = .loopback(0) }).bind(io, .{ .mode = .dgram });
+        defer socket.close(io);
+        var config: stub.Config = .{};
+        config.servers[0] = socket.address;
+        config.server_count = 1;
+        config.line(domain);
+        config.line("options timeout:1 attempts:1");
+        var server = try io.concurrent(serve, .{ io, socket });
+        defer server.cancel(io) catch {};
+        var addresses: [2]Io.net.IpAddress = undefined;
+        var canonical: stub.Name = .{};
+        try testing.expectEqual(2, try stub.search(io, try .init("host"), 80, .ip4, &addresses, &config, &canonical));
+        try testing.expectEqualStrings("host.example.com", canonical.bytes[0..canonical.len]);
+        try server.await(io);
+    }
+}
+
 test "DNS address selection honors usable routes matching scopes and precedence" {
     const order = @import("ops/resolve/order.zig");
     const v4: Io.net.IpAddress = .{ .ip4 = .loopback(80) };
@@ -410,6 +481,14 @@ test "an absolute name, with the root's trailing dot, is found in a hosts file a
     try testing.expectEqualStrings("localhost", canonical.bytes[0..canonical.len]);
     var reader: Io.Reader = .fixed(text);
     try testing.expectEqual(@as(?usize, null), try stub.hostsIn(&reader, "example.", 80, null, &out, &canonical));
+}
+
+test "a hosts line whose first name is no host name answers for its aliases, with no canonical name" {
+    var reader: Io.Reader = .fixed("192.0.2.4 build_box build\n");
+    var canonical: stub.Name = .{};
+    var out: [1]Io.net.IpAddress = undefined;
+    try testing.expectEqual(@as(?usize, 1), try stub.hostsIn(&reader, "build", 80, null, &out, &canonical));
+    try testing.expectEqual(0, canonical.len);
 }
 
 test "a lookup of an absolute name the hosts file has asks no name server: resolv.conf unreadable, localhost. resolves as localhost does" {

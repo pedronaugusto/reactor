@@ -17,19 +17,80 @@ const timed = @import("timeout.zig");
 /// (`InvalidPacket`).
 pub const Error = error{ UnknownHostName, NameServerFailure, NoAddressReturned, DetectingNetworkConfigurationFailed, ResolvConfParseFailed, InvalidPacket } || Io.Cancelable;
 
+/// A canonical name as text: a host name, or empty where the answer's was
+/// none. The addresses found under a name do not depend on how it is spelled.
 pub const Name = struct {
-    bytes: [254]u8 = undefined,
+    bytes: [HostName.max_len]u8 = undefined,
     len: usize = 0,
 
-    fn init(name: []const u8) Error!Name {
-        if (name.len > 254) return error.InvalidPacket;
-        var result: Name = .{ .len = name.len };
-        @memcpy(result.bytes[0..name.len], name);
+    /// `text`; empty where it is no host name.
+    fn of(text: []const u8) Name {
+        HostName.validate(text) catch |err| switch (err) {
+            error.NameTooLong, error.InvalidHostName => return .{},
+        };
+        var result: Name = .{ .len = text.len };
+        @memcpy(result.bytes[0..text.len], text);
         return result;
     }
 };
 
-const Answer = struct { count: usize, canonical: Name, hops: u8 };
+/// A domain name as a DNS message holds one, uncompressed (RFC 1035, 3.1):
+/// each label behind its length, the root's empty one last. Answers are
+/// matched to names and aliases followed in this form, as a label may hold any
+/// byte (RFC 2181, 11), an underscore or a dot among them.
+const Wire = struct {
+    bytes: [255]u8 = undefined,
+    len: usize = 0,
+
+    /// The name `text` writes, with the root's trailing dot or without.
+    fn of(text: []const u8) Error!Wire {
+        var w: Wire = .{};
+        var labels = std.mem.splitScalar(u8, std.mem.trimEnd(u8, text, "."), '.');
+        while (labels.next()) |label| {
+            // Room for this label, its length and the root's.
+            if (label.len == 0 or label.len > 63 or w.bytes.len - w.len < label.len + 2) return error.InvalidPacket;
+            w.bytes[w.len] = @intCast(label.len);
+            @memcpy(w.bytes[w.len + 1 ..][0..label.len], label);
+            w.len += label.len + 1;
+        }
+        w.bytes[w.len] = 0;
+        w.len += 1;
+        return w;
+    }
+
+    fn slice(w: *const Wire) []const u8 {
+        return w.bytes[0..w.len];
+    }
+
+    /// Whether the two are one name, the case of ASCII letters aside. A
+    /// label's length is at most 63, below every letter.
+    fn eql(a: *const Wire, b: *const Wire) bool {
+        return std.ascii.eqlIgnoreCase(a.slice(), b.slice());
+    }
+
+    /// The name as text, where it is a host name.
+    fn hostName(w: *const Wire) Name {
+        var text: [255]u8 = undefined;
+        var n: usize = 0;
+        var i: usize = 0;
+        while (w.bytes[i] != 0) {
+            const label = w.bytes[i + 1 ..][0..w.bytes[i]];
+            // Text writes a dot between labels and has no way to write one
+            // inside a label.
+            if (std.mem.findScalar(u8, label, '.') != null) return .{};
+            if (n != 0) {
+                text[n] = '.';
+                n += 1;
+            }
+            @memcpy(text[n..][0..label.len], label);
+            n += label.len;
+            i += 1 + label.len;
+        }
+        return .of(text[0..n]);
+    }
+};
+
+const Answer = struct { count: usize, canonical: Wire, hops: u8 };
 
 /// Resolver configuration, read once per lookup; no process-wide cache.
 pub const Config = struct {
@@ -196,9 +257,6 @@ fn worse(a: Error, b: Error) Error {
     return if (rank(b) > rank(a)) b else a;
 }
 
-/// `bare` in the search domain `domain`, written into `buffer`: the name a
-/// lookup tries for that domain; null where the two make no host name (too
-/// long, or a domain that is none).
 /// Whether a name with `dots` dots has at least `ndots` of them, so it is tried as given first:
 /// past `Ndots`'s range it has more than any.
 fn reaches(dots: usize, ndots: Config.Ndots) bool {
@@ -207,6 +265,9 @@ fn reaches(dots: usize, ndots: Config.Ndots) bool {
     return count.compare(ndots) != .lt;
 }
 
+/// `bare` in the search domain `domain`, written into `buffer`: the name a
+/// lookup tries for that domain; null where the two make no host name (too
+/// long, or a domain that is none).
 fn candidateIn(buffer: *[HostName.max_len]u8, bare: []const u8, domain: []const u8) ?[]const u8 {
     const full = std.mem.print(buffer, "{s}.{s}", .{ bare, domain }) catch |err| switch (err) {
         error.NoSpaceLeft => return null,
@@ -280,7 +341,7 @@ pub fn hostsIn(reader: *Io.Reader, name: []const u8, port: u16, family: ?net.IpA
         if (family) |f| if (address != f) continue;
         if (n == out.len) break;
         out[n] = address;
-        if (n == 0) canonical.* = try Name.init(primary);
+        if (n == 0) canonical.* = .of(primary);
         n += 1;
     }
     return if (n == 0) null else n;
@@ -288,7 +349,7 @@ pub fn hostsIn(reader: *Io.Reader, name: []const u8, port: u16, family: ?net.IpA
 
 const Request = struct {
     io: Io,
-    name: []const u8,
+    name: Wire,
     port: u16,
     rr: u16,
     config: *const Config,
@@ -312,8 +373,9 @@ pub fn queryNamed(io: Io, name: []const u8, port: u16, family: ?net.IpAddress.Fa
     var v6: [64]net.IpAddress = undefined;
     var cname4: Name = .{};
     var cname6: Name = .{};
-    var a: Request = .{ .io = io, .name = name, .port = port, .rr = 1, .config = config, .out = &v4, .canonical = &cname4 };
-    var aaaa: Request = .{ .io = io, .name = name, .port = port, .rr = 28, .config = config, .out = &v6, .canonical = &cname6 };
+    const asked: Wire = try .of(name);
+    var a: Request = .{ .io = io, .name = asked, .port = port, .rr = 1, .config = config, .out = &v4, .canonical = &cname4 };
+    var aaaa: Request = .{ .io = io, .name = asked, .port = port, .rr = 28, .config = config, .out = &v6, .canonical = &cname6 };
     if (family != .ip4) {
         var f = io.concurrent(Request.run, .{&aaaa}) catch null;
         if (family != .ip6) a.run();
@@ -355,20 +417,18 @@ pub fn queryNamed(io: Io, name: []const u8, port: u16, family: ?net.IpAddress.Fa
 }
 
 fn exchange(r: Request) Error!usize {
-    var name = try Name.init(r.name);
+    var request = r;
     var hops: u8 = 0;
     while (true) {
-        var request = r;
-        request.name = name.bytes[0..name.len];
         const answer = try exchangeOne(request);
         if (hops + answer.hops > 8) return error.InvalidPacket;
         if (answer.count != 0) {
-            r.canonical.* = answer.canonical;
+            r.canonical.* = answer.canonical.hostName();
             return answer.count;
         }
         if (answer.hops == 0) return error.NoAddressReturned;
         hops += answer.hops;
-        name = answer.canonical;
+        request.name = answer.canonical;
     }
 }
 
@@ -383,7 +443,7 @@ fn exchangeOne(r: Request) Error!Answer {
     r.io.random(&entropy);
     const start: usize = if (r.config.rotate) entropy[2] % r.config.server_count else 0;
     var question: [288]u8 = undefined;
-    const q = try makeQuery(&question, r.name, r.rr, std.mem.readInt(u16, entropy[0..2], .big));
+    const q = queryFor(&question, &r.name, r.rr, std.mem.readInt(u16, entropy[0..2], .big));
     for (0..r.config.attempts.raw()) |_| for (0..r.config.server_count) |step| {
         const server = r.config.servers[(start + step) % r.config.server_count];
         const local: net.IpAddress = switch (server) {
@@ -408,7 +468,7 @@ fn exchangeOne(r: Request) Error!Answer {
                 break;
             };
             if (!message.from.eql(&server) or !matches(message.data, q)) continue;
-            const answer = if (message.data[2] & 2 != 0) tcp(r, server, q, deadline) else decode(message.data, r.name, r.rr, r.port, r.out);
+            const answer = if (message.data[2] & 2 != 0) tcp(r, server, q, deadline) else decode(message.data, &r.name, r.rr, r.port, r.out);
             return answer catch |err| switch (err) {
                 error.NameServerFailure, error.InvalidPacket => {
                     failure = err;
@@ -475,7 +535,7 @@ fn tcpRequest(r: Request, server: net.IpAddress, q: []const u8) Error!Answer {
     const reply = buffer[0..len];
     try readAll(r.io, stream.socket.handle, reply, .none);
     if (!matches(reply, q) or reply[2] & 2 != 0) return error.InvalidPacket;
-    return decode(reply, r.name, r.rr, r.port, r.out);
+    return decode(reply, &r.name, r.rr, r.port, r.out);
 }
 
 fn readAll(io: Io, socket: net.Socket.Handle, bytes: []u8, deadline: Io.Timeout) Error!void {
@@ -489,44 +549,41 @@ fn readAll(io: Io, socket: net.Socket.Handle, bytes: []u8, deadline: Io.Timeout)
     }
 }
 
+/// The question for `name`'s records of kind `rr`, as a message in `out`.
 pub fn makeQuery(out: *[288]u8, name: []const u8, rr: u16, id: u16) Error![]const u8 {
+    const asked: Wire = try .of(name);
+    return queryFor(out, &asked, rr, id);
+}
+
+fn queryFor(out: *[288]u8, name: *const Wire, rr: u16, id: u16) []const u8 {
     @memset(out, 0);
     std.mem.writeInt(u16, out[0..2], id, .big);
     out[2] = 1;
     out[5] = 1;
     out[11] = 1; // One EDNS0 OPT record, receive size 1232.
-    var i: usize = 12;
-    var labels = std.mem.splitScalar(u8, std.mem.trimEnd(u8, name, "."), '.');
-    while (labels.next()) |label| {
-        if (label.len == 0 or label.len > 63 or i + label.len + 1 > 267) return error.InvalidPacket;
-        out[i] = @intCast(label.len);
-        @memcpy(out[i + 1 ..][0..label.len], label);
-        i += label.len + 1;
-    }
-    out[i] = 0;
-    std.mem.writeInt(u16, out[i + 1 ..][0..2], rr, .big);
-    out[i + 4] = 1;
-    i += 5;
+    @memcpy(out[12..][0..name.len], name.slice());
+    var i: usize = 12 + name.len;
+    std.mem.writeInt(u16, out[i..][0..2], rr, .big);
+    out[i + 3] = 1;
+    i += 4;
     out[i + 2] = 41;
     std.mem.writeInt(u16, out[i + 3 ..][0..2], 1232, .big);
     return out[0 .. i + 11];
 }
 
-/// DNS name expansion validates both reserved encodings and pointer cycles.
-fn expand(packet: []const u8, start: usize, out: *[254]u8) Error!struct { usize, HostName } {
+/// The name at `start` of `packet`, its compression followed, into `out`: how
+/// many bytes it takes there. Refuses the label encodings DNS keeps back, a
+/// name longer than DNS allows, and pointers that go round.
+fn expand(packet: []const u8, start: usize, out: *Wire) Error!usize {
+    out.len = 0;
     var i = start;
     var consumed: usize = 0;
     var jumped = false;
-    var n: usize = 0;
     var steps: usize = 0;
     while (true) {
         if (i >= packet.len or steps >= packet.len) return error.InvalidPacket;
         steps += 1;
         const label = packet[i];
-        if (label == 0) {
-            if (!jumped) consumed += 1;
-            return .{ consumed, HostName.init(out[0..n]) catch return error.InvalidPacket };
-        }
         if (label & 0xc0 == 0xc0) {
             if (i + 1 >= packet.len) return error.InvalidPacket;
             if (!jumped) consumed += 2;
@@ -534,39 +591,36 @@ fn expand(packet: []const u8, start: usize, out: *[254]u8) Error!struct { usize,
             i = (@as(usize, label & 0x3f) << 8) | packet[i + 1];
             continue;
         }
-        if (label & 0xc0 != 0 or i + 1 + label > packet.len) return error.InvalidPacket;
-        if (n != 0) {
-            if (n == out.len) return error.InvalidPacket;
-            out[n] = '.';
-            n += 1;
-        }
-        if (n + label > out.len) return error.InvalidPacket;
-        @memcpy(out[n..][0..label], packet[i + 1 ..][0..label]);
-        n += label;
-        i += 1 + label;
-        if (!jumped) consumed += 1 + label;
+        const taken = 1 + @as(usize, label);
+        if (label & 0xc0 != 0 or packet.len - i < taken or out.bytes.len - out.len < taken) return error.InvalidPacket;
+        @memcpy(out.bytes[out.len..][0..taken], packet[i..][0..taken]);
+        out.len += taken;
+        i += taken;
+        if (!jumped) consumed += taken;
+        if (label == 0) return consumed;
     }
 }
 
 pub fn matches(reply: []const u8, query_bytes: []const u8) bool {
     if (reply.len < 12 or reply[2] & 0x80 == 0 or reply[2] & 0x78 != 0 or !std.mem.eql(u8, reply[0..2], query_bytes[0..2])) return false;
     if (std.mem.readInt(u16, reply[4..6], .big) != 1) return false;
-    var name: [254]u8 = undefined;
-    const end, const expanded = expand(reply, 12, &name) catch return false;
-    var expected: [254]u8 = undefined;
-    const qend, const requested = expand(query_bytes, 12, &expected) catch return false;
+    var answered: Wire = .{};
+    const end = expand(reply, 12, &answered) catch return false;
+    var asked: Wire = .{};
+    const qend = expand(query_bytes, 12, &asked) catch return false;
     if (12 + end + 4 > reply.len) return false;
-    return std.ascii.eqlIgnoreCase(expanded.bytes, requested.bytes) and std.mem.eql(u8, reply[12 + end ..][0..4], query_bytes[12 + qend ..][0..4]);
+    return answered.eql(&asked) and std.mem.eql(u8, reply[12 + end ..][0..4], query_bytes[12 + qend ..][0..4]);
 }
 
 /// Only the requested owner's chain contributes addresses. Compression
 /// loops and CNAME chains beyond eight links are rejected.
 pub fn answers(reply: []const u8, name: []const u8, rr: u16, port: u16, out: []net.IpAddress) Error!usize {
-    const answer = try decode(reply, name, rr, port, out);
+    const asked: Wire = try .of(name);
+    const answer = try decode(reply, &asked, rr, port, out);
     return if (answer.count == 0) error.NoAddressReturned else answer.count;
 }
 
-fn decode(reply: []const u8, name: []const u8, rr: u16, port: u16, out: []net.IpAddress) Error!Answer {
+fn decode(reply: []const u8, name: *const Wire, rr: u16, port: u16, out: []net.IpAddress) Error!Answer {
     if (reply.len < 12) return error.InvalidPacket;
     // The response code: NXDOMAIN says the name does not exist; any other
     // failure (a format error, SERVFAIL, NOTIMP, REFUSED) is the server's.
@@ -575,22 +629,16 @@ fn decode(reply: []const u8, name: []const u8, rr: u16, port: u16, out: []net.Ip
         3 => return error.UnknownHostName,
         else => return error.NameServerFailure,
     }
-    if (name.len > 254) return error.InvalidPacket;
-    var current: [254]u8 = undefined;
-    @memcpy(current[0..name.len], name);
-    var current_len = name.len;
+    var current = name.*;
     for (0..9) |hop| {
-        var qname: [254]u8 = undefined;
-        const start, _ = expand(reply, 12, &qname) catch return error.InvalidPacket;
-        var i = 12 + start + 4;
+        var question: Wire = .{};
+        var i = 12 + try expand(reply, 12, &question) + 4;
         var n: usize = 0;
-        var cname: [254]u8 = undefined;
-        var cname_len: usize = 0;
+        var alias: ?Wire = null;
         const count = std.mem.readInt(u16, reply[6..8], .big);
         for (0..count) |_| {
-            var owner: [254]u8 = undefined;
-            const end, const host = expand(reply, i, &owner) catch return error.InvalidPacket;
-            i += end;
+            var owner: Wire = .{};
+            i += try expand(reply, i, &owner);
             if (i + 10 > reply.len) return error.InvalidPacket;
             const kind = std.mem.readInt(u16, reply[i..][0..2], .big);
             const class = std.mem.readInt(u16, reply[i + 2 ..][0..2], .big);
@@ -598,11 +646,11 @@ fn decode(reply: []const u8, name: []const u8, rr: u16, port: u16, out: []net.Ip
             i += 10;
             if (i + len > reply.len) return error.InvalidPacket;
             defer i += len;
-            if (class != 1 or !std.ascii.eqlIgnoreCase(host.bytes, current[0..current_len])) continue;
+            if (class != 1 or !owner.eql(&current)) continue;
             if (kind == 5) {
-                const used, const target = expand(reply, i, &cname) catch return error.InvalidPacket;
-                if (used != len) return error.InvalidPacket;
-                cname_len = target.bytes.len;
+                var target: Wire = .{};
+                if (try expand(reply, i, &target) != len) return error.InvalidPacket;
+                alias = target;
             } else if (kind == rr and n < out.len) {
                 out[n] = switch (kind) {
                     1 => if (len == 4) .{ .ip4 = .{ .bytes = reply[i..][0..4].*, .port = port } } else return error.InvalidPacket,
@@ -612,12 +660,11 @@ fn decode(reply: []const u8, name: []const u8, rr: u16, port: u16, out: []net.Ip
                 n += 1;
             }
         }
-        if (n != 0) return .{ .count = n, .canonical = try Name.init(current[0..current_len]), .hops = @intCast(hop) };
+        if (n != 0) return .{ .count = n, .canonical = current, .hops = @intCast(hop) };
         // NODATA: the name exists, with no record of this family.
-        if (cname_len == 0) return if (hop == 0) error.UnknownHostName else .{ .count = 0, .canonical = try Name.init(current[0..current_len]), .hops = @intCast(hop) };
-        if (hop == 8 or std.ascii.eqlIgnoreCase(current[0..current_len], cname[0..cname_len])) return error.InvalidPacket;
-        @memcpy(current[0..cname_len], cname[0..cname_len]);
-        current_len = cname_len;
+        const next = alias orelse return if (hop == 0) error.UnknownHostName else .{ .count = 0, .canonical = current, .hops = @intCast(hop) };
+        if (hop == 8 or current.eql(&next)) return error.InvalidPacket;
+        current = next;
     }
     return error.InvalidPacket;
 }
