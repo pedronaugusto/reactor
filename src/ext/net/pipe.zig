@@ -53,6 +53,8 @@ pub const ConnectError = Io.Cancelable || error{
 /// A client's end of the pipe at `path`, `\\.\pipe\<name>`: an `Io.File`
 /// opened for overlapped reads and writes, owned by the caller, who closes
 /// it with `deinit(io)`. A busy pipe is tried again until `options.timeout`.
+/// It connects at the anonymous impersonation level: the server cannot act
+/// as its client.
 pub fn connectPipe(io: Io, path: []const u8, options: ConnectOptions) ConnectError!OwnedFile {
     const sys = system.of(io) orelse return error.NamedPipeUnsupported;
     return if (supported) connectWindows(sys, io, path, options) else error.NamedPipeUnsupported;
@@ -62,9 +64,10 @@ fn connectWindows(sys: system.System, io: Io, path: []const u8, options: Connect
     var buffer: [max_path:0]u16 = undefined;
     const name = try pipeName(path, &buffer);
     const deadline = aegis.units.clampTimeout(options.timeout).toTimestamp(io);
+    const flags = pipe_windows.file_flag_overlapped | pipe_windows.security_sqos_present | pipe_windows.security_anonymous;
     while (true) {
         try io.checkCancel();
-        const handle = sys.call(.pipe_create_file, .{ name, pipe_windows.generic_read | pipe_windows.generic_write, 0, null, pipe_windows.open_existing, pipe_windows.file_flag_overlapped, null });
+        const handle = sys.call(.pipe_create_file, .{ name, pipe_windows.generic_read | pipe_windows.generic_write, 0, null, pipe_windows.open_existing, flags, null });
         if (handle != windows.INVALID_HANDLE_VALUE) return .init(.{ .handle = handle, .flags = .{ .nonblocking = true } });
         switch (sys.call(.last_error, .{})) {
             .PIPE_BUSY => {

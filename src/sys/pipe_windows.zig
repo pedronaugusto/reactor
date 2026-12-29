@@ -11,6 +11,12 @@ pub const generic_write: windows.DWORD = 0x4000_0000;
 pub const open_existing: windows.DWORD = 3;
 pub const file_flag_overlapped: windows.DWORD = 0x4000_0000;
 pub const file_flag_first_pipe_instance: windows.DWORD = 0x0008_0000;
+/// The flags say too at which level a server may act as the client that opens
+/// its pipe.
+pub const security_sqos_present: windows.DWORD = 0x0010_0000;
+/// The level at which a server can neither act as the client nor learn who
+/// it is (`SECURITY_ANONYMOUS`).
+pub const security_anonymous: windows.DWORD = 0x0000_0000;
 pub const pipe_access_duplex: windows.DWORD = 0x0000_0003;
 pub const pipe_type_byte: windows.DWORD = 0x0000_0000;
 pub const pipe_readmode_byte: windows.DWORD = 0x0000_0000;

@@ -134,6 +134,46 @@ test "a pipe nobody made, a name outside the pipe namespace and SDDL the system 
     try testing.expectError(error.InvalidSecurityDescriptor, net.listenPipe(io, "\\\\.\\pipe\\reactor-test-bad-sddl", .{ .security = .{ .sddl = "not sddl" } }));
 }
 
+const token = struct {
+    const windows = std.os.windows;
+    const query: windows.DWORD = 0x0008;
+
+    extern "advapi32" fn ImpersonateNamedPipeClient(server_end: windows.HANDLE) callconv(.winapi) windows.BOOL;
+    extern "advapi32" fn RevertToSelf() callconv(.winapi) windows.BOOL;
+    extern "advapi32" fn OpenThreadToken(thread: windows.HANDLE, access: windows.DWORD, as_self: windows.BOOL, out: *windows.HANDLE) callconv(.winapi) windows.BOOL;
+};
+
+test "a server that takes its client's identity gets the anonymous one, whose token does not open" {
+    // Decided as it is compiled: elsewhere there is no library to link.
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const windows = std.os.windows;
+    const io = testing.io;
+    var name_buffer: [64]u8 = undefined;
+    const name = uniqueName(io, &name_buffer);
+    var listener = try net.listenPipe(io, name, .{ .security = .token_default });
+    defer listener.deinit(io);
+    var connected = try net.connectPipe(io, name, .{});
+    defer connected.deinit(io);
+    var accepted = try listener.accept(io);
+    defer accepted.deinit(io);
+    // A server takes the identity of whoever wrote what it read last.
+    try connected.borrow().writeStreamingAll(io, "x");
+    var buffer: [1]u8 = undefined;
+    try testing.expectEqual(1, try accepted.borrow().readStreaming(io, &.{&buffer}));
+    // Between the two the thread is the client's: nothing but the look at its
+    // token runs there.
+    const taken = token.ImpersonateNamedPipeClient(accepted.borrow().handle);
+    var opened: windows.HANDLE = undefined;
+    const did_open = token.OpenThreadToken(windows.GetCurrentThread(), token.query, .TRUE, &opened);
+    const refusal = windows.GetLastError();
+    const reverted = token.RevertToSelf();
+    if (did_open != .FALSE) windows.CloseHandle(opened);
+    try testing.expect(reverted != .FALSE);
+    try testing.expect(taken != .FALSE);
+    try testing.expectEqual(windows.BOOL.FALSE, did_open);
+    try testing.expectEqual(windows.Win32Error.CANT_OPEN_ANONYMOUS, refusal);
+}
+
 test "a server's disconnect ends its client's read under way" {
     try skipOffWindows();
     const io = testing.io;

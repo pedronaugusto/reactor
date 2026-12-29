@@ -35,6 +35,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A connect under a deadline on io_uring keeps it when the kernel, short of memory, takes the connect without the timeout linked to it.
 - On a target without libc a lookup of an address written as a host name (`HostName.init("127.0.0.1")`, a `std.http.Client` given such a URL) is that address, and `UnknownHostName` where the family asked for is another. No file is read and no name server asked.
 - On a target without libc `localhost`, and every name under it, is `::1` and `127.0.0.1` where the hosts file does not have it. No name server is asked (RFC 6761).
+- On Windows `net.connectPipe` connects at the anonymous impersonation level: the server cannot act as its client.
 
 ## [0.12.0] - 2026-12-28
 

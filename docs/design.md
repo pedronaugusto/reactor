@@ -441,7 +441,9 @@ it waits for is made by the server's next accept, which no event names.
 A listener keeps one instance waiting and makes the next as each client
 is accepted, so a client between accepts finds one; it takes its
 security descriptor from the caller and has no default, since a pipe is
-a door into the server, and refuses clients of other machines.
+a door into the server, and refuses clients of other machines. A client
+connects at the anonymous impersonation level, as winio's does: the
+server cannot act as its client.
 
 A pipe's deadlines are kept where each operation carries its own, on a
 runtime. Elsewhere `Deadlines.operate` races the operation against its
