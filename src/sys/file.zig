@@ -12,8 +12,9 @@ const preadv = if (posix.lfs64_abi) posix.system.preadv64 else posix.system.prea
 const pread = if (posix.lfs64_abi) posix.system.pread64 else posix.system.pread;
 const pwrite = if (posix.lfs64_abi) posix.system.pwrite64 else posix.system.pwrite;
 
-/// The most one read or write moves: Linux's own cap.
-const max_rw = 0x7ffff000;
+/// The most one call moves, all its pieces together: Linux's own cap. Darwin
+/// refuses a call for more than an int counts.
+pub const max_rw: usize = 0x7ffff000;
 
 /// Into `data`'s buffers from `offset` on; fewer bytes than asked is no
 /// error. Windows positional calls use IOCP or borrowed std calls.
@@ -21,10 +22,12 @@ pub fn readAt(fd: posix.fd_t, data: []const []u8, offset: u64) (Io.File.ReadPosi
     if (comptime builtin.target.os.tag == .windows) unreachable; // unreachable: this POSIX helper is not used on Windows
     var iovecs: [Threaded.max_iovecs_len]posix.iovec = undefined;
     var n: usize = 0;
+    var room = max_rw;
     for (data) |d| {
-        if (n == iovecs.len) break;
+        if (n == iovecs.len or room == 0) break;
         if (d.len == 0) continue;
-        iovecs[n] = .{ .base = d.ptr, .len = @min(d.len, max_rw) };
+        iovecs[n] = .{ .base = d.ptr, .len = @min(d.len, room) };
+        room -= iovecs[n].len;
         n += 1;
     }
     if (n == 0) return 0;

@@ -21,6 +21,7 @@ const windows = std.os.windows;
 
 const wait = @import("../../wait.zig");
 const kernel = @import("../../kernel.zig");
+const sys_file = @import("../../../sys/file.zig");
 const sys_socket = @import("../../../sys/socket.zig");
 const poll = @import("../../../sys/poll.zig");
 const aegis = @import("aegis");
@@ -73,7 +74,7 @@ fn writePosix(io: Io, socket: Io.net.Socket.Handle, w: Io.Operation.NetWrite, de
     defer if (!sys_socket.send_honors_dontwait) holdSends(socket, .fromRaw(0)) catch aegis.assert.never("a socket that took a send timeout takes it back");
     while (true) {
         try ready(io, .{ .writable = socket }, deadline);
-        const rc = posix.system.sendto(socket, chunk.ptr, chunk.len, posix.MSG.NOSIGNAL | if (sys_socket.send_honors_dontwait) posix.MSG.DONTWAIT else 0, null, 0);
+        const rc = posix.system.sendto(socket, chunk.ptr, @min(chunk.len, sys_file.max_rw), posix.MSG.NOSIGNAL | if (sys_socket.send_honors_dontwait) posix.MSG.DONTWAIT else 0, null, 0);
         return .{
             .net_write = switch (posix.errno(rc)) {
                 .SUCCESS => @intCast(rc),

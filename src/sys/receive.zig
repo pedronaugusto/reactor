@@ -5,12 +5,14 @@ const std = @import("std");
 const posix = std.posix;
 const Io = std.Io;
 
+const max_rw = @import("file.zig").max_rw;
+
 pub const Error = Io.Operation.NetRead.Error;
 
 /// The bytes received now, 0 at end of stream; null when none are there.
 pub fn now(socket: posix.socket_t, buffer: []u8) Error!?usize {
     while (true) {
-        const rc = posix.system.recvfrom(socket, buffer.ptr, buffer.len, posix.MSG.DONTWAIT, null, null);
+        const rc = posix.system.recvfrom(socket, buffer.ptr, @min(buffer.len, max_rw), posix.MSG.DONTWAIT, null, null);
         switch (posix.errno(rc)) {
             .SUCCESS => return @intCast(rc),
             .INTR => continue,

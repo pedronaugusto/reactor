@@ -640,7 +640,7 @@ fn submitIo(u: *Uring, o: *op.Op, operation: *const Io.Operation, ud: u64) void 
             const m = &o.state.storage.scratch.io_uring.message;
             const count = vectors.scatter(&m.iovecs, &m.splat, w.header, w.data, w.splat);
             if (count == 1 and w.control.len == 0) {
-                const bytes = @as([*]const u8, m.iovecs[0].base)[0..m.iovecs[0].len];
+                const bytes = @as([*]const u8, m.iovecs[0].base)[0..@min(m.iovecs[0].len, max_rw)];
                 if (!o.state.uring.use_copy and u.features.zero_copy and bytes.len >= (u.zero_copy_min orelse std.math.maxInt(usize))) sqe.prep_send_zc(w.socket_handle, bytes, posix.MSG.NOSIGNAL, 0) else sqe.prep_send(w.socket_handle, bytes, posix.MSG.NOSIGNAL);
             } else {
                 m.header = .{ .name = null, .namelen = 0, .iov = &m.iovecs, .iovlen = count, .control = if (w.control.len == 0) null else @constCast(w.control.ptr), .controllen = @intCast(w.control.len), .flags = 0 };

@@ -6,6 +6,8 @@ const std = @import("std");
 const posix = std.posix;
 const Io = std.Io;
 
+const max_rw = @import("file.zig").max_rw;
+
 /// What the kernel can answer a message with, beside what any socket call
 /// meets. `BadMessage` (`EBADMSG`), `KeyExpired` (`EKEYEXPIRED`, Linux) and
 /// `InputOutput` (`EIO`) are a kernel layer under the socket speaking:
@@ -99,14 +101,17 @@ pub const max_pieces = 16;
 /// Where a piece of no bytes points: the kernel looks at the address first.
 var nowhere: [1]u8 = undefined;
 
-/// `data`'s pieces with any bytes, or one of none: Darwin takes no message
-/// without a piece, though its control data may go or come alone.
+/// `data`'s pieces with any bytes, as much as one call moves, or one of
+/// none: Darwin takes no message without a piece, though its control data may
+/// go or come alone.
 fn gather(comptime Vec: type, out: *[max_pieces]Vec, data: anytype) usize {
     var count: usize = 0;
+    var room = max_rw;
     for (data) |piece| {
         if (piece.len == 0) continue;
-        if (count == max_pieces) break;
-        out[count] = .{ .base = piece.ptr, .len = piece.len };
+        if (count == max_pieces or room == 0) break;
+        out[count] = .{ .base = piece.ptr, .len = @min(piece.len, room) };
+        room -= out[count].len;
         count += 1;
     }
     if (count > 0) return count;

@@ -120,7 +120,7 @@ pub fn progress(operation: Io.Operation, result: Io.Operation.Result) Progress {
 }
 
 /// How many bytes one call reads into `data`, which may be less than all of
-/// it holds: a call takes so many pieces.
+/// it holds: a call takes so many pieces, and so much (`gather`).
 fn asked(data: []const []u8) usize {
     var iovecs: [Threaded.max_iovecs_len]posix.iovec = undefined;
     const count = gather(&iovecs, data);
@@ -130,12 +130,13 @@ fn asked(data: []const []u8) usize {
 }
 
 /// Whether a write that sent `n` bytes sent less than its call handed over,
-/// which may be less than all of it: a call takes so many pieces.
+/// which may be less than all of it: a call takes so many pieces, and so
+/// much.
 fn cutShort(w: Io.Operation.NetWrite, n: usize) bool {
     if (n >= w.header.len + writeTotal(w.data, w.splat)) return false;
     var iovecs: [Threaded.max_iovecs_len]posix.iovec_const = undefined;
     var splat: [Threaded.splat_buffer_size]u8 = undefined;
-    const count = scatter(&iovecs, &splat, w.header, w.data, w.splat, std.math.maxInt(usize));
+    const count = scatter(&iovecs, &splat, w.header, w.data, w.splat, file.max_rw);
     var handed: usize = 0;
     for (iovecs[0..count]) |v| handed += v.len;
     return n < handed;
@@ -204,12 +205,15 @@ pub fn ready(fd: posix.fd_t, direction: Direction) bool {
 
 // Sockets.
 
+/// A read's buffers, as many and as much of them as one call takes.
 fn gather(iovecs: []posix.iovec, data: []const []u8) usize {
     var n: usize = 0;
+    var room = file.max_rw;
     for (data) |d| {
-        if (n == iovecs.len) break;
+        if (n == iovecs.len or room == 0) break;
         if (d.len == 0) continue;
-        iovecs[n] = .{ .base = d.ptr, .len = d.len };
+        iovecs[n] = .{ .base = d.ptr, .len = @min(d.len, room) };
+        room -= iovecs[n].len;
         n += 1;
     }
     return n;
@@ -287,7 +291,7 @@ fn netRead(r: Io.Operation.NetRead) ?Io.Operation.NetRead.Error!net.Stream.ReadR
 fn netWrite(w: Io.Operation.NetWrite) ?Io.Operation.NetWrite.Error!usize {
     var iovecs: [Threaded.max_iovecs_len]posix.iovec_const = undefined;
     var splat: [Threaded.splat_buffer_size]u8 = undefined;
-    var count = scatter(&iovecs, &splat, w.header, w.data, w.splat, std.math.maxInt(usize));
+    var count = scatter(&iovecs, &splat, w.header, w.data, w.splat, file.max_rw);
     if (count == 0) {
         if (w.control.len == 0) return 0;
         // Control data alone: Darwin takes no message without a piece.
@@ -330,7 +334,7 @@ fn receiveFlags(flags: net.ReceiveFlags) u32 {
 /// One datagram into the first message: a receive may always fill fewer.
 fn netReceive(r: Io.Operation.NetReceive) ?struct { ?net.Socket.ReceiveError, usize } {
     var storage: Threaded.PosixAddress = undefined;
-    var iov: posix.iovec = .{ .base = r.data_buffer.ptr, .len = r.data_buffer.len };
+    var iov: posix.iovec = .{ .base = r.data_buffer.ptr, .len = @min(r.data_buffer.len, file.max_rw) };
     const message = &r.message_buffer[0];
     var msg: posix.msghdr = .{ .name = &storage.any, .namelen = @sizeOf(Threaded.PosixAddress), .iov = (&iov)[0..1], .iovlen = 1, .control = message.control.ptr, .controllen = @intCast(message.control.len), .flags = 0 };
     while (true) {
@@ -538,7 +542,7 @@ fn readNoWait(fd: posix.fd_t, pieces: []const posix.iovec) error{Unsupported}!?A
 fn fileWrite(w: Io.Operation.FileWriteStreaming, room: usize) Io.Operation.FileWriteStreaming.Error!usize {
     var iovecs: [Threaded.max_iovecs_len]posix.iovec_const = undefined;
     var splat: [Threaded.splat_buffer_size]u8 = undefined;
-    const limit = if (w.file.flags.nonblocking) std.math.maxInt(usize) else room;
+    const limit = if (w.file.flags.nonblocking) file.max_rw else @min(room, file.max_rw);
     const count = scatter(&iovecs, &splat, w.header, w.data, w.splat, limit);
     if (count == 0) return 0;
     while (true) {

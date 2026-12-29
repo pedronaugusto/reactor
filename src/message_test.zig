@@ -10,6 +10,8 @@ const Io = std.Io;
 
 const reactor = @import("reactor.zig");
 const message = reactor.net.message;
+const receive = @import("sys/receive.zig");
+const calls = @import("backend/readiness/calls.zig");
 const supported = @import("Scheduler.zig").supported;
 const cancel = @import("testing/cancel.zig");
 
@@ -100,6 +102,47 @@ fn waitsForData(io: Io) !void {
     try testing.expectEqual(@as(usize, 0), end.data_len);
 }
 
+/// Three GiB of address space, more than a system takes in one call; only
+/// the pages that data comes to are ever memory.
+fn vast() ![]align(std.heap.page_size_min) u8 {
+    var flags: posix.MAP = .{ .TYPE = .PRIVATE, .ANONYMOUS = true };
+    if (@hasField(posix.MAP, "NORESERVE")) flags.NORESERVE = true;
+    return posix.mmap(null, 3 << 30, .{ .READ = true, .WRITE = true }, flags, -1, 0) catch return error.SkipZigTest;
+}
+
+/// Pieces longer than a call takes, alone and together, are cut to what it
+/// does: a short count, which either call may always give.
+fn passesVastPieces(io: Io) !void {
+    const ends = try pair();
+    defer closeAll(&ends);
+    const bytes = try vast();
+    defer posix.munmap(bytes);
+    // Where a send minds the socket's mode alone, one in blocking mode waits
+    // until all of it is read.
+    _ = try calls.makeNonblocking(ends[0]);
+    const sent = try message.send(io, ends[0], &.{ bytes, bytes }, &.{}, ms(5_000));
+    try testing.expect(sent > 0 and sent < bytes.len);
+    const got = try message.receive(io, ends[1], &.{ bytes, bytes }, &.{}, .{ .timeout = ms(5_000) });
+    try testing.expect(got.data_len > 0 and got.data_len <= sent);
+    try testing.expectEqual(@as(usize, 1), try message.send(io, ends[0], &.{"x"}, &.{}, ms(5_000)));
+    const now = (try receive.now(ends[1], bytes)).?;
+    try testing.expect(now > 0 and now <= sent + 1);
+}
+
+/// std's stream write and read of such pieces, on a runtime.
+fn operatesVastPieces(io: Io) !void {
+    const ends = try pair();
+    defer closeAll(&ends);
+    const bytes = try vast();
+    defer posix.munmap(bytes);
+    const wrote = try io.operateTimeout(.{ .net_write = .{ .socket_handle = ends[0], .data = &.{ bytes, bytes } } }, ms(5_000));
+    const sent = try wrote.net_write;
+    try testing.expect(sent > 0 and sent < bytes.len);
+    var data: [2][]u8 = .{ bytes, bytes };
+    const got = try (try io.operateTimeout(.{ .net_read = .{ .socket_handle = ends[1], .data = &data } }, ms(5_000))).net_read;
+    try testing.expect(got.data_len > 0 and got.data_len <= sent);
+}
+
 /// Control data with no byte of data beside it is a message the system
 /// takes, sent or received, as an empty list of pieces or as empty pieces.
 /// Whether a stream carries it on is the system's.
@@ -150,6 +193,7 @@ fn both(io: Io) !void {
     try passesData(io);
     try controlAlone(io);
     try waitsForData(io);
+    try passesVastPieces(io);
 }
 
 test "messages carry data and control data, on Threaded and on a runtime" {
@@ -163,6 +207,8 @@ test "messages carry data and control data, on Threaded and on a runtime" {
     try task.await(r.io());
     var operating = try r.io().concurrent(operatesControlAlone, .{r.io()});
     try operating.await(r.io());
+    var vastly = try r.io().concurrent(operatesVastPieces, .{r.io()});
+    try vastly.await(r.io());
 }
 
 /// One byte and the descriptor sent with it, read as std's stream read

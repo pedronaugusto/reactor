@@ -131,6 +131,41 @@ test "a socket write the send buffer has room for is made at once; one that woul
     }
 }
 
+test "a socket write of more than a submission entry counts is sent short, at once and on the ring" {
+    if (builtin.target.os.tag != .linux) return error.SkipZigTest;
+    const linux = std.os.linux;
+    var l: Loop = undefined;
+    l.init(testing.allocator, .{ .backend = .io_uring }) catch |err| switch (err) {
+        error.BackendUnavailable => return error.SkipZigTest,
+        else => |e| return e,
+    };
+    defer l.deinit();
+    // Address space alone: no page of it is written.
+    const bytes = std.posix.mmap(null, 5 << 30, .{ .READ = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0) catch return error.SkipZigTest;
+    defer std.posix.munmap(bytes);
+    var sockets: [2]linux.fd_t = undefined;
+    try testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0, &sockets)));
+    defer for (sockets) |fd| {
+        _ = linux.close(fd);
+    };
+    var write: Loop.Op = undefined;
+    // What the send buffer has room for, and then one that waits for it.
+    var made: usize = 0;
+    while (true) : (made += 1) {
+        write = .{ .backend = .{ .kind = .{ .io = .{ .net_write = .{ .socket_handle = sockets[0], .data = &.{bytes} } } } } };
+        if (!try l.start(&write)) break;
+        const sent = try (try write.backend.result.io).net_write;
+        try testing.expect(sent > 0 and sent < bytes.len);
+    }
+    try testing.expect(made > 0);
+    var drain: [1 << 16]u8 = undefined;
+    while (linux.errno(linux.recvfrom(sockets[1], &drain, drain.len, linux.MSG.DONTWAIT, null, null)) == .SUCCESS) {}
+    const until = Io.Clock.Timestamp.now(testing.io, .awake).addDuration(.{ .raw = .fromSeconds(10), .clock = .awake });
+    try testing.expect(try l.run(.{ .within = until }) > 0);
+    const sent = try (try write.backend.result.io).net_write;
+    try testing.expect(sent > 0 and sent < bytes.len);
+}
+
 test "a cancel ends a read the kernel holds" {
     var r: Runtime = undefined;
     try runtime(&r, 1);
