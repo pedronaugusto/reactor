@@ -16,6 +16,8 @@ const backend = @import("backend.zig");
 const afd = @import("sys/afd.zig");
 const sys_socket = @import("sys/socket.zig");
 const cancel = @import("testing/cancel.zig");
+const lookup = @import("ops/lookup/windows.zig");
+const lookup_request = @import("sys/lookup_windows.zig");
 
 fn skipOffWindows() !void {
     if (builtin.target.os.tag != .windows or !supported) return error.SkipZigTest;
@@ -802,6 +804,44 @@ test "a timed out native overlapped request drains before its frame is overwritt
     try testing.expectEqual(@as(usize, 5), try readOne(io, pair[0].socket.handle, &received));
     try testing.expectEqualStrings("after", &received);
     try testing.expectEqualSlices(u8, &@as([32]u8, @splat(0xa5)), &buffer);
+}
+
+/// A lookup under way whose answer, or whose cancel, has come: its event is set.
+fn answeredLookup() !lookup_request.Request {
+    const event = win32.CreateEventW(null, .TRUE, .TRUE, null) orelse return error.SystemResources;
+    return .{ .pending = true, .overlapped = .{ .event = event } };
+}
+
+/// `lookup.wait` on a loop with no room for it.
+fn waitWithoutRoom(io: Io, loop: *Loop, request: *lookup_request.Request) lookup.Error!void {
+    const room = loop.max_ops;
+    loop.max_ops = 0;
+    defer loop.max_ops = room;
+    return lookup.wait(io, request);
+}
+
+/// Once canceled, so that the wait ends in that cancel.
+fn waitCanceledWithoutRoom(io: Io, loop: *Loop, request: *lookup_request.Request) lookup.Error!void {
+    if (io.sleep(.fromSeconds(60), .awake)) |_| return error.Unexpected else |err| switch (err) {
+        error.Canceled => io.recancel(),
+    }
+    return waitWithoutRoom(io, loop, request);
+}
+
+test "a lookup the loop has no room to wait for is out of resources, and one canceled there is Canceled" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+    var r: Runtime = undefined;
+    try runtime(&r, 0);
+    defer r.deinit();
+    const io = r.io();
+    const loop = &r.core.processors[0].loop;
+    var refused = try answeredLookup();
+    defer refused.deinit();
+    try testing.expectError(error.SystemResources, waitWithoutRoom(io, loop, &refused));
+    var canceled = try answeredLookup();
+    defer canceled.deinit();
+    var waiting = try io.concurrent(waitCanceledWithoutRoom, .{ io, loop, &canceled });
+    try testing.expectError(error.Canceled, waiting.cancel(io));
 }
 
 test "waitAny consumes one auto-reset object on a native runtime" {

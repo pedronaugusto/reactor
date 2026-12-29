@@ -17,6 +17,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On a target without libc a lookup finds the addresses behind an alias whose name is no host name, one with an underscore for instance, and a hosts file's line whose first name is none answers for its other names. Such a name is not given as the canonical name: the name asked for stands there.
 - On a target without libc a search domain in resolv.conf written with the root's trailing dot (`search example.com.`) is searched as one without it.
 - On a target without libc a line of `/etc/hosts` or `/etc/resolv.conf` longer than 4,096 bytes is passed over, and the lines around it count.
+- On Windows a lookup whose wait the loop has no room for is `error.SystemResources`, and one canceled there is `error.Canceled`.
 
 ## [0.12.0] - 2026-12-28
 

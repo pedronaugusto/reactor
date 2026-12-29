@@ -100,6 +100,18 @@ pub const Request = struct {
         if (r.pending) _ = GetAddrInfoExCancel(&r.handle);
     }
 
+    /// Whether the pending request has ended.
+    pub fn ended(r: *const Request) bool {
+        return win32.WaitForSingleObject(r.overlapped.event.?, 0) != win32.wait_timeout;
+    }
+
+    /// Holds the thread until the pending request has ended: after `cancel`,
+    /// as soon as Winsock lets go of it.
+    pub fn reap(r: *Request) void {
+        _ = win32.WaitForSingleObject(r.overlapped.event.?, win32.infinite);
+    }
+
+    /// The answer of a request that is not pending, or has ended.
     pub fn finish(r: *Request, out: []Io.net.IpAddress, canonical_buffer: ?*[254]u8) Error!Result {
         const pending = r.pending;
         r.pending = false;
@@ -128,7 +140,7 @@ pub const Request = struct {
     pub fn deinit(r: *Request) void {
         if (r.pending) {
             r.cancel();
-            _ = win32.WaitForSingleObject(r.overlapped.event.?, win32.infinite);
+            r.reap();
         }
         if (r.result) |info| FreeAddrInfoExW(info);
         if (r.overlapped.event) |event| windows.CloseHandle(event);
