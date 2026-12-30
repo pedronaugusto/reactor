@@ -409,6 +409,75 @@ Multicast's loopback is the sender's option on POSIX and the receiver's on Windo
 means the same on each. The interface groups are sent by can be given back to the system, but for an IPv6 socket of
 Apple's systems, which refuse it: `OptionUnsupported`.
 
+## Datagrams and what comes with them
+
+A protocol over datagrams (QUIC, a game's own) wants more of its socket than bytes and an address: the mark a router
+left on a datagram, the address of this machine it was sent to, when it came, and one call for many datagrams.
+`std.Io` has room for all of it, since a message carries control data both ways. What it lacks is a way to ask for it,
+the control messages' numbers, and on Windows the carrying. reactor has these three, and no codec: what the bytes of a
+control message mean is the protocol's to read and write, laid out as the system lays them out.
+
+**`net.bindDatagrams` asks before the bind and answers what it got.** A socket that is bound already hears datagrams
+before its options are set, and those come without what was asked. So this is a bind, with `BindOptions` in it, and
+the first datagram has all of it. The options are wishes: each system has some, and a program goes on without the rest. So
+a refusal is no error. `Datagrams.took` says of each wish whether the system took it, and how many datagrams one send
+may be cut into (`segments`, 1 where the system cuts none). What fails a bind still fails it, by name, a refused
+`SocketOptions` among them: that one is asked by `BindOptions`, whose rule it keeps.
+
+| | Linux | macOS | FreeBSD | NetBSD | Windows, on a runtime |
+| --- | --- | --- | --- | --- | --- |
+| `marks`: the ECN bits, in the traffic class | yes | yes | yes | IPv6 | yes |
+| `coalesced`: several datagrams of one sender read as one | `UDP_GRO` | no | no | no | `UDP_RECV_MAX_COALESCED_SIZE`, not on ARM64 |
+| `unfragmented`: sent whole or refused | yes | yes | yes | IPv6 | yes |
+| `local_address`: the address and interface it came to | yes | yes | yes | yes | yes |
+| `time`: when the system had it | ns, wall clock | µs, wall clock | µs, wall clock | µs, wall clock | counter ticks, where the system has them |
+| `segments` | 64 | 1 | 1 | 1 | 512 |
+
+The kernel has the last word on each: an older Linux has no `UDP_GRO`, and says so there. Linux has taken 128 segments
+since 6.9, but no call tells which limit holds, so the answer is the one every kernel with the option keeps. On ARM64
+Windows joins datagrams and leaves out the size they had, which nobody can take apart again: it is not asked there.
+
+An IPv6 socket that hears IPv4 too is asked for both families where the system has two sets of options (Linux; Windows
+with `ip6_only` false), and an answer of yes means both. macOS and the BSDs have only IPv6's for such a socket, and
+IPv4's datagrams there may come without a mark: bind one socket per family where that matters.
+
+`unfragmented` is `IP_PMTUDISC_PROBE` on Linux, not `IP_PMTUDISC_DO`: a protocol that looks for the path's size itself
+must be able to send more than the kernel believes in.
+
+**`net.control` is the numbers**: the level and type of each control message, null where the system has none, with the
+layout of its payload in its doc. They differ more than they look. Linux gives a received mark the type of the option
+that sets one, Apple and FreeBSD the type of the option that asks for it; IPv4's mark is received as one byte and
+IPv6's as a C int; a time is a `timespec`, a `timeval` or a counter.
+
+**Sending one buffer as many datagrams is a send with a control message** (`net.control.segment`), so it needs no call
+of its own, and a batch, a deadline and `sendMany` work with it. A send whose control data the system refuses with
+these bytes is `MessageOversize`: a segment longer than the path takes, more segments than the system has, a card that
+cannot do the sums, a message it does not know. One name for them, because the answer to each is the same, to send
+the datagrams one by one, and because the kernels do not tell them apart (`EINVAL` or `EIO`, by version). Without
+control data the same errno is a bug of the caller's and stays one.
+
+**Many datagrams a call** is std's own receive, given several messages. One buffer holds them all, and a datagram cut
+to a share of it is lost, which is why std's `Io` takes one at a time. So reactor shares the buffer out only in pieces
+no datagram outgrows, 65,535 bytes each: with room for two and two messages, Linux fills as many as wait
+(`recvmmsg`, at most 64). With less room, and on the other systems, one datagram comes a call, as before. On
+io_uring, whose ring has no such request, the first datagram comes through the ring and the rest by one call that
+does not wait. An error after some came is returned with their count. The share is for datagrams of the internet
+protocols: a longer one of a Unix socket's is cut there, and says so (`trunc`).
+
+**Windows carries control data on sockets made through Winsock.** AFD's own requests for a message with control data
+are in no documentation, and `WSASendMsg` and `WSARecvMsg` are. They refuse a handle Winsock did not make, so
+`bindDatagrams` on a runtime makes its socket there, as `connectUnix` does. The two calls take an `OVERLAPPED`, which
+is a status block and an event: the operation's own status block is the head of one, and the port's entry, the
+cancel and the forwarding between loops are those of every other request. A message without control data still goes by
+AFD's request, on every socket: who does not use it pays nothing. A receive with room for control data on any other
+socket finds none, since nothing was asked to come. Control data given to a send there is refused, `MessageOversize`,
+and not dropped. `std.Io.Threaded` on Windows drops it both ways (Zig 0.17.1), so off a runtime `took` answers
+`unfragmented` alone, the one wish that needs none.
+
+Control data longer than its room is `ctrunc` in the message's flags, on every system. Windows fails such a receive as
+it fails one whose bytes were cut; reactor tells the two apart by the message's flags, and the first is a datagram
+received.
+
 ## A repeating timer
 
 `Interval` is a value: the next tick's time, the period and a rule for the ticks nobody waited for. It has no task, no
