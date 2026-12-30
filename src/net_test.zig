@@ -38,7 +38,7 @@ const Serial = shakedown.Layer(u8, .{
 
 // connect
 
-test "connect with a timeout on Threaded connects, the timeout kept by a racing task" {
+test "connect on Threaded connects, with a timeout and without" {
     const io = testing.io;
     var listener = try (try IpAddress.parse("127.0.0.1", 0)).listen(io, .{ .reuse_address = true });
     defer listener.deinit(io);
@@ -67,6 +67,17 @@ test "connect with a timeout and no task to spare is refused before it starts, n
     // With no timeout asked, nothing needs a task: it connects.
     var plain = try net.connect(serial.io(), &listener.socket.address, .{});
     plain.stream.deinit(io);
+}
+
+test "connect with a timeout on Threaded needs no task on POSIX, where the wait keeps it" {
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest; // there a task keeps it
+    var threaded: Io.Threaded = .init(testing.allocator, .{ .concurrent_limit = .nothing });
+    defer threaded.deinit();
+    const io = threaded.io();
+    var listener = try (try IpAddress.parse("127.0.0.1", 0)).listen(io, .{});
+    defer listener.deinit(io);
+    var connected = try net.connect(io, &listener.socket.address, .{ .timeout = ms(5000) });
+    connected.stream.deinit(io);
 }
 
 test "a connect that signals interrupt on Threaded connects" {

@@ -23,6 +23,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - On a runtime a datagram a firewall refuses (`EPERM`) is `error.AccessDenied`, and one for an address nothing can go to from the socket's own (`EADDRNOTAVAIL`) is `error.NetworkUnreachable`, on every backend, alone or among many, with control data and without. They were `error.Unexpected`. On Windows such a send has the same names, and one to an address of a family the socket does not speak is `error.AddressFamilyUnsupported` there as on Linux.
+- `net.connect` through `Io.Threaded` names the system's refusals as on a runtime, on Linux and Windows too: std takes a firewall's (`EPERM`) for a bug of the program, a panic in Debug, and on Windows names little but `error.ConnectionRefused`. The connect runs on a socket reactor makes, as it does on macOS and the BSDs, and on Linux its timeout needs no task.
 - On a runtime a connect a firewall refuses (`EPERM`) is `error.AccessDenied`, where it was `error.Unexpected`. A Unix socket's stays `error.PermissionDenied`. On Windows a connect to an address of a family the system does not speak is `error.AddressFamilyUnsupported`.
 
 ## [0.13.0] - 2026-12-29
