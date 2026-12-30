@@ -11,7 +11,9 @@ const Threaded = Io.Threaded;
 
 const op = @import("../op.zig");
 const pending = @import("../pending.zig");
+const scratch = @import("scratch.zig");
 const dial = @import("../../sys/dial.zig");
+const message_windows = @import("../../sys/message_windows.zig");
 
 /// Whether `status` says the kernel ended the call because it was
 /// cancelled or its handle closed, rather than finishing it.
@@ -75,21 +77,21 @@ fn io(o: *op.Op, operation: Io.Operation, status: Status, information: usize) Io
         .net_receive => |r| .{ .net_receive = if (closed) .{ error.SocketUnconnected, 0 } else received(o, r, status, information) },
         // A send that reached the kernel is the backend's, one message at a
         // time: only a refusal comes here.
-        .net_send => .{ .net_send = .{ if (closed) error.SocketUnconnected else send(status), 0 } },
+        .net_send => |s| .{ .net_send = .{ if (closed) error.SocketUnconnected else sendOf(&s.messages[0], status), 0 } },
         .device_io_control => .{ .device_io_control = .{ .u = .{ .Status = status }, .Information = information } },
     };
 }
 
 /// A batch operation's outcome.
-pub fn ofPending(operation: Io.Operation, status: Status, information: usize, address: ?*const Threaded.PosixAddress) pending.Outcome {
+pub fn ofPending(operation: Io.Operation, status: Status, information: usize, in: ?*const scratch.DatagramIn) pending.Outcome {
     if (ended(status)) return .canceled;
     return .{ .result = switch (operation) {
         .file_read_streaming => .{ .file_read_streaming = fileRead(status, information) },
         .file_write_streaming => .{ .file_write_streaming = fileWrite(status, information) },
         .net_read => .{ .net_read = if (status == .SUCCESS) .{ .data_len = information } else netRead(status) },
         .net_write => .{ .net_write = if (status == .SUCCESS) information else netWrite(status) },
-        .net_receive => |r| .{ .net_receive = datagram(&r.message_buffer[0], r.data_buffer, status, information, address.?) },
-        .net_send => |s| .{ .net_send = if (status == .SUCCESS) one(s, information) else .{ send(status), 0 } },
+        .net_receive => |r| .{ .net_receive = datagram(&r.message_buffer[0], r.data_buffer, status, information, in.?) },
+        .net_send => |s| .{ .net_send = if (status == .SUCCESS) one(s, information) else .{ sendOf(&s.messages[0], status), 0 } },
         .device_io_control => .{ .device_io_control = .{ .u = .{ .Status = status }, .Information = information } },
     } };
 }
@@ -100,21 +102,26 @@ fn one(s: Io.Operation.NetSend, information: usize) struct { ?net.Socket.SendErr
 }
 
 fn received(o: *op.Op, r: Io.Operation.NetReceive, status: Status, information: usize) struct { ?net.Socket.ReceiveError, usize } {
-    const d = &o.state.storage.scratch.iocp.request.datagram_in;
-    return datagram(&r.message_buffer[0], r.data_buffer, status, information, &d.address);
+    return datagram(&r.message_buffer[0], r.data_buffer, status, information, &o.state.storage.scratch.iocp.request.datagram_in);
 }
 
-fn datagram(message: *net.IncomingMessage, buffer: []u8, status: Status, information: usize, address: *const Threaded.PosixAddress) struct { ?net.Socket.ReceiveError, usize } {
-    switch (status) {
+fn datagram(message: *net.IncomingMessage, buffer: []u8, status: Status, information: usize, in: *const scratch.DatagramIn) struct { ?net.Socket.ReceiveError, usize } {
+    const flags = if (in.carried) in.message.flags else 0;
+    // Cut control data and cut bytes are one status: the flags tell them
+    // apart, and with the bytes whole the datagram was received.
+    const control_cut = flags & message_windows.flag_control_truncated != 0;
+    const whole = status == .BUFFER_OVERFLOW and control_cut and flags & message_windows.flag_truncated == 0;
+    const end: Status = if (whole) .SUCCESS else status;
+    switch (end) {
         .SUCCESS, .RECEIVE_EXPEDITED => {
             message.* = .{
-                .from = Threaded.addressFromPosix(address),
+                .from = Threaded.addressFromPosix(&in.address),
                 .data = buffer[0..@min(information, buffer.len)],
-                .control = &.{},
+                .control = if (in.carried) message.control[0..@min(in.message.control.len, message.control.len)] else &.{},
                 .flags = .{
                     .eor = false,
                     .trunc = false,
-                    .ctrunc = false,
+                    .ctrunc = control_cut,
                     .oob = status == .RECEIVE_EXPEDITED,
                     .errqueue = false,
                 },
@@ -220,7 +227,7 @@ pub fn netWrite(status: Status) Io.Operation.NetWrite.Error {
 pub fn receive(status: Status) net.Socket.ReceiveError {
     return switch (status) {
         .INSUFFICIENT_RESOURCES, .NO_MEMORY => error.SystemResources,
-        .BUFFER_OVERFLOW => error.MessageOversize,
+        .BUFFER_OVERFLOW, .INVALID_BUFFER_SIZE => error.MessageOversize,
         .PORT_UNREACHABLE => error.PortUnreachable,
         .CONNECTION_RESET, .REMOTE_DISCONNECT => error.ConnectionResetByPeer,
         .IO_TIMEOUT => error.ConnectionTimedOut,
@@ -230,7 +237,18 @@ pub fn receive(status: Status) net.Socket.ReceiveError {
     };
 }
 
-pub fn send(status: Status) net.Socket.SendError {
+/// Why `message` was not sent. With control data a refusal of the call as it
+/// was made is the system's no to the two together: a segment too long, too
+/// many, a message it does not know, or a socket that carries none.
+pub fn sendOf(message: *const net.OutgoingMessage, status: Status) net.Socket.SendError {
+    if (message.control.len > 0) switch (status) {
+        .INVALID_PARAMETER, .NOT_SUPPORTED, .INVALID_DEVICE_REQUEST, .INVALID_HANDLE => return error.MessageOversize,
+        else => {},
+    };
+    return send(status);
+}
+
+fn send(status: Status) net.Socket.SendError {
     return switch (status) {
         .INSUFFICIENT_RESOURCES, .NO_MEMORY => error.SystemResources,
         .BUFFER_OVERFLOW, .INVALID_BUFFER_SIZE => error.MessageOversize,

@@ -7,13 +7,16 @@ const Handle = windows.HANDLE;
 const Threaded = std.Io.Threaded;
 
 const afd = @import("../../sys/afd.zig");
+const message_windows = @import("../../sys/message_windows.zig");
 
 /// What a request's APC context is: where the kernel writes its outcome,
 /// and whose request it is. The port's entry hands the context back as it
-/// was given, and the request's holder is found from it by its place.
-pub const Status = struct {
+/// was given, and the request's holder is found from it by its place. The
+/// status block is the head of an `OVERLAPPED`, which Winsock's two calls
+/// take in place of the block and the context apart.
+pub const Status = extern struct {
+    overlapped: message_windows.Overlapped = .{},
     owner: Owner,
-    iosb: windows.IO_STATUS_BLOCK = undefined,
 
     pub const Owner = enum(u8) { operation, batch };
 };
@@ -77,10 +80,16 @@ pub const DatagramIn = struct {
     buffer: [1]windows.AFD.WSABUF(.@"var"),
     address: Threaded.PosixAddress,
     address_len: windows.ULONG,
+    /// The same request as Winsock takes it, for a receive with room for
+    /// control data (`carried`).
+    message: message_windows.Message,
+    carried: bool,
 };
 
 pub const DatagramOut = struct {
     info: windows.AFD.SEND_DATAGRAM_INFO,
     buffer: [1]windows.AFD.WSABUF(.@"const"),
     address: Threaded.PosixAddress,
+    /// The same request as Winsock takes it, for a send with control data.
+    message: message_windows.Message,
 };
