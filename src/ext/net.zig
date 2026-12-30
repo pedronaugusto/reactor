@@ -101,6 +101,11 @@ pub const connectPipe = pipe.connectPipe;
 pub const listenPipe = pipe.listenPipe;
 pub const PipeListener = pipe.PipeListener;
 
+/// Two connections joined, bytes and ends both ways, and how much went.
+pub const Relayed = @import("net/relay.zig").Relayed;
+pub const RelayError = @import("net/relay.zig").Error;
+pub const relay = @import("net/relay.zig").relay;
+
 pub const abort = @import("net/abort.zig").abort;
 pub const reset = @import("net/reset.zig").reset;
 pub const Deadlines = @import("net/Deadlines.zig");

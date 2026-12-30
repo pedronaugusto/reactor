@@ -281,11 +281,14 @@ fn shut(fd: Handle, how: i32) posix.E {
     }
 }
 
-/// Windows: the connection shut down as `how` says, the driver's refusals
-/// named.
+/// The connection shut down as `how` says, the system's refusals named.
 pub fn shutdownHow(fd: Handle, how: net.ShutdownHow) net.ShutdownError!void {
-    if (comptime !is_windows) unreachable; // unreachable: elsewhere the slot is std's
-    return afd.shutdown(fd, how);
+    if (is_windows) return afd.shutdown(fd, how);
+    return switch (how) {
+        .recv => shutdownAnswer(shut(fd, posix.SHUT.RD)),
+        .send => shutdownAnswer(shut(fd, posix.SHUT.WR)),
+        .both => shutdown(fd),
+    };
 }
 
 /// What a shutdown's answer says. FreeBSD's TCP answers `ECONNRESET` where a

@@ -13,6 +13,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On Windows a runtime carries control data with datagrams both ways, on a socket of `net.bindDatagrams`, in operations and in batches. On any other socket there a send with control data is `MessageOversize`, where it went out without it, unsaid.
 - `net.unixPeer(io, handle)`: the process at the other end of a connected Unix socket, its number, user and group (`net.UnixPeer`), as the kernel noted them. Windows says the number alone.
 - `net.bindUnixDatagrams`: a Unix datagram socket, at a path or at none, whose `send` takes the path a datagram goes to and whose `receive` gives the sender's, both with control data. A send never waits: `WouldBlock` while the other's queue is full. Not on Windows, which has none (`SocketModeUnsupported`).
+- `net.relay(io, first, second, buffers)` copies both ways between two streams until both have ended, handing each end on as a half close while the other way goes on, and says how many bytes went each way.
 
 ### Changed
 

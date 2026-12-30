@@ -324,6 +324,7 @@ off every runtime's task counted by `reactor.fallbacks()`.
   end's end on Windows and macOS too, where the system's own can miss it,
   `unixPeer`, the process, user and group at a Unix socket's other end,
   `bindUnixDatagrams`, datagrams between processes by path (POSIX),
+  `relay`, two connections joined both ways with each half close handed on,
   per-operation `Deadlines`, a `Receiver` whose idle connections hold no
   buffer, and `message`: a stream socket's sends and receives with their
   control data (POSIX), the kernel's own answers kept as their own errors

@@ -38,6 +38,7 @@ test {
     _ = @import("multicast_test.zig");
     _ = @import("datagram_test.zig");
     _ = @import("unix_datagram_test.zig");
+    _ = @import("relay_test.zig");
     _ = @import("interval_test.zig");
     _ = @import("seam_test.zig");
     _ = @import("ext/Signals.zig");
