@@ -18,7 +18,7 @@ pub const Relayed = struct {
 
 /// Why a relay stopped before both ends had: the first failure of either
 /// stream. `ConcurrencyUnavailable`: the `Io` has no task to spare for each
-/// way, and nothing was read.
+/// way.
 pub const Error = net.Stream.Reader.Error || net.Stream.Writer.Error || net.ShutdownError || Io.ConcurrentError;
 
 /// Copies what comes on `first` to `second` and what comes on `second` to
