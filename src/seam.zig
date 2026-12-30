@@ -42,11 +42,35 @@ pub const Asked = struct {
     share_port: ?bool = null,
     ip6_only: ?bool = null,
     interface: Io.net.Interface = .none,
+    /// What was asked to come with each datagram (`reactor.net.bindDatagrams`).
+    datagrams: ?DatagramAsks = null,
 
     /// Whether anything is asked.
     pub fn any(a: Asked) bool {
         return !std.meta.eql(a, .{});
     }
+};
+
+/// What a datagram socket is asked to say of each datagram, and to do: the
+/// fields of `reactor.net.DatagramOptions`.
+pub const DatagramAsks = struct {
+    marks: bool = false,
+    coalesced: bool = false,
+    unfragmented: bool = false,
+    local_address: bool = false,
+    time: bool = false,
+};
+
+/// What the system took of `DatagramAsks`: false for what was not asked too.
+pub const DatagramsTook = struct {
+    marks: bool = false,
+    coalesced: bool = false,
+    unfragmented: bool = false,
+    local_address: bool = false,
+    time: bool = false,
+    /// The most datagrams one send may be cut into; 1 where the system cuts
+    /// none. Said whatever was asked.
+    segments: u16 = 1,
 };
 
 /// A multicast group as a socket hears it (`reactor.net.joinGroup`).

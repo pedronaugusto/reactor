@@ -704,7 +704,7 @@ fn submitIo(u: *Uring, o: *op.Op, operation: *const Io.Operation, ud: u64) void 
             o.state.storage.scratch = .{ .io_uring = .{ .message = undefined } };
             const m = &o.state.storage.scratch.io_uring.message;
             const message = &r.message_buffer[0];
-            m.iovecs[0] = .{ .base = r.data_buffer.ptr, .len = r.data_buffer.len };
+            m.iovecs[0] = .{ .base = r.data_buffer.ptr, .len = results.firstShare(r) };
             m.header = .{ .name = &m.address.any, .namelen = @sizeOf(Threaded.PosixAddress), .iov = &m.iovecs, .iovlen = 1, .control = message.control.ptr, .controllen = @intCast(message.control.len), .flags = 0 };
             sqe.prep_recvmsg(r.socket_handle, &m.header, results.receiveFlags(r.flags));
         },

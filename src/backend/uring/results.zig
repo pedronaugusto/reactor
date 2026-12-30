@@ -13,6 +13,7 @@ const E = linux.E;
 const op = @import("../op.zig");
 const pending = @import("../pending.zig");
 const vectors = @import("vectors.zig");
+const datagram = @import("../../sys/datagram.zig");
 
 const bug = Threaded.errnoBug;
 
@@ -80,7 +81,7 @@ fn io(o: *op.Op, operation: Io.Operation, cqe: linux.io_uring_cqe) Io.Operation.
         .net_read => |r| .{ .net_read = if (e == .SUCCESS) readResult(o, r, n) else if (closed) error.SocketUnconnected else netRead(e) },
         .net_write => .{ .net_write = if (e == .SUCCESS) n else if (closed) error.SocketUnconnected else netWrite(e) },
         .net_receive => |r| .{ .net_receive = if (e == .SUCCESS) received(o, r, n) else .{ if (closed) error.SocketUnconnected else receive(e), 0 } },
-        .net_send => |s| .{ .net_send = if (e == .SUCCESS) sent(s, n) else .{ if (closed) error.SocketUnconnected else send(e), 0 } },
+        .net_send => |s| .{ .net_send = if (e == .SUCCESS) sent(s, n) else .{ if (closed) error.SocketUnconnected else send(&s.messages[0], e), 0 } },
         .device_io_control => unreachable, // unreachable: device control runs borrowed
     };
 }
@@ -91,26 +92,28 @@ fn readResult(o: *op.Op, r: Io.Operation.NetRead, n: usize) net.Stream.ReadResul
     return .{ .data_len = n, .control_len = header.controllen, .control_truncated = header.flags & posix.MSG.CTRUNC != 0 };
 }
 
-fn received(o: *op.Op, r: Io.Operation.NetReceive, n: usize) struct { ?net.Socket.ReceiveError, usize } {
-    const m = &o.state.storage.scratch.io_uring.message;
-    fillMessage(&r.message_buffer[0], r.data_buffer, n, &m.address, &m.header);
-    return .{ null, 1 };
+/// How much of a receive's buffer the first datagram is given, which comes
+/// through the ring: where more may come after it, no more than the longest
+/// takes, so that they have room.
+pub fn firstShare(r: Io.Operation.NetReceive) usize {
+    return if (datagram.several(r.message_buffer.len, r.data_buffer.len, r.flags) > 1) datagram.longest else r.data_buffer.len;
 }
 
-/// `buffer` holds the message, `n` bytes long: with `MSG_TRUNC` asked for,
-/// the kernel gives a cut datagram's whole length, past the buffer's end.
-fn fillMessage(message: *net.IncomingMessage, buffer: []u8, n: usize, address: *const Threaded.PosixAddress, header: *const linux.msghdr) void {
-    message.* = .{
-        .from = Threaded.addressFromPosix(address),
-        .data = buffer[0..@min(n, buffer.len)],
-        .control = message.control[0..header.controllen], // the control buffer the caller gave, as the kernel filled it
-        .flags = .{
-            .eor = header.flags & posix.MSG.EOR != 0,
-            .trunc = header.flags & posix.MSG.TRUNC != 0,
-            .ctrunc = header.flags & posix.MSG.CTRUNC != 0,
-            .oob = header.flags & posix.MSG.OOB != 0,
-            .errqueue = header.flags & posix.MSG.ERRQUEUE != 0,
-        },
+/// The first datagram came through the ring; where there is room for more,
+/// those that wait come now, by one call.
+fn received(o: *op.Op, r: Io.Operation.NetReceive, n: usize) struct { ?net.Socket.ReceiveError, usize } {
+    const m = &o.state.storage.scratch.io_uring.message;
+    const first = &r.message_buffer[0];
+    datagram.fill(first, r.data_buffer[0..firstShare(r)], n, &m.address, m.header.controllen, m.header.flags);
+    if (datagram.several(r.message_buffer.len, r.data_buffer.len, r.flags) < 2) return .{ null, 1 };
+    // Room for one more at the least: the first took one share or less.
+    const left = r.data_buffer[first.data.len..];
+    const several = datagram.several(r.message_buffer.len - 1, left.len, r.flags);
+    const e, const count = datagram.receiveWaiting(r.socket_handle, r.message_buffer[1..][0..several], left, receiveFlags(r.flags));
+    return switch (e) {
+        .SUCCESS, .AGAIN => .{ null, 1 + count },
+        // The first came: its count goes with the error.
+        else => .{ receive(e), 1 },
     };
 }
 
@@ -270,7 +273,9 @@ fn receive(e: E) net.Socket.ReceiveError {
     };
 }
 
-fn send(e: E) net.Socket.SendError {
+/// Why `message` was not sent.
+fn send(message: *const net.OutgoingMessage, e: E) net.Socket.SendError {
+    if (message.control.len > 0) if (datagram.refusedControl(e)) |refused| return refused;
     return switch (e) {
         .ACCES => error.AccessDenied,
         .ALREADY => error.FastOpenAlreadyInProgress,
@@ -374,6 +379,15 @@ pub fn attempt(operation: Io.Operation) ?Io.Operation.Result {
             return .{ .net_write = if (e == .SUCCESS) rc else netWrite(e) };
         },
         .net_receive => |r| {
+            const several = datagram.several(r.message_buffer.len, r.data_buffer.len, r.flags);
+            if (several > 1) {
+                const e, const count = datagram.receiveWaiting(r.socket_handle, r.message_buffer[0..several], r.data_buffer, receiveFlags(r.flags));
+                return switch (e) {
+                    .SUCCESS => .{ .net_receive = .{ null, count } },
+                    .AGAIN => null,
+                    else => .{ .net_receive = .{ receive(e), 0 } },
+                };
+            }
             var address: Threaded.PosixAddress = undefined;
             var iov: posix.iovec = .{ .base = r.data_buffer.ptr, .len = r.data_buffer.len };
             const message = &r.message_buffer[0];
@@ -382,7 +396,7 @@ pub fn attempt(operation: Io.Operation) ?Io.Operation.Result {
             const e = linux.errno(rc);
             if (e == .AGAIN) return null;
             if (e != .SUCCESS) return .{ .net_receive = .{ receive(e), 0 } };
-            fillMessage(message, r.data_buffer, rc, &address, &msg);
+            datagram.fill(message, r.data_buffer, rc, &address, msg.controllen, msg.flags);
             return .{ .net_receive = .{ null, 1 } };
         },
         .net_send => |s| {
@@ -408,7 +422,8 @@ fn sendMany(fd: linux.fd_t, messages: []net.OutgoingMessage, flags: u32) (net.So
     const rc = linux.sendmmsg(fd, &headers, @intCast(n), flags);
     const e = linux.errno(rc);
     if (e == .AGAIN) return error.WouldBlock;
-    if (e != .SUCCESS) return send(e);
+    // An error is the first message's: with one sent, their count is the answer.
+    if (e != .SUCCESS) return send(&messages[0], e);
     for (messages[0..rc], headers[0..rc]) |*m, h| m.data_len = h.len;
     return rc;
 }

@@ -20,6 +20,7 @@ const Threaded = Io.Threaded;
 const E = posix.E;
 
 const op = @import("../op.zig");
+const datagram = @import("../../sys/datagram.zig");
 const file = @import("../../sys/file.zig");
 const sys_options = @import("../../sys/options.zig");
 const sys_poll = @import("../../sys/poll.zig");
@@ -335,49 +336,52 @@ fn receiveFlags(flags: net.ReceiveFlags) u32 {
         @as(u32, if (flags.trunc) posix.MSG.TRUNC else 0);
 }
 
-/// One datagram into the first message: a receive may always fill fewer.
+/// One datagram into the first message, a receive may always fill fewer; on
+/// Linux as many as wait, where the buffer has room for each whole.
 fn netReceive(r: Io.Operation.NetReceive) ?struct { ?net.Socket.ReceiveError, usize } {
+    if (comptime builtin.target.os.tag == .linux) {
+        const several = datagram.several(r.message_buffer.len, r.data_buffer.len, r.flags);
+        if (several > 1) {
+            const e, const count = datagram.receiveWaiting(r.socket_handle, r.message_buffer[0..several], r.data_buffer, receiveFlags(r.flags));
+            return switch (e) {
+                .SUCCESS => .{ null, count },
+                .AGAIN => null,
+                else => .{ receiveError(e), 0 },
+            };
+        }
+    }
     var storage: Threaded.PosixAddress = undefined;
     var iov: posix.iovec = .{ .base = r.data_buffer.ptr, .len = @min(r.data_buffer.len, file.max_rw) };
     const message = &r.message_buffer[0];
     var msg: posix.msghdr = .{ .name = &storage.any, .namelen = @sizeOf(Threaded.PosixAddress), .iov = (&iov)[0..1], .iovlen = 1, .control = message.control.ptr, .controllen = @intCast(message.control.len), .flags = 0 };
     while (true) {
         const rc = posix.system.recvmsg(r.socket_handle, &msg, receiveFlags(r.flags) | posix.MSG.DONTWAIT);
-        const err: net.Socket.ReceiveError = switch (posix.errno(rc)) {
+        switch (posix.errno(rc)) {
             .SUCCESS => {
-                // With `MSG_TRUNC` asked for, the kernel gives a cut
-                // datagram's whole length, past the buffer's end.
-                const n: usize = @intCast(rc);
-                message.* = .{
-                    .from = Threaded.addressFromPosix(&storage),
-                    .data = r.data_buffer[0..@min(n, r.data_buffer.len)],
-                    .control = message.control[0..msg.controllen], // the caller's control buffer, as the kernel filled it
-                    .flags = .{
-                        .eor = msg.flags & posix.MSG.EOR != 0,
-                        .trunc = msg.flags & posix.MSG.TRUNC != 0,
-                        .ctrunc = msg.flags & posix.MSG.CTRUNC != 0,
-                        .oob = msg.flags & posix.MSG.OOB != 0,
-                        .errqueue = if (@hasDecl(posix.MSG, "ERRQUEUE")) msg.flags & posix.MSG.ERRQUEUE != 0 else false,
-                    },
-                };
+                datagram.fill(message, r.data_buffer, @intCast(rc), &storage, msg.controllen, msg.flags);
                 return .{ null, 1 };
             },
             .INTR => continue,
             .AGAIN => return null,
-            .NFILE => error.SystemFdQuotaExceeded,
-            .MFILE => error.ProcessFdQuotaExceeded,
-            .NOBUFS, .NOMEM => error.SystemResources,
-            .NOTCONN, .PIPE => error.SocketUnconnected,
-            .MSGSIZE => error.MessageOversize,
-            .CONNRESET => error.ConnectionResetByPeer,
-            .TIMEDOUT => error.ConnectionTimedOut,
-            .NETDOWN => error.NetworkDown,
-            .CONNREFUSED => error.PortUnreachable,
-            .BADF, .FAULT, .INVAL, .NOTSOCK, .OPNOTSUPP => |e| bug(e),
-            else => |e| unexpected(e),
-        };
-        return .{ err, 0 };
+            else => |e| return .{ receiveError(e), 0 },
+        }
     }
+}
+
+fn receiveError(e: E) net.Socket.ReceiveError {
+    return switch (e) {
+        .NFILE => error.SystemFdQuotaExceeded,
+        .MFILE => error.ProcessFdQuotaExceeded,
+        .NOBUFS, .NOMEM => error.SystemResources,
+        .NOTCONN, .PIPE => error.SocketUnconnected,
+        .MSGSIZE => error.MessageOversize,
+        .CONNRESET => error.ConnectionResetByPeer,
+        .TIMEDOUT => error.ConnectionTimedOut,
+        .NETDOWN => error.NetworkDown,
+        .CONNREFUSED => error.PortUnreachable,
+        .BADF, .FAULT, .INVAL, .NOTSOCK, .OPNOTSUPP => bug(e),
+        else => unexpected(e),
+    };
 }
 
 /// std's send flags as the kernel's, never raising `SIGPIPE`.
@@ -390,7 +394,9 @@ fn sendFlags(flags: net.SendFlags) u32 {
         posix.MSG.NOSIGNAL | posix.MSG.DONTWAIT;
 }
 
-fn sendError(e: E) net.Socket.SendError {
+/// Why `message` was not sent.
+fn sendError(message: *const net.OutgoingMessage, e: E) net.Socket.SendError {
+    if (message.control.len > 0) if (datagram.refusedControl(e)) |refused| return refused;
     return switch (e) {
         .ACCES => error.AccessDenied,
         .ALREADY => error.FastOpenAlreadyInProgress,
@@ -436,7 +442,7 @@ fn sendOne(fd: posix.fd_t, message: *net.OutgoingMessage, flags: u32) (net.Socke
             },
             .INTR => continue,
             .AGAIN => return error.WouldBlock,
-            else => |e| return sendError(e),
+            else => |e| return sendError(message, e),
         }
     }
 }
@@ -461,7 +467,8 @@ fn sendMany(fd: posix.fd_t, messages: []net.OutgoingMessage, flags: u32) (net.So
             },
             .INTR => continue,
             .AGAIN => return error.WouldBlock,
-            else => |e| return sendError(e),
+            // An error is the first message's: with one sent, their count is the answer.
+            else => |e| return sendError(&messages[0], e),
         }
     }
 }
