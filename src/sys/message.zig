@@ -38,11 +38,11 @@ pub const Received = struct {
 
 /// A send never raises `SIGPIPE` where the flag exists; Darwin has none, and
 /// its sockets say so themselves (`SO_NOSIGPIPE`).
-const no_signal: u32 = if (@hasDecl(posix.MSG, "NOSIGNAL")) posix.MSG.NOSIGNAL else 0;
+pub const no_signal: u32 = if (@hasDecl(posix.MSG, "NOSIGNAL")) posix.MSG.NOSIGNAL else 0;
 
 /// A descriptor that comes with a message is closed at an exec, where the
 /// flag exists; Darwin has none.
-const close_on_exec: u32 = if (@hasDecl(posix.MSG, "CMSG_CLOEXEC")) posix.MSG.CMSG_CLOEXEC else 0;
+pub const close_on_exec: u32 = if (@hasDecl(posix.MSG, "CMSG_CLOEXEC")) posix.MSG.CMSG_CLOEXEC else 0;
 
 /// What one `recvmsg` takes now; null when nothing is there.
 pub fn receive(socket: posix.socket_t, data: []const []u8, control: []u8) Error!?Received {

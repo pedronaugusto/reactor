@@ -374,6 +374,7 @@ fn everyEntry(base: Io) !void {
         accepted.close(base);
         try testing.expectEqual(@as(?bool, null), net.isUnix(io, stream.borrow().socket.handle));
         try testing.expectError(error.OptionUnsupported, net.unixPeer(io, stream.borrow().socket.handle));
+        try testing.expectError(error.SocketModeUnsupported, net.bindUnixDatagrams(io, null));
         // Read by the `Io` itself, whose sockets are not the system's.
         const got = try net.readUnix(io, stream.borrow().*, &buffer, .none);
         try testing.expectEqualStrings("unix", buffer[0..got]);

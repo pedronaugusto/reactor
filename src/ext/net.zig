@@ -9,6 +9,7 @@ const options_file = @import("net/options.zig");
 const listen_file = @import("net/listen.zig");
 const bind_file = @import("net/bind.zig");
 const multicast_file = @import("net/multicast.zig");
+const unix_datagram_file = @import("net/unix_datagram.zig");
 
 /// The handles `connect`, `connectUnix`, `listen` and the pipes hand back,
 /// each with its one owner: `deinit(io)` closes it.
@@ -33,6 +34,16 @@ pub const isUnix = @import("net/unix.zig").isUnix;
 pub const UnixPeer = @import("net/unix.zig").Peer;
 pub const UnixPeerError = @import("net/unix.zig").PeerError;
 pub const unixPeer = @import("net/unix.zig").unixPeer;
+
+/// Datagrams between this machine's processes, sent to a path: a socket bound
+/// to one or to none, its owner, and what it receives. POSIX.
+pub const UnixDatagrams = unix_datagram_file.Socket;
+pub const OwnedUnixDatagrams = unix_datagram_file.Owned;
+pub const UnixDatagram = unix_datagram_file.Received;
+pub const BindUnixDatagramsError = unix_datagram_file.BindError;
+pub const SendUnixDatagramError = unix_datagram_file.SendError;
+pub const ReceiveUnixDatagramError = unix_datagram_file.ReceiveError;
+pub const bindUnixDatagrams = unix_datagram_file.bind;
 
 pub const SocketOptions = options_file.Options;
 /// A time to live, and what a socket's own multicast goes out with: `SocketOptions`' parts.

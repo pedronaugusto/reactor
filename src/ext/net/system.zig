@@ -28,6 +28,7 @@ const receive = @import("../../sys/receive.zig");
 const options = @import("../../sys/options.zig");
 const datagram = @import("../../sys/datagram.zig");
 const peer = @import("../../sys/peer.zig");
+const unix_datagram = @import("../../sys/unix_datagram.zig");
 const message_windows = @import("../../sys/message_windows.zig");
 const multicast = @import("../../sys/multicast.zig");
 const message = @import("../../sys/message.zig");
@@ -72,6 +73,9 @@ pub const Call = enum {
     socket_local_address,
     socket_is_unix,
     unix_peer,
+    unix_datagram_bind,
+    unix_datagram_send,
+    unix_datagram_receive,
     socket_bind_listen,
     socket_bind_datagram,
     socket_peek,
@@ -119,6 +123,9 @@ fn Target(comptime c: Call) type {
             .socket_local_address => sys_socket.localAddress,
             .socket_is_unix => sys_socket.isUnix,
             .unix_peer => peer.of,
+            .unix_datagram_bind => unix_datagram.bind,
+            .unix_datagram_send => unix_datagram.send,
+            .unix_datagram_receive => unix_datagram.receive,
             .socket_bind_listen => sys_socket.bindListen,
             .socket_bind_datagram => sys_socket.bindDatagram,
             .socket_peek => sys_socket.peek,
@@ -184,6 +191,11 @@ pub const max_pieces = message.max_pieces;
 /// Who is at a Unix socket's other end.
 pub const Peer = peer.Peer;
 pub const PeerError = peer.Error;
+/// A Unix datagram received, and why its socket's calls failed.
+pub const UnixDatagram = unix_datagram.Received;
+pub const UnixDatagramBindError = unix_datagram.BindError;
+pub const UnixDatagramSendError = unix_datagram.SendError;
+pub const UnixDatagramReceiveError = unix_datagram.ReceiveError;
 /// The control messages datagrams come and go with.
 pub const control = datagram.control;
 pub const ControlKind = datagram.Kind;

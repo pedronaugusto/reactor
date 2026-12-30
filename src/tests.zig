@@ -37,6 +37,7 @@ test {
     _ = @import("socket_options_test.zig");
     _ = @import("multicast_test.zig");
     _ = @import("datagram_test.zig");
+    _ = @import("unix_datagram_test.zig");
     _ = @import("interval_test.zig");
     _ = @import("seam_test.zig");
     _ = @import("ext/Signals.zig");
@@ -52,6 +53,7 @@ test {
     _ = @import("backend/uring/vectors.zig");
     _ = @import("backend/slab.zig");
     _ = @import("sys/afd.zig");
+    _ = @import("sys/unix_datagram.zig");
     _ = @import("sys/windows.zig");
     _ = @import("sync/FreeList.zig");
     _ = @import("uring_ext_test.zig");

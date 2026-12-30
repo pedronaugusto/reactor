@@ -12,6 +12,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `net.control`: the level and type of the control messages all of that comes and goes in, null where the system has none. reactor carries their bytes and reads none.
 - On Windows a runtime carries control data with datagrams both ways, on a socket of `net.bindDatagrams`, in operations and in batches. On any other socket there a send with control data is `MessageOversize`, where it went out without it, unsaid.
 - `net.unixPeer(io, handle)`: the process at the other end of a connected Unix socket, its number, user and group (`net.UnixPeer`), as the kernel noted them. Windows says the number alone.
+- `net.bindUnixDatagrams`: a Unix datagram socket, at a path or at none, whose `send` takes the path a datagram goes to and whose `receive` gives the sender's, both with control data. A send never waits: `WouldBlock` while the other's queue is full. Not on Windows, which has none (`SocketModeUnsupported`).
 
 ### Changed
 
