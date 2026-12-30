@@ -6,7 +6,7 @@
 //! fails once a listener is there. The handle is a socket std's streams
 //! read, write and close.
 const std = @import("std");
-const winsock = @import("winsock.zig");
+const winsock = @import("../winsock.zig");
 const ws2_32 = std.os.windows.ws2_32;
 const net = std.Io.net;
 

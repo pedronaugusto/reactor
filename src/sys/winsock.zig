@@ -1,6 +1,6 @@
 //! Winsock started, and a socket made through it: for what the system does
 //! for a socket Winsock knows and refuses one opened by AFD directly, a Unix
-//! socket's connect (`unix_windows.zig`) and messages with control data
+//! socket's connect (`unix/windows.zig`) and messages with control data
 //! (`message_windows.zig`). The handle is AFD's like any other: it is read,
 //! written, bound to a port and closed as one.
 const std = @import("std");

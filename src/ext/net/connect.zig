@@ -155,7 +155,7 @@ pub const unixPathFits = system.unixPathFits;
 /// std's names for them everywhere: `ConnectionRefused` where nothing
 /// listens at the path, `FileNotFound` where there is none. A runtime, and
 /// every system but Windows, connects by `UnixAddress.connect`; on Windows
-/// any other `Io` connects through Winsock (`sys/unix_windows.zig`), where
+/// any other `Io` connects through Winsock (`sys/unix/windows.zig`), where
 /// std 0.17's `Io.Threaded` drives AFD itself and the system refuses it.
 /// Under a hooked `Io` (`reactor.testing`) it is the `Io`'s connect on
 /// Windows too: a simulation's sockets are not Winsock's.

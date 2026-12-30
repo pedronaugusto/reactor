@@ -21,7 +21,7 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/sys/win32.zig",
         "src/sys/getaddrinfo.zig",
         "src/sys/lookup_windows.zig",
-        "src/sys/unix_windows.zig",
+        "src/sys/unix/windows.zig",
         "src/sys/pipe_windows.zig",
         "src/sys/receive.zig",
         "src/sys/message.zig",
@@ -33,7 +33,7 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/sys/message_windows.zig",
         "src/sys/datagram.zig",
         "src/sys/peer.zig",
-        "src/sys/unix_datagram.zig",
+        "src/sys/unix/datagram.zig",
     } },
     .{ .name = "time and lanes", .patterns = &.{
         "src/Wheel.zig",

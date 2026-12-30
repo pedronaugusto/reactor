@@ -538,7 +538,7 @@ pub fn netConnectUnix(userdata: ?*anyopaque, address: *const net.UnixAddress) ne
         // connects one, answered at once as a Unix socket is, and the handle
         // is AFD's after: the backend binds it to its port on first use.
         // A cancelation point at entry, as every connect is one.
-        return lane_call.borrow(&@import("../sys/unix_windows.zig").connectUnix, .{address});
+        return lane_call.borrow(&@import("../sys/unix/windows.zig").connectUnix, .{address});
     }
     const start: socket.Start = if (readiness(r)) .nonblocking else .blocking;
     const fd = socket.openUnix(address, start) catch |err| return switch (err) {

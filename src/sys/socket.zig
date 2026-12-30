@@ -212,14 +212,14 @@ pub fn unixPathFits(path: []const u8) bool {
 }
 
 /// A Unix stream socket to connect to `address`: POSIX's. On Windows the
-/// runtime connects one through Winsock (`unix_windows.zig`), the system
+/// runtime connects one through Winsock (`unix/windows.zig`), the system
 /// refusing an AF_UNIX endpoint AFD is driven for directly. A path that
 /// does not fit a socket address is `FileNotFound`, as on Windows: std's
 /// `ConnectError` has no name for it, and the path cut to fit would name
 /// another.
 pub fn openUnix(address: *const net.UnixAddress, start: Start) OpenUnixError!Handle {
     if (!unixPathFits(address.path)) return error.FileNotFound;
-    if (is_windows) aegis.assert.never("a Unix socket on Windows is Winsock's: unix_windows.connectUnix");
+    if (is_windows) aegis.assert.never("a Unix socket on Windows is Winsock's: unix/windows.connectUnix");
     return open(posix.AF.UNIX, .stream, null, start);
 }
 

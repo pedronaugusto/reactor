@@ -215,8 +215,8 @@ pub fn submit(b: *Iocp, o: *op.Op) error{ SystemResources, Unexpected }!bool {
                 },
                 // The system refuses an AF_UNIX endpoint AFD is driven for
                 // directly: a Unix socket on Windows is Winsock's, connected
-                // by `unix_windows.connectUnix`, and no connect op names one.
-                .unix => aegis.assert.never("a Unix connect on Windows is Winsock's: unix_windows.connectUnix"),
+                // by `unix/windows.connectUnix`, and no connect op names one.
+                .unix => aegis.assert.never("a Unix connect on Windows is Winsock's: unix/windows.connectUnix"),
             };
             return b.settle(o, status);
         },
