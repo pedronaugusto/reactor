@@ -31,6 +31,27 @@ pub fn isUnix(io: Io, handle: net.Socket.Handle) ?bool {
     return sys.call(.socket_is_unix, .{handle});
 }
 
+pub const Peer = system.Peer;
+pub const PeerError = system.PeerError;
+
+/// The process at the other end of `handle`, a connected Unix socket: its
+/// number, its user and its group, each as far as the system says. The kernel
+/// noted them, the process said nothing of itself: a client's as it
+/// connected, a server's as it began to listen, a pair's as it was made. So
+/// they hold after a change of user, and an answer to a client goes to that
+/// user or to a process it gave the socket to. The number is another process's
+/// once that one has ended: ask by user, not by number, what a client may do.
+///
+/// Linux and the BSDs say all three. Apple's systems do too, the number that
+/// of the last process to use the other end, and none once it is closed.
+/// Windows says the number alone. Under a
+/// hooked `Io` (`reactor.testing`), whose sockets are not the system's,
+/// `OptionUnsupported`.
+pub fn unixPeer(io: Io, handle: net.Socket.Handle) PeerError!Peer {
+    const sys = system.of(io) orelse return error.OptionUnsupported;
+    return sys.call(.unix_peer, .{handle});
+}
+
 /// How long one wait for readiness lasts before the socket is looked at
 /// again. On Windows until it is ready: AFD's poll was never seen to miss the
 /// end. On macOS the wait can miss it as a read can.

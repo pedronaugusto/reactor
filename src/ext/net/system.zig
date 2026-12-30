@@ -27,6 +27,7 @@ const getaddrinfo = @import("../../sys/getaddrinfo.zig");
 const receive = @import("../../sys/receive.zig");
 const options = @import("../../sys/options.zig");
 const datagram = @import("../../sys/datagram.zig");
+const peer = @import("../../sys/peer.zig");
 const message_windows = @import("../../sys/message_windows.zig");
 const multicast = @import("../../sys/multicast.zig");
 const message = @import("../../sys/message.zig");
@@ -70,6 +71,7 @@ pub const Call = enum {
     socket_set_blocking,
     socket_local_address,
     socket_is_unix,
+    unix_peer,
     socket_bind_listen,
     socket_bind_datagram,
     socket_peek,
@@ -116,6 +118,7 @@ fn Target(comptime c: Call) type {
             .socket_set_blocking => sys_socket.setBlocking,
             .socket_local_address => sys_socket.localAddress,
             .socket_is_unix => sys_socket.isUnix,
+            .unix_peer => peer.of,
             .socket_bind_listen => sys_socket.bindListen,
             .socket_bind_datagram => sys_socket.bindDatagram,
             .socket_peek => sys_socket.peek,
@@ -178,6 +181,9 @@ pub const AfdShare = afd.Share;
 pub const Received = message.Received;
 pub const MessageError = message.Error;
 pub const max_pieces = message.max_pieces;
+/// Who is at a Unix socket's other end.
+pub const Peer = peer.Peer;
+pub const PeerError = peer.Error;
 /// The control messages datagrams come and go with.
 pub const control = datagram.control;
 pub const ControlKind = datagram.Kind;

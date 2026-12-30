@@ -13,6 +13,8 @@ const reactor = @import("reactor.zig");
 const net = reactor.net;
 const stub = @import("ops/resolve.zig");
 const cancel = @import("testing/cancel.zig");
+const backends = @import("testing/backends.zig");
+const unix_sockets = @import("testing/unix.zig");
 const Raised = @import("sync/Raised.zig");
 const Seam = @import("reactor.testing").Seam;
 
@@ -947,6 +949,54 @@ test "isUnix tells a Unix listener and its connection from an IP one" {
     var stream = try net.connectUnix(io, &address);
     defer stream.deinit(io);
     try testing.expectEqual(@as(?bool, true), net.isUnix(io, stream.borrow().socket.handle));
+}
+
+/// Checks that `peer` is this process, as far as the system says who it is.
+fn expectSelf(peer: net.UnixPeer) !void {
+    const process: u32, const user: ?u32, const group: ?u32 = switch (builtin.target.os.tag) {
+        .windows => .{ std.os.windows.GetCurrentProcessId(), null, null },
+        .linux => .{ @intCast(std.os.linux.getpid()), std.os.linux.geteuid(), std.os.linux.getegid() },
+        else => .{ @intCast(std.c.getpid()), std.c.geteuid(), std.c.getegid() },
+    };
+    try testing.expectEqual(@as(?u32, process), peer.process);
+    try testing.expectEqual(user, peer.user);
+    try testing.expectEqual(group, peer.group);
+}
+
+fn knowsBothEnds(io: Io) anyerror!void {
+    const far, const near = try unix_sockets.pair();
+    defer near.close(io);
+    {
+        defer far.close(io);
+        for ([_]Io.net.Stream{ far, near }) |end| try expectSelf(try net.unixPeer(io, end.socket.handle));
+    }
+    // Windows is not known to say it of an end that has gone.
+    if (builtin.target.os.tag == .windows) return;
+    const gone = try net.unixPeer(io, near.socket.handle);
+    if (!builtin.target.os.tag.isDarwin()) return expectSelf(gone);
+    try testing.expectEqual(@as(?u32, null), gone.process);
+    try testing.expectEqual(@as(?u32, std.c.geteuid()), gone.user);
+}
+
+test "unixPeer names the process at each end of a Unix connection, its user and its group" {
+    if (!Io.net.has_unix_sockets) return error.SkipZigTest;
+    try backends.onEach(knowsBothEnds);
+}
+
+test "unixPeer of an IP socket is refused, and of a Unix one never connected says so" {
+    const io = testing.io;
+    var server = try (Io.net.IpAddress{ .ip4 = .loopback(0) }).listen(io, .{});
+    defer server.deinit(io);
+    const connected = try server.socket.address.connect(io, .{ .mode = .stream });
+    defer connected.close(io);
+    try testing.expectError(error.OptionUnsupported, net.unixPeer(io, connected.socket.handle));
+
+    // Windows' is made by a connect alone here.
+    if (comptime builtin.target.os.tag == .windows) return;
+    const sys_socket = @import("sys/socket.zig");
+    const alone = try sys_socket.open(std.posix.AF.UNIX, .stream, null, .blocking);
+    defer sys_socket.close(alone);
+    try testing.expectError(error.SocketUnconnected, net.unixPeer(io, alone));
 }
 
 test "unixPathFits takes the longest path a socket address holds with the zero that ends it, and no byte more" {

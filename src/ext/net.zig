@@ -29,6 +29,10 @@ pub const readUnix = @import("net/unix.zig").readUnix;
 pub const unixReader = @import("net/unix.zig").unixReader;
 /// Whether a socket is a Unix one, which its std address does not say.
 pub const isUnix = @import("net/unix.zig").isUnix;
+/// Who is at a Unix socket's other end: its process, user and group.
+pub const UnixPeer = @import("net/unix.zig").Peer;
+pub const UnixPeerError = @import("net/unix.zig").PeerError;
+pub const unixPeer = @import("net/unix.zig").unixPeer;
 
 pub const SocketOptions = options_file.Options;
 /// A time to live, and what a socket's own multicast goes out with: `SocketOptions`' parts.

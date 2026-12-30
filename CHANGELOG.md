@@ -11,6 +11,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `net.bindDatagrams`: a datagram socket asked before its bind for the ECN mark of each datagram (`marks`), several datagrams joined into one read (`coalesced`: GRO on Linux, URO on Windows), nothing fragmented (`unfragmented`), the address and interface each datagram came to (`local_address`) and when it came (`time`). `Datagrams.took` says which of them the system took, a refused one failing nothing, and how many datagrams one send may be cut into (`segments`: GSO, USO).
 - `net.control`: the level and type of the control messages all of that comes and goes in, null where the system has none. reactor carries their bytes and reads none.
 - On Windows a runtime carries control data with datagrams both ways, on a socket of `net.bindDatagrams`, in operations and in batches. On any other socket there a send with control data is `MessageOversize`, where it went out without it, unsaid.
+- `net.unixPeer(io, handle)`: the process at the other end of a connected Unix socket, its number, user and group (`net.UnixPeer`), as the kernel noted them. Windows says the number alone.
 
 ### Changed
 

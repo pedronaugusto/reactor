@@ -14,40 +14,10 @@ const supported = @import("Scheduler.zig").supported;
 const sys = @import("sys/windows.zig");
 const sys_socket = @import("sys/socket.zig");
 const cancel = @import("testing/cancel.zig");
+const unix_sockets = @import("testing/unix.zig");
 
 const is_windows = builtin.target.os.tag == .windows;
 const Handle = net.Socket.Handle;
-
-/// A connected Unix pair, neither end bound to a port.
-fn unixPair() ![2]net.Stream {
-    const gpa = testing.allocator;
-    const io = testing.io;
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try tmp.dir.realPathFileAlloc(io, ".", gpa);
-    defer gpa.free(root);
-    std.mem.replaceScalar(u8, root, '\\', '/');
-    const path = try gpa.print("{s}/s", .{root});
-    defer gpa.free(path);
-    const address = try net.UnixAddress.init(path);
-    // The system opens std's Unix listener only in a process that has made a
-    // Unix socket through Winsock, as this refused connect does.
-    if (reactor.net.connectUnix(io, &address)) |made| {
-        var stream = made;
-        stream.deinit(io);
-        return error.TestUnexpectedResult;
-    } else |_| {} // nothing listens yet: refused, by whichever name
-    var server = try address.listen(io, .{});
-    defer server.deinit(io);
-    var near = try reactor.net.connectUnix(io, &address);
-    const far = server.accept(io) catch |err| {
-        near.deinit(io);
-        return err;
-    };
-    var kept: net.Stream = undefined;
-    near.take(&kept);
-    return .{ far, kept };
-}
 
 fn tcpPair() ![2]net.Stream {
     const io = testing.io;
@@ -117,7 +87,7 @@ test "a Unix read on a loop takes what waits, waits for what comes, and hears th
     var l: Loop = undefined;
     try l.init(testing.allocator, .{});
     defer l.deinit();
-    const pair = try unixPair();
+    const pair = try unix_sockets.pair();
     const socket = pair[0].socket.handle;
     defer sys_socket.close(socket);
     var peer_open = true;
@@ -148,7 +118,7 @@ test "a Unix read whose bytes another reader took after the poll waits anew, and
         var l: Loop = undefined;
         try l.init(testing.allocator, .{});
         defer l.deinit();
-        const pair = try unixPair();
+        const pair = try unix_sockets.pair();
         const socket = pair[0].socket.handle;
         defer sys_socket.close(socket);
         defer pair[1].close(testing.io);
@@ -191,7 +161,7 @@ test "a cancel ends a Unix read that waits, and takes nothing with it" {
     var l: Loop = undefined;
     try l.init(testing.allocator, .{});
     defer l.deinit();
-    const pair = try unixPair();
+    const pair = try unix_sockets.pair();
     const socket = pair[0].socket.handle;
     defer sys_socket.close(socket);
     defer pair[1].close(testing.io);
@@ -213,7 +183,7 @@ test "a Unix read whose both ends close between its poll and its receive ends as
     var l: Loop = undefined;
     try l.init(testing.allocator, .{});
     defer l.deinit();
-    const pair = try unixPair();
+    const pair = try unix_sockets.pair();
     const socket = pair[0].socket.handle;
     var read: Read = .{};
     try read.start(&l, socket, 8);
@@ -253,7 +223,7 @@ test "a Unix read that waits outlives another handle's binding and close in its 
     var l: Loop = undefined;
     try l.init(testing.allocator, .{});
     defer l.deinit();
-    const pair = try unixPair();
+    const pair = try unix_sockets.pair();
     const socket = pair[0].socket.handle;
     defer sys_socket.close(socket);
     defer pair[1].close(testing.io);
@@ -287,7 +257,7 @@ test "a zero-length Unix read waits and ends as a TCP one does, and takes nothin
         var l: Loop = undefined;
         try l.init(testing.allocator, .{});
         defer l.deinit();
-        const pair = if (unix) try unixPair() else try tcpPair();
+        const pair = if (unix) try unix_sockets.pair() else try tcpPair();
         const socket = pair[0].socket.handle;
         defer sys_socket.close(socket);
         defer pair[1].close(testing.io);
@@ -312,7 +282,7 @@ test "a write of nothing ends having sent nothing, and the other end reads the n
         var l: Loop = undefined;
         try l.init(testing.allocator, .{});
         defer l.deinit();
-        const pair = if (unix) try unixPair() else try tcpPair();
+        const pair = if (unix) try unix_sockets.pair() else try tcpPair();
         const socket = pair[0].socket.handle;
         defer sys_socket.close(socket);
         defer pair[1].close(testing.io);
@@ -337,7 +307,7 @@ test "a TCP socket that gets a closed Unix socket's number is read as a TCP sock
     var l: Loop = undefined;
     try l.init(testing.allocator, .{});
     defer l.deinit();
-    const pair = try unixPair();
+    const pair = try unix_sockets.pair();
     const number = pair[0].socket.handle;
     var read: Read = .{};
     try write(pair[1], "u");
@@ -387,7 +357,7 @@ test "a Unix read on a runtime keeps its timeout, its cancel and its place in a 
     try onRuntime(&r);
     defer r.deinit();
     const io = r.io();
-    const pair = try unixPair();
+    const pair = try unix_sockets.pair();
     defer pair[0].close(io);
     var peer_open = true;
     defer if (peer_open) pair[1].close(testing.io);
@@ -448,7 +418,7 @@ test "a runtime writes more than a Unix socket holds after a read of it, whole, 
     try onRuntime(&r);
     defer r.deinit();
     const io = r.io();
-    const pair = try unixPair();
+    const pair = try unix_sockets.pair();
     defer pair[0].close(io);
     defer pair[1].close(testing.io);
     try write(pair[1], "ask");

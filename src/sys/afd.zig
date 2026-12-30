@@ -99,6 +99,14 @@ pub fn option(handle: Handle, mode: windows.AFD.SOCKOPT_INFO.Mode, level: i32, n
     return answered(handle, windows.IOCTL.AFD.SOCKOPT, std.mem.asBytes(&info), if (mode == .get) value else &.{});
 }
 
+/// What the socket's control code `code` answers in `out`, as `WSAIoctl`
+/// asks one that takes nothing: the transport's own call, by which std gives
+/// a Unix socket its path.
+pub fn ioctl(handle: Handle, code: u32, out: []u8) Answer {
+    const info: windows.AFD.SOCKOPT_INFO = .{ .mode = .special, .level = 0, .optname = code, .optval = out.ptr, .optlen = 0 };
+    return answered(handle, windows.IOCTL.AFD.SOCKOPT, std.mem.asBytes(&info), out);
+}
+
 /// Sets a socket option, as `setsockopt` would.
 pub fn setOption(handle: Handle, level: i32, name: u32, value: anytype) error{ SystemResources, Unexpected }!void {
     var v = value;

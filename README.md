@@ -322,6 +322,7 @@ off every runtime's task counted by `reactor.fallbacks()`.
   `reset` (a close the peer reads as an error, never as the end),
   `readUnix` and `unixReader`, whose reads of a Unix socket hear the other
   end's end on Windows and macOS too, where the system's own can miss it,
+  `unixPeer`, the process, user and group at a Unix socket's other end,
   per-operation `Deadlines`, a `Receiver` whose idle connections hold no
   buffer, and `message`: a stream socket's sends and receives with their
   control data (POSIX), the kernel's own answers kept as their own errors
