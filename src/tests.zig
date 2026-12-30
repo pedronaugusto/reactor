@@ -54,7 +54,7 @@ test {
     _ = @import("backend/uring/vectors.zig");
     _ = @import("backend/slab.zig");
     _ = @import("sys/afd.zig");
-    _ = @import("sys/unix/datagram.zig");
+    _ = @import("sys/unix_datagram.zig");
     _ = @import("sys/windows.zig");
     _ = @import("sync/FreeList.zig");
     _ = @import("uring_ext_test.zig");

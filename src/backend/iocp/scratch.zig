@@ -7,7 +7,7 @@ const Handle = windows.HANDLE;
 const Threaded = std.Io.Threaded;
 
 const afd = @import("../../sys/afd.zig");
-const message_windows = @import("../../sys/message_windows.zig");
+const message_windows = @import("../../sys/message/windows.zig");
 
 /// What a request's APC context is: where the kernel writes its outcome,
 /// and whose request it is. The port's entry hands the context back as it

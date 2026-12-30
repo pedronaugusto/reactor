@@ -212,7 +212,7 @@ pub fn unixPathFits(path: []const u8) bool {
 }
 
 /// A Unix stream socket to connect to `address`: POSIX's. On Windows the
-/// runtime connects one through Winsock (`unix/windows.zig`), the system
+/// runtime connects one through Winsock (`winsock/unix.zig`), the system
 /// refusing an AF_UNIX endpoint AFD is driven for directly. A path that
 /// does not fit a socket address is `FileNotFound`, as on Windows: std's
 /// `ConnectError` has no name for it, and the path cut to fit would name

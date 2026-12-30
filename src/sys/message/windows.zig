@@ -11,7 +11,7 @@
 //! `Overlapped`.
 const std = @import("std");
 const aegis = @import("aegis");
-const winsock = @import("winsock.zig");
+const winsock = @import("../winsock.zig");
 const Io = std.Io;
 const net = Io.net;
 const windows = std.os.windows;

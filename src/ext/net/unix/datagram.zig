@@ -7,7 +7,7 @@ const aegis = @import("aegis");
 const Io = std.Io;
 const net = Io.net;
 
-const system = @import("system.zig");
+const system = @import("../system.zig");
 
 const is_windows = builtin.target.os.tag == .windows;
 

@@ -49,7 +49,7 @@ const Notifications = @import("iocp/Notifications.zig");
 const results = @import("iocp/results.zig");
 const sys = @import("../sys/windows.zig");
 const afd = @import("../sys/afd.zig");
-const message_windows = @import("../sys/message_windows.zig");
+const message_windows = @import("../sys/message/windows.zig");
 const aegis = @import("aegis");
 const scratch = @import("iocp/scratch.zig");
 

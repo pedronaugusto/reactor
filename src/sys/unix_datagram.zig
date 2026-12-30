@@ -6,8 +6,8 @@ const std = @import("std");
 const aegis = @import("aegis");
 const posix = std.posix;
 const net = std.Io.net;
-const message = @import("../message.zig");
-const socket = @import("../socket.zig");
+const message = @import("message.zig");
+const socket = @import("socket.zig");
 
 const Handle = net.Socket.Handle;
 

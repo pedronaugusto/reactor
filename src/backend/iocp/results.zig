@@ -13,7 +13,7 @@ const op = @import("../op.zig");
 const pending = @import("../pending.zig");
 const scratch = @import("scratch.zig");
 const dial = @import("../../sys/dial.zig");
-const message_windows = @import("../../sys/message_windows.zig");
+const message_windows = @import("../../sys/message/windows.zig");
 
 /// Whether `status` says the kernel ended the call because it was
 /// cancelled or its handle closed, rather than finishing it.

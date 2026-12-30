@@ -819,7 +819,7 @@ test "a connection gone between its report and its accept is that connection's e
 test "what Windows says of a send has one name, by AFD's status and by Winsock's code" {
     if (builtin.target.os.tag != .windows) return error.SkipZigTest;
     const results = @import("backend/iocp/results.zig");
-    const statusOf = @import("sys/message_windows.zig").statusOf;
+    const statusOf = @import("sys/message/windows.zig").statusOf;
     const Status = std.os.windows.NTSTATUS;
     const Said = struct { Status, net.Socket.SendError };
     const to: net.IpAddress = .{ .ip4 = .loopback(9) };

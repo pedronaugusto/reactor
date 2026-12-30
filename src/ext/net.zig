@@ -9,7 +9,7 @@ const options_file = @import("net/options.zig");
 const listen_file = @import("net/listen.zig");
 const bind_file = @import("net/bind.zig");
 const multicast_file = @import("net/multicast.zig");
-const unix_datagram_file = @import("net/unix_datagram.zig");
+const unix_datagram_file = @import("net/unix/datagram.zig");
 
 /// The handles `connect`, `connectUnix`, `listen` and the pipes hand back,
 /// each with its one owner: `deinit(io)` closes it.

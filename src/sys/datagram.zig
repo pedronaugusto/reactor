@@ -9,7 +9,7 @@ const linux = std.os.linux;
 const Threaded = std.Io.Threaded;
 const seam = @import("seam");
 const options = @import("options.zig");
-const message_windows = @import("message_windows.zig");
+const message_windows = @import("message/windows.zig");
 const Option = options.Option;
 
 const os = builtin.target.os.tag;
