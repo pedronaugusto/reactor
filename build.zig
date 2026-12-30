@@ -74,12 +74,18 @@ pub fn dev(b: *std.Build, tools: type) void {
         .name = "discover",
         .root_module = b.createModule(.{ .root_source_file = p.path("examples/discover.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "reactor", .module = module }} }),
     });
+    const datagrams = b.addExecutable(.{
+        .name = "datagrams",
+        .root_module = b.createModule(.{ .root_source_file = p.path("examples/datagrams.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "reactor", .module = module }} }),
+    });
     const examples = b.step("examples", "Build and run the examples");
     examples.dependOn(&b.addRunArtifact(example).step);
     examples.dependOn(&b.addRunArtifact(discover).step);
+    examples.dependOn(&b.addRunArtifact(datagrams).step);
     test_step.dependOn(examples);
     check.dependOn(&example.step);
     check.dependOn(&discover.step);
+    check.dependOn(&datagrams.step);
     b.getInstallStep().dependOn(&tests.step);
     b.getInstallStep().dependOn(&example.step);
 

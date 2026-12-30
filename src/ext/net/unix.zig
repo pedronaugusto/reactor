@@ -157,7 +157,10 @@ fn readWithin(io: Io, stream: net.Stream, buffer: []u8, timeout: Io.Timeout) Rea
     }
 }
 
-fn readStream(io: Io, stream: net.Stream, buffer: []u8) net.Stream.Reader.Error!usize {
+/// The `Io`'s own read, for a socket known not to need `readUnix`: what
+/// `stream` has for `buffer`, waiting for the first of it; 0 is the other end's
+/// end.
+pub fn readStream(io: Io, stream: net.Stream, buffer: []u8) net.Stream.Reader.Error!usize {
     var data: [1][]u8 = .{buffer};
     return stream.read(io, &data);
 }

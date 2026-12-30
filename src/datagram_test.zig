@@ -148,7 +148,7 @@ fn saysOfItself(io: Io) anyerror!void {
         var mark_room: [64]u8 align(8) = undefined;
         const by_message = os == .windows and onRuntime(io);
         var out: Io.net.OutgoingMessage = .{ .address = &hears.socket.borrow().address, .data_ptr = "here", .data_len = 4, .control = if (by_message) try marked(&mark_room, address, 2) else &.{} };
-        try speaks.socket.borrow().sendMany(io, (&out)[0..1], .{});
+        try sendOne(io, speaks.socket.borrow(), &out);
 
         const room = try testing.allocator.alloc(u8, 65_535);
         defer testing.allocator.free(room);
@@ -173,7 +173,9 @@ test "a datagram says its mark, the address it came to and when, on IPv4 and on 
 }
 
 fn sendOne(io: Io, socket: *const Io.net.Socket, message: *Io.net.OutgoingMessage) !void {
-    return socket.sendMany(io, message[0..1], .{});
+    const failed, const count = socket.sendManyTimeout(io, message[0..1], .{}, .none);
+    if (failed) |err| return err;
+    try testing.expectEqual(@as(usize, 1), count);
 }
 
 fn sendOneInBatch(io: Io, socket: *const Io.net.Socket, message: *Io.net.OutgoingMessage) !void {

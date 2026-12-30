@@ -56,7 +56,7 @@ fn carry(io: Io, from: net.Stream, to: net.Stream, buffer: []u8) Error!u64 {
     const ip = unix.isUnix(io, from.socket.handle) == false;
     var count: u64 = 0;
     while (true) {
-        const n = if (ip) try readIp(io, from, buffer) else try readAny(io, from, buffer);
+        const n = if (ip) try unix.readStream(io, from, buffer) else try readAny(io, from, buffer);
         if (n == 0) break;
         try write(io, to, buffer[0..n]);
         count += n;
@@ -67,11 +67,6 @@ fn carry(io: Io, from: net.Stream, to: net.Stream, buffer: []u8) Error!u64 {
         else => |e| return e,
     };
     return count;
-}
-
-fn readIp(io: Io, from: net.Stream, buffer: []u8) net.Stream.Reader.Error!usize {
-    var data: [1][]u8 = .{buffer};
-    return from.read(io, &data);
 }
 
 fn readAny(io: Io, from: net.Stream, buffer: []u8) net.Stream.Reader.Error!usize {
