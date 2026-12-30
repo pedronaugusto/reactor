@@ -1,5 +1,9 @@
 {
-  "site": {"description": "The evented std.Io for Zig: io_uring, epoll, kqueue and IOCP, embeddable", "category": "system", "license": "MIT"},
+  "site": {
+    "description": "The evented std.Io for Zig: io_uring, epoll, kqueue and IOCP, embeddable",
+    "category": "system",
+    "license": "MIT"
+  },
   "policy": "family",
   "test_dependencies": [
     "shakedown",
@@ -26,6 +30,13 @@
     "zig build docs -- multicast": {
       "source": "examples/discover.zig",
       "region": "multicast",
+      "imports": [
+        "reactor"
+      ]
+    },
+    "zig build docs -- datagrams": {
+      "source": "examples/datagrams.zig",
+      "region": "datagrams",
       "imports": [
         "reactor"
       ]
