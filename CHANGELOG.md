@@ -20,6 +20,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On Linux a receive given several messages and 65,535 bytes of buffer for each takes all the datagrams that wait in one call, at most 64 (`Socket.receiveManyTimeout`, a `net_receive`).
 - A datagram whose control data the system refuses, a segment size it cannot do for one, is `MessageOversize` on io_uring, epoll and kqueue, where a Debug build stopped and others said `Unexpected`.
 
+### Fixed
+
+- On a runtime a datagram a firewall refuses (`EPERM`) is `error.AccessDenied`, and one for an address nothing can go to from the socket's own (`EADDRNOTAVAIL`) is `error.NetworkUnreachable`, on every backend, alone or among many, with control data and without. They were `error.Unexpected`. On Windows such a send has the same names, and one to an address of a family the socket does not speak is `error.AddressFamilyUnsupported` there as on Linux.
+- On a runtime a connect a firewall refuses (`EPERM`) is `error.AccessDenied`, where it was `error.Unexpected`. A Unix socket's stays `error.PermissionDenied`. On Windows a connect to an address of a family the system does not speak is `error.AddressFamilyUnsupported`.
+
 ## [0.13.0] - 2026-12-29
 
 ### Breaking

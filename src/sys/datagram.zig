@@ -177,16 +177,36 @@ const Socket = struct {
     }
 };
 
-/// What a send's answer means when it had control data and the system
-/// refused the two together: a segment longer than the path takes, more
-/// segments than it has, a card that cannot sum them, a message it does not
-/// know, an address to send from that is not this machine's. Null for an
-/// answer that has its own name, or none.
-pub fn refusedControl(e: posix.E) ?net.Socket.SendError {
+/// Why the system did not send `message`: the one table for a send alone,
+/// for many in a call and for a batch's, on every backend of POSIX. A
+/// firewall's refusal (`EPERM`) is `AccessDenied`. An address nothing can go
+/// to from here (`EADDRNOTAVAIL`), for which std's sends have no name of
+/// their own, is `NetworkUnreachable`.
+///
+/// With control data the system also refuses the two together: a segment
+/// longer than the path takes, more segments than it has, a card that cannot
+/// sum them, a message it does not know. Each is `MessageOversize`; without
+/// control data the same answer is a bug of the caller's.
+pub fn refused(message: *const net.OutgoingMessage, e: posix.E) net.Socket.SendError {
+    if (message.control.len > 0) switch (e) {
+        .INVAL, .IO, .NOPROTOOPT, .OPNOTSUPP => return error.MessageOversize,
+        else => {},
+    };
     return switch (e) {
-        .INVAL, .IO, .NOPROTOOPT, .OPNOTSUPP => error.MessageOversize,
-        .ADDRNOTAVAIL => error.NetworkUnreachable,
-        else => null,
+        .ACCES, .PERM => error.AccessDenied,
+        .ALREADY => error.FastOpenAlreadyInProgress,
+        .CONNRESET => error.ConnectionResetByPeer,
+        .MSGSIZE => error.MessageOversize,
+        .NOBUFS, .NOMEM => error.SystemResources,
+        .PIPE, .NOTCONN => error.SocketUnconnected,
+        .AFNOSUPPORT => error.AddressFamilyUnsupported,
+        .HOSTUNREACH => error.HostUnreachable,
+        .NETUNREACH, .ADDRNOTAVAIL => error.NetworkUnreachable,
+        .TIMEDOUT => error.ConnectionTimedOut,
+        .NETDOWN => error.NetworkDown,
+        .CONNREFUSED => error.ConnectionRefused,
+        .BADF, .DESTADDRREQ, .FAULT, .INVAL, .ISCONN, .NOTSOCK, .OPNOTSUPP, .AGAIN => Threaded.errnoBug(e),
+        else => posix.unexpectedErrno(e),
     };
 }
 

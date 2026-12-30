@@ -252,13 +252,16 @@ fn send(status: Status) net.Socket.SendError {
     return switch (status) {
         .INSUFFICIENT_RESOURCES, .NO_MEMORY => error.SystemResources,
         .BUFFER_OVERFLOW, .INVALID_BUFFER_SIZE => error.MessageOversize,
-        .NETWORK_UNREACHABLE => error.NetworkUnreachable,
-        .HOST_UNREACHABLE => error.HostUnreachable,
+        // An address nothing can go to from here has no name of its own in
+        // std's sends.
+        .NETWORK_UNREACHABLE, .INVALID_ADDRESS, .INVALID_ADDRESS_COMPONENT => error.NetworkUnreachable,
+        .HOST_UNREACHABLE, .PROTOCOL_UNREACHABLE => error.HostUnreachable,
+        .PROTOCOL_NOT_SUPPORTED => error.AddressFamilyUnsupported,
         .CONNECTION_REFUSED, .PORT_UNREACHABLE => error.ConnectionRefused,
         .CONNECTION_RESET, .REMOTE_DISCONNECT => error.ConnectionResetByPeer,
         .IO_TIMEOUT => error.ConnectionTimedOut,
         .INVALID_CONNECTION, .CONNECTION_INVALID, .CONNECTION_DISCONNECTED => error.SocketUnconnected,
-        .ACCESS_DENIED => error.AccessDenied,
+        .ACCESS_DENIED, .NETWORK_ACCESS_DENIED => error.AccessDenied,
         else => unexpected(status),
     };
 }

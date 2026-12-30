@@ -14,6 +14,7 @@ const op = @import("../op.zig");
 const pending = @import("../pending.zig");
 const vectors = @import("vectors.zig");
 const datagram = @import("../../sys/datagram.zig");
+const dial = @import("../../sys/dial.zig");
 
 const bug = Threaded.errnoBug;
 
@@ -39,7 +40,7 @@ pub fn of(o: *op.Op, cqe: linux.io_uring_cqe) op.Result {
         .raw => .{ .raw = if (ours) error.Canceled else .{ .uring = cqe.res } },
         .io => |operation| .{ .io = if (ours) error.Canceled else io(o, operation, cqe) },
         .accept => .{ .accept = if (ours) error.Canceled else if (ended) error.SocketNotListening else accept(o, cqe) },
-        .connect => .{ .connect = if (ours) error.Canceled else if (ended) error.ConnectionResetByPeer else if (e == .SUCCESS) {} else connect(e) },
+        .connect => |c| .{ .connect = if (ours) error.Canceled else if (ended) error.ConnectionResetByPeer else if (e == .SUCCESS) {} else connect(c.address, e) },
         .read_at => .{ .read_at = if (ours) error.Canceled else if (e == .SUCCESS) @intCast(cqe.res) else readAt(e) },
         .write_at => .{ .write_at = if (ours) error.Canceled else if (e == .SUCCESS) @intCast(cqe.res) else writeAt(e) },
         .sync => .{ .sync = if (ours) error.Canceled else if (e == .SUCCESS) {} else sync(e) },
@@ -81,7 +82,7 @@ fn io(o: *op.Op, operation: Io.Operation, cqe: linux.io_uring_cqe) Io.Operation.
         .net_read => |r| .{ .net_read = if (e == .SUCCESS) readResult(o, r, n) else if (closed) error.SocketUnconnected else netRead(e) },
         .net_write => .{ .net_write = if (e == .SUCCESS) n else if (closed) error.SocketUnconnected else netWrite(e) },
         .net_receive => |r| .{ .net_receive = if (e == .SUCCESS) received(o, r, n) else .{ if (closed) error.SocketUnconnected else receive(e), 0 } },
-        .net_send => |s| .{ .net_send = if (e == .SUCCESS) sent(s, n) else .{ if (closed) error.SocketUnconnected else send(&s.messages[0], e), 0 } },
+        .net_send => |s| .{ .net_send = if (e == .SUCCESS) sent(s, n) else .{ if (closed) error.SocketUnconnected else datagram.refused(&s.messages[0], e), 0 } },
         .device_io_control => unreachable, // unreachable: device control runs borrowed
     };
 }
@@ -173,28 +174,10 @@ fn accept(o: *op.Op, cqe: linux.io_uring_cqe) net.Server.AcceptError!net.Socket 
     return .{ .handle = cqe.res, .address = Threaded.addressFromPosix(&a.storage.ip) };
 }
 
-fn connect(e: E) op.ConnectError {
-    return switch (e) {
-        // A fixed local port already connected to this peer: `ADDRINUSE` on
-        // Darwin and the BSDs, `ADDRNOTAVAIL` on Linux.
-        .ADDRINUSE, .ADDRNOTAVAIL => error.AddressUnavailable,
-        .AFNOSUPPORT => error.AddressFamilyUnsupported,
-        .ALREADY => error.ConnectionPending,
-        .CONNREFUSED => error.ConnectionRefused,
-        .CONNRESET => error.ConnectionResetByPeer,
-        .HOSTUNREACH => error.HostUnreachable,
-        .NETUNREACH => error.NetworkUnreachable,
-        .TIMEDOUT => error.Timeout,
-        .ACCES => error.AccessDenied,
-        .NETDOWN => error.NetworkDown,
-        .NOBUFS, .NOMEM => error.SystemResources,
-        .LOOP => error.SymLinkLoop,
-        .NOENT => error.FileNotFound,
-        .NOTDIR => error.NotDir,
-        .ROFS => error.ReadOnlyFileSystem,
-        .PERM => error.PermissionDenied,
-        .BADF, .CONNABORTED, .FAULT, .ISCONN, .NOTSOCK, .PROTOTYPE => bug(e),
-        else => unexpected(e),
+fn connect(address: op.Connect.Address, e: E) op.ConnectError {
+    return switch (address) {
+        .ip => dial.refusedPosix(e),
+        .unix => dial.refusedUnix(e),
     };
 }
 
@@ -269,27 +252,6 @@ fn receive(e: E) net.Socket.ReceiveError {
         .NETDOWN => error.NetworkDown,
         .CONNREFUSED => error.PortUnreachable,
         .BADF, .FAULT, .INVAL, .NOTSOCK, .OPNOTSUPP, .AGAIN => bug(e),
-        else => unexpected(e),
-    };
-}
-
-/// Why `message` was not sent.
-fn send(message: *const net.OutgoingMessage, e: E) net.Socket.SendError {
-    if (message.control.len > 0) if (datagram.refusedControl(e)) |refused| return refused;
-    return switch (e) {
-        .ACCES => error.AccessDenied,
-        .ALREADY => error.FastOpenAlreadyInProgress,
-        .CONNRESET => error.ConnectionResetByPeer,
-        .MSGSIZE => error.MessageOversize,
-        .NOBUFS, .NOMEM => error.SystemResources,
-        .PIPE, .NOTCONN => error.SocketUnconnected,
-        .AFNOSUPPORT => error.AddressFamilyUnsupported,
-        .HOSTUNREACH => error.HostUnreachable,
-        .NETUNREACH => error.NetworkUnreachable,
-        .TIMEDOUT => error.ConnectionTimedOut,
-        .NETDOWN => error.NetworkDown,
-        .CONNREFUSED => error.ConnectionRefused,
-        .BADF, .DESTADDRREQ, .FAULT, .INVAL, .ISCONN, .NOTSOCK, .OPNOTSUPP, .AGAIN => bug(e),
         else => unexpected(e),
     };
 }
@@ -423,7 +385,7 @@ fn sendMany(fd: linux.fd_t, messages: []net.OutgoingMessage, flags: u32) (net.So
     const e = linux.errno(rc);
     if (e == .AGAIN) return error.WouldBlock;
     // An error is the first message's: with one sent, their count is the answer.
-    if (e != .SUCCESS) return send(&messages[0], e);
+    if (e != .SUCCESS) return datagram.refused(&messages[0], e);
     for (messages[0..rc], headers[0..rc]) |*m, h| m.data_len = h.len;
     return rc;
 }

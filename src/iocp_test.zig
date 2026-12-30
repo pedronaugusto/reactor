@@ -816,6 +816,33 @@ test "a connection gone between its report and its accept is that connection's e
     try testing.expectEqual(error.SystemResources, results.take(.INSUFFICIENT_RESOURCES));
 }
 
+test "what Windows says of a send has one name, by AFD's status and by Winsock's code" {
+    if (builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const results = @import("backend/iocp/results.zig");
+    const statusOf = @import("sys/message_windows.zig").statusOf;
+    const Status = std.os.windows.NTSTATUS;
+    const Said = struct { Status, net.Socket.SendError };
+    const to: net.IpAddress = .{ .ip4 = .loopback(9) };
+    for ([_][]const u8{ "", "control" }) |given| {
+        const message: net.OutgoingMessage = .{ .address = &to, .data_ptr = "", .data_len = 0, .control = given };
+        for ([_]Said{
+            .{ .ACCESS_DENIED, error.AccessDenied },
+            .{ .NETWORK_ACCESS_DENIED, error.AccessDenied },
+            .{ .INVALID_ADDRESS, error.NetworkUnreachable },
+            .{ .INVALID_ADDRESS_COMPONENT, error.NetworkUnreachable },
+            .{ .NETWORK_UNREACHABLE, error.NetworkUnreachable },
+            .{ .HOST_UNREACHABLE, error.HostUnreachable },
+            .{ .PROTOCOL_UNREACHABLE, error.HostUnreachable },
+            .{ .PROTOCOL_NOT_SUPPORTED, error.AddressFamilyUnsupported },
+            .{ statusOf(10013), error.AccessDenied }, // WSAEACCES
+            .{ statusOf(10047), error.AddressFamilyUnsupported }, // WSAEAFNOSUPPORT
+            .{ statusOf(10049), error.NetworkUnreachable }, // WSAEADDRNOTAVAIL
+            .{ statusOf(10051), error.NetworkUnreachable }, // WSAENETUNREACH
+            .{ statusOf(10065), error.HostUnreachable }, // WSAEHOSTUNREACH
+        }) |said| try testing.expectEqual(said[1], results.sendOf(&message, said[0]));
+    }
+}
+
 /// A lookup under way whose answer, or whose cancel, has come: its event is set.
 fn answeredLookup() !lookup_request.Request {
     const event = win32.CreateEventW(null, .TRUE, .TRUE, null) orelse return error.SystemResources;

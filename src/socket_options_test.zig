@@ -186,6 +186,21 @@ test "Windows' refusals of a connect have the names POSIX's have" {
     try testing.expectEqual(error.ConnectionRefused, refused(.CONNECTION_REFUSED));
     try testing.expectEqual(error.ConnectionResetByPeer, refused(.CONNECTION_RESET));
     try testing.expectEqual(error.AccessDenied, refused(.ACCESS_DENIED));
+    try testing.expectEqual(error.AccessDenied, refused(.NETWORK_ACCESS_DENIED));
+    try testing.expectEqual(error.AddressUnavailable, refused(.INVALID_ADDRESS_COMPONENT));
+    try testing.expectEqual(error.AddressFamilyUnsupported, refused(.PROTOCOL_NOT_SUPPORTED));
+}
+
+test "a firewall's refusal of a connect is AccessDenied, and of a Unix socket's PermissionDenied" {
+    if (comptime builtin.target.os.tag == .windows) return error.SkipZigTest; // Windows' statuses are above
+    const dial = @import("sys/dial.zig");
+    try testing.expectEqual(error.AccessDenied, dial.refusedPosix(.PERM));
+    try testing.expectEqual(error.AccessDenied, dial.refusedPosix(.ACCES));
+    try testing.expectEqual(error.AddressUnavailable, dial.refusedPosix(.ADDRNOTAVAIL));
+    try testing.expectEqual(error.AddressFamilyUnsupported, dial.refusedPosix(.AFNOSUPPORT));
+    try testing.expectEqual(error.PermissionDenied, dial.refusedUnix(.PERM));
+    try testing.expectEqual(error.AccessDenied, dial.refusedUnix(.ACCES));
+    try testing.expectEqual(error.FileNotFound, dial.refusedUnix(.NOENT));
 }
 
 test "on Darwin and the BSDs a socket given its options never raises SIGPIPE, an accepted one once it is given them" {

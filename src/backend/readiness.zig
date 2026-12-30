@@ -139,8 +139,8 @@ fn actOn(o: *op.Op, w: *Waiter, fd: posix.fd_t, action: Action, room: usize) Out
                     return .{ .done = calls.progress(operation, result) };
                 },
                 .accept => o.result = .{ .accept = calls.accept(fd) orelse if (may_wait) return .wait else error.SystemResources },
-                .connect => {
-                    const result: op.ConnectError!void = if (may_wait) calls.connected(fd) else error.Unexpected;
+                .connect => |c| {
+                    const result: op.ConnectError!void = if (may_wait) calls.connected(fd, c.address) else error.Unexpected;
                     o.result = .{ .connect = if (w.restore) restored(result, fd) else result };
                 },
                 // A registration refused because the descriptor is

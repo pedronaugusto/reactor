@@ -326,6 +326,102 @@ test "on Windows a socket not bound for control data refuses it on a send, and h
     try backends.onRuntimes(refusesControlUnasked);
 }
 
+/// Everybody on the network, where nothing is sent without leave.
+const everybody: IpAddress = .{ .ip4 = .{ .bytes = @splat(255), .port = 9 } };
+
+/// Sends `message` second in one call, after one its own socket hears: the
+/// first goes, and the error is the second's.
+fn sendSecond(io: Io, socket: *const Io.net.Socket, message: *Io.net.OutgoingMessage) !void {
+    const own: IpAddress = .{ .ip4 = .loopback(socket.address.getPort()) };
+    var messages: [2]Io.net.OutgoingMessage = .{ .{ .address = &own, .data_ptr = "first", .data_len = 5 }, message.* };
+    const failed, const count = socket.sendManyTimeout(io, &messages, .{}, .none);
+    try testing.expectEqual(@as(usize, 1), count);
+    if (failed) |err| return err;
+}
+
+/// Sends to `address` from a socket at `from`, singly, in a batch and second
+/// of two, without control data and with it: each fails with one of `names`.
+fn expectNamed(io: Io, from: IpAddress, address: IpAddress, names: []const Io.net.Socket.SendError) !void {
+    var bound = try net.bindDatagrams(io, &from, .{});
+    defer bound.socket.deinit(io);
+    var mark_room: [64]u8 align(8) = undefined;
+    const mark = marked(&mark_room, loopback4, 1) catch |err| switch (err) {
+        error.SkipZigTest => "", // no mark to give there: without control data alone
+    };
+    for ([_][]const u8{ "", mark }) |given| {
+        inline for (.{ sendOne, sendOneInBatch, sendSecond }) |sendBy| {
+            var out: Io.net.OutgoingMessage = .{ .address = &address, .data_ptr = "lost", .data_len = 4, .control = given };
+            if (sendBy(io, bound.socket.borrow(), &out)) |_| return error.TestUnexpectedResult else |err| {
+                for (names) |name| {
+                    if (err == name) break;
+                } else return err;
+            }
+        }
+    }
+}
+
+fn namesABroadcast(io: Io) anyerror!void {
+    // Linux broadcasts on loopback from an address there, so nothing hangs on
+    // the machine's network. Elsewhere one without a way out says that first.
+    if (os == .linux) return expectNamed(io, loopback4, everybody, &.{error.AccessDenied});
+    try expectNamed(io, .{ .ip4 = .unspecified(0) }, everybody, &.{ error.AccessDenied, error.NetworkUnreachable, error.HostUnreachable });
+}
+
+test "a broadcast without the option for it is AccessDenied, alone, in a batch, after another, and with control data" {
+    try backends.onRuntimes(namesABroadcast);
+}
+
+fn namesAnotherFamily(io: Io) anyerror!void {
+    try expectNamed(io, loopback4, .{ .ip6 = .loopback(9) }, &.{error.AddressFamilyUnsupported});
+}
+
+test "a datagram from an IPv4 socket to an IPv6 address is AddressFamilyUnsupported" {
+    // Linux looks at the family first; others may at the address's length.
+    if (comptime os != .linux) return error.SkipZigTest;
+    try backends.onRuntimes(namesAnotherFamily);
+}
+
+fn namesAnUnusableAddress(io: Io) anyerror!void {
+    // An address kept for documentation (RFC 5737), which nobody has.
+    const outside: IpAddress = .{ .ip4 = .{ .bytes = .{ 192, 0, 2, 1 }, .port = 9 } };
+    try expectNamed(io, loopback4, outside, &.{ error.NetworkUnreachable, error.HostUnreachable });
+}
+
+test "a datagram that cannot leave from its socket's address is NetworkUnreachable" {
+    // Darwin says `EADDRNOTAVAIL` of a loopback address on another interface.
+    if (comptime !os.isDarwin()) return error.SkipZigTest;
+    try backends.onRuntimes(namesAnUnusableAddress);
+}
+
+test "what a system says of a send has one name, with control data and without" {
+    if (comptime os == .windows) return error.SkipZigTest; // Windows' statuses have their own, in `iocp_test.zig`
+    const Said = struct { std.posix.E, Io.net.Socket.SendError };
+    for ([_][]const u8{ "", "control" }) |given| {
+        const message: Io.net.OutgoingMessage = .{ .address = &everybody, .data_ptr = "", .data_len = 0, .control = given };
+        for ([_]Said{
+            .{ .PERM, error.AccessDenied },
+            .{ .ACCES, error.AccessDenied },
+            .{ .ADDRNOTAVAIL, error.NetworkUnreachable },
+            .{ .NETUNREACH, error.NetworkUnreachable },
+            .{ .HOSTUNREACH, error.HostUnreachable },
+            .{ .AFNOSUPPORT, error.AddressFamilyUnsupported },
+            .{ .MSGSIZE, error.MessageOversize },
+        }) |said| try testing.expectEqual(said[1], sys_datagram.refused(&message, said[0]));
+    }
+    const message: Io.net.OutgoingMessage = .{ .address = &everybody, .data_ptr = "", .data_len = 0, .control = "control" };
+    for ([_]std.posix.E{ .INVAL, .IO, .NOPROTOOPT, .OPNOTSUPP }) |e| try testing.expectEqual(error.MessageOversize, sys_datagram.refused(&message, e));
+}
+
+fn connectsToEverybody(io: Io) anyerror!void {
+    try testing.expectError(error.AccessDenied, net.connect(io, &everybody, .{ .mode = .dgram, .local_address = loopback4 }));
+}
+
+test "a datagram socket's connect to a broadcast address without the option for it is AccessDenied" {
+    // Other systems connect one, and refuse what is sent on it.
+    if (comptime os != .linux) return error.SkipZigTest;
+    try backends.onEach(connectsToEverybody);
+}
+
 fn saysControlWasCut(io: Io) anyerror!void {
     var hears = try net.bindDatagrams(io, &loopback4, .{ .local_address = true });
     defer hears.socket.deinit(io);

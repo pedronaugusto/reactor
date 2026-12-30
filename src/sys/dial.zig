@@ -32,7 +32,7 @@ pub fn start(socket: net.Socket.Handle, address: *const net.IpAddress) Error!boo
     return switch (posix.errno(posix.system.connect(socket, &storage.any, len))) {
         .SUCCESS => true,
         .INPROGRESS, .INTR, .AGAIN => false,
-        else => |err| map(err),
+        else => |err| refusedPosix(err),
     };
 }
 
@@ -44,11 +44,14 @@ pub fn finish(socket: net.Socket.Handle) Error!void {
         .INTR => continue,
         else => return error.Unexpected,
     };
-    if (value != 0) return map(@fromBackingInt(@as(u16, @intCast(value))));
+    if (value != 0) return refusedPosix(@fromBackingInt(@as(u16, @intCast(value))));
 }
 
-fn map(err: posix.E) Error {
-    return switch (err) {
+/// Why a connect to an address of the internet failed, on POSIX: the one
+/// table for the backends' connects and the ones here. A firewall's refusal
+/// (`EPERM`) is `AccessDenied`.
+pub fn refusedPosix(e: posix.E) Error {
+    return switch (e) {
         // A fixed local port already connected to this peer: `ADDRINUSE` on
         // Darwin and the BSDs, `ADDRNOTAVAIL` on Linux.
         .ADDRINUSE, .ADDRNOTAVAIL => error.AddressUnavailable,
@@ -62,7 +65,21 @@ fn map(err: posix.E) Error {
         .ACCES, .PERM => error.AccessDenied,
         .NETDOWN => error.NetworkDown,
         .NOBUFS, .NOMEM => error.SystemResources,
-        else => error.Unexpected,
+        .BADF, .FAULT, .ISCONN, .NOTSOCK, .PROTOTYPE => Io.Threaded.errnoBug(e),
+        else => posix.unexpectedErrno(e),
+    };
+}
+
+/// The same of a connect to a Unix socket's path, whose own answers come
+/// first: std tells its `EPERM` from its `EACCES`.
+pub fn refusedUnix(e: posix.E) (Error || net.UnixAddress.ConnectError) {
+    return switch (e) {
+        .PERM => error.PermissionDenied,
+        .LOOP => error.SymLinkLoop,
+        .NOENT => error.FileNotFound,
+        .NOTDIR => error.NotDir,
+        .ROFS => error.ReadOnlyFileSystem,
+        else => refusedPosix(e),
     };
 }
 
@@ -91,6 +108,7 @@ pub fn refused(status: windows.NTSTATUS) Error {
         .IO_TIMEOUT => error.Timeout,
         .ADDRESS_ALREADY_ASSOCIATED, .ADDRESS_ALREADY_EXISTS => error.AddressUnavailable,
         .INVALID_ADDRESS, .INVALID_ADDRESS_COMPONENT => error.AddressUnavailable,
+        .PROTOCOL_NOT_SUPPORTED => error.AddressFamilyUnsupported,
         .ACCESS_DENIED, .NETWORK_ACCESS_DENIED => error.AccessDenied,
         else => windows.unexpectedStatus(status),
     };

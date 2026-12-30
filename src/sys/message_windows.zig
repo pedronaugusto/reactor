@@ -150,6 +150,12 @@ fn refused(overlapped: *const Overlapped) Status {
     if (code == 997) return .PENDING; // WSA_IO_PENDING
     const own = overlapped.iosb.u.Status;
     if (@backingInt(own) >> 30 == 0b10) return own;
+    return statusOf(code);
+}
+
+/// The status AFD's own request ends with where Winsock says `code`, so a
+/// message's error is the same with control data and without.
+pub fn statusOf(code: c_int) Status {
     return switch (code) {
         995 => .CANCELLED, // WSA_OPERATION_ABORTED
         10013 => .ACCESS_DENIED, // WSAEACCES
@@ -157,6 +163,7 @@ fn refused(overlapped: *const Overlapped) Status {
         10038, 10093 => .INVALID_HANDLE, // WSAENOTSOCK, WSANOTINITIALISED: no socket of Winsock's
         10040 => .INVALID_BUFFER_SIZE, // WSAEMSGSIZE
         10045 => .NOT_SUPPORTED, // WSAEOPNOTSUPP
+        10047 => .PROTOCOL_NOT_SUPPORTED, // WSAEAFNOSUPPORT
         10049, 10050, 10051 => .NETWORK_UNREACHABLE, // WSAEADDRNOTAVAIL, WSAENETDOWN, WSAENETUNREACH
         10054 => .PORT_UNREACHABLE, // WSAECONNRESET, a datagram's port that nobody has
         10055 => .INSUFFICIENT_RESOURCES, // WSAENOBUFS

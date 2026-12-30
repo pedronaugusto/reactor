@@ -21,6 +21,7 @@ const E = posix.E;
 
 const op = @import("../op.zig");
 const datagram = @import("../../sys/datagram.zig");
+const dial = @import("../../sys/dial.zig");
 const file = @import("../../sys/file.zig");
 const sys_options = @import("../../sys/options.zig");
 const sys_poll = @import("../../sys/poll.zig");
@@ -394,27 +395,6 @@ fn sendFlags(flags: net.SendFlags) u32 {
         posix.MSG.NOSIGNAL | posix.MSG.DONTWAIT;
 }
 
-/// Why `message` was not sent.
-fn sendError(message: *const net.OutgoingMessage, e: E) net.Socket.SendError {
-    if (message.control.len > 0) if (datagram.refusedControl(e)) |refused| return refused;
-    return switch (e) {
-        .ACCES => error.AccessDenied,
-        .ALREADY => error.FastOpenAlreadyInProgress,
-        .CONNRESET => error.ConnectionResetByPeer,
-        .MSGSIZE => error.MessageOversize,
-        .NOBUFS, .NOMEM => error.SystemResources,
-        .PIPE, .NOTCONN => error.SocketUnconnected,
-        .AFNOSUPPORT => error.AddressFamilyUnsupported,
-        .HOSTUNREACH => error.HostUnreachable,
-        .NETUNREACH => error.NetworkUnreachable,
-        .TIMEDOUT => error.ConnectionTimedOut,
-        .NETDOWN => error.NetworkDown,
-        .CONNREFUSED => error.ConnectionRefused,
-        .BADF, .DESTADDRREQ, .FAULT, .INVAL, .ISCONN, .NOTSOCK, .OPNOTSUPP => bug(e),
-        else => unexpected(e),
-    };
-}
-
 /// As many messages as the socket takes now; null when it takes none.
 fn netSend(s: Io.Operation.NetSend) ?struct { ?net.Socket.SendError, usize } {
     var done: usize = 0;
@@ -442,7 +422,7 @@ fn sendOne(fd: posix.fd_t, message: *net.OutgoingMessage, flags: u32) (net.Socke
             },
             .INTR => continue,
             .AGAIN => return error.WouldBlock,
-            else => |e| return sendError(message, e),
+            else => |e| return datagram.refused(message, e),
         }
     }
 }
@@ -468,7 +448,7 @@ fn sendMany(fd: posix.fd_t, messages: []net.OutgoingMessage, flags: u32) (net.So
             .INTR => continue,
             .AGAIN => return error.WouldBlock,
             // An error is the first message's: with one sent, their count is the answer.
-            else => |e| return sendError(&messages[0], e),
+            else => |e| return datagram.refused(&messages[0], e),
         }
     }
 }
@@ -679,12 +659,12 @@ pub fn connect(fd: posix.fd_t, address: op.Connect.Address) ?ConnectError!void {
         .SUCCESS => {},
         // Interrupted, a connect goes on by itself.
         .INPROGRESS, .INTR => null,
-        else => |e| if (e == .AGAIN and address == .unix) error.WouldBlock else connectError(e),
+        else => |e| if (e == .AGAIN and address == .unix) error.WouldBlock else connectError(address, e),
     };
 }
 
-/// How a connect that went on in the background ended.
-pub fn connected(fd: posix.fd_t) ConnectError!void {
+/// How a connect to `address` that went on in the background ended.
+pub fn connected(fd: posix.fd_t, address: op.Connect.Address) ConnectError!void {
     var err: i32 = 0;
     var len: posix.socklen_t = @sizeOf(i32);
     while (true) {
@@ -696,31 +676,13 @@ pub fn connected(fd: posix.fd_t) ConnectError!void {
         }
     }
     if (err == 0) return;
-    return connectError(@fromBackingInt(@intCast(err)));
+    return connectError(address, @fromBackingInt(@intCast(err)));
 }
 
-fn connectError(e: E) ConnectError {
-    return switch (e) {
-        // A fixed local port already connected to this peer: `ADDRINUSE` on
-        // Darwin and the BSDs, `ADDRNOTAVAIL` on Linux.
-        .ADDRINUSE, .ADDRNOTAVAIL => error.AddressUnavailable,
-        .AFNOSUPPORT => error.AddressFamilyUnsupported,
-        .ALREADY => error.ConnectionPending,
-        .CONNREFUSED => error.ConnectionRefused,
-        .CONNRESET => error.ConnectionResetByPeer,
-        .HOSTUNREACH => error.HostUnreachable,
-        .NETUNREACH => error.NetworkUnreachable,
-        .TIMEDOUT => error.Timeout,
-        .ACCES => error.AccessDenied,
-        .NETDOWN => error.NetworkDown,
-        .NOBUFS, .NOMEM => error.SystemResources,
-        .LOOP => error.SymLinkLoop,
-        .NOENT => error.FileNotFound,
-        .NOTDIR => error.NotDir,
-        .ROFS => error.ReadOnlyFileSystem,
-        .PERM => error.PermissionDenied,
-        .BADF, .CONNABORTED, .FAULT, .ISCONN, .NOTSOCK, .PROTOTYPE => bug(e),
-        else => unexpected(e),
+fn connectError(address: op.Connect.Address, e: E) ConnectError {
+    return switch (address) {
+        .ip => dial.refusedPosix(e),
+        .unix => dial.refusedUnix(e),
     };
 }
 
