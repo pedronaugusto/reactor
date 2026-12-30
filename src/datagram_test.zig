@@ -1,0 +1,432 @@
+//! Datagram sockets on loopback, on std's `Io.Threaded` and on a runtime of
+//! each backend the system has: what each datagram says of itself, what the
+//! system took of what was asked, control data both ways, cut and refused,
+//! one send cut into many datagrams, many received by one call, and a receive
+//! ended by a cancel and by a close.
+const builtin = @import("builtin");
+const std = @import("std");
+const testing = std.testing;
+const Io = std.Io;
+const IpAddress = Io.net.IpAddress;
+
+const reactor = @import("reactor.zig");
+const net = reactor.net;
+const backends = @import("testing/backends.zig");
+const datagram = @import("testing/datagram.zig");
+const control = @import("testing/control.zig");
+const sys_options = @import("sys/options.zig");
+const sys_datagram = @import("sys/datagram.zig");
+
+const os = builtin.target.os.tag;
+
+const everything: net.DatagramOptions = .{ .marks = true, .coalesced = true, .unfragmented = true, .local_address = true, .time = true };
+
+const loopback4: IpAddress = .{ .ip4 = .loopback(0) };
+const loopback6: IpAddress = .{ .ip6 = .loopback(0) };
+
+/// Whether `io` is a runtime of reactor's, not std's own `Io`.
+fn onRuntime(io: Io) bool {
+    return io.vtable != testing.io.vtable;
+}
+
+/// A socket on loopback; null where the machine has no IPv6 to bind.
+fn bindLoopback(io: Io, address: IpAddress, options: net.DatagramOptions) !?net.Datagrams {
+    const bound = net.bindDatagrams(io, &address, options) catch |err| {
+        if (address == .ip6) switch (err) {
+            error.AddressUnavailable, error.AddressFamilyUnsupported => return null,
+            else => {},
+        };
+        return err;
+    };
+    return bound;
+}
+
+/// What this system is known to take of `everything`; on Windows the two that
+/// its version decides are left as `took` has them.
+fn known(io: Io, family: IpAddress.Family, took: net.DatagramsTook) net.DatagramsTook {
+    if (os.isDarwin() or os == .freebsd) return .{ .marks = true, .unfragmented = true, .local_address = true, .time = true };
+    return switch (os) {
+        .linux => .{ .marks = true, .coalesced = true, .unfragmented = true, .local_address = true, .time = true, .segments = 64 },
+        .netbsd => .{ .marks = family == .ip6, .unfragmented = family == .ip6, .local_address = true, .time = true },
+        .windows => if (onRuntime(io))
+            .{ .marks = true, .coalesced = took.coalesced, .unfragmented = true, .local_address = true, .time = took.time, .segments = took.segments }
+        else
+            .{ .unfragmented = true },
+        else => took,
+    };
+}
+
+fn answersForEach(io: Io) anyerror!void {
+    for ([_]IpAddress{ loopback4, loopback6 }) |address| {
+        var bound = try bindLoopback(io, address, everything) orelse return;
+        defer bound.socket.deinit(io);
+        try testing.expectEqual(known(io, address, bound.took), bound.took);
+        // Nothing asked, nothing taken; what a send may be cut into is said all the same.
+        var plain = try bindLoopback(io, address, .{}) orelse return;
+        defer plain.socket.deinit(io);
+        try testing.expectEqual(net.DatagramsTook{ .segments = bound.took.segments }, plain.took);
+        // What was refused cost nothing: the socket hears.
+        try plain.socket.borrow().send(io, &bound.socket.borrow().address, "still");
+        const room = try testing.allocator.alloc(u8, 65_535);
+        defer testing.allocator.free(room);
+        const heard = try datagram.receive(io, bound.socket.borrow(), room, 5000) orelse return error.HeardNothing;
+        try testing.expectEqualStrings("still", heard);
+    }
+}
+
+test "a datagram socket says which of the things asked the system took, and hears without the rest" {
+    try backends.onEach(answersForEach);
+}
+
+test "a socket of another kind refuses each of the internet's options, and none is an error" {
+    // Windows' sockets are asked by Winsock alone, and bound by it.
+    if (comptime os != .linux and !os.isDarwin()) return error.SkipZigTest;
+    const sys_socket = @import("sys/socket.zig");
+    const handle = try sys_socket.open(std.posix.AF.UNIX, .dgram, null, .blocking);
+    defer sys_socket.close(handle);
+    for ([_]IpAddress.Family{ .ip4, .ip6 }) |family| {
+        const took = sys_datagram.ask(handle, family, family == .ip6, .{ .marks = true, .coalesced = true, .unfragmented = true, .local_address = true }, .plain);
+        try testing.expectEqual(net.DatagramsTook{}, took);
+    }
+}
+
+test "an unfragmented socket has the system's option for it" {
+    var bound = try net.bindDatagrams(testing.io, &loopback4, .{ .unfragmented = true });
+    defer bound.socket.deinit(testing.io);
+    if (!bound.took.unfragmented) return error.SkipZigTest; // the system has none for IPv4
+    const whole: sys_options.Option = switch (os) {
+        .linux => .{ .level = 0, .name = 10 },
+        .freebsd => .{ .level = 0, .name = 67 },
+        .windows => .{ .level = 0, .name = 14 },
+        else => .{ .level = 0, .name = 28 },
+    };
+    const value = try sys_options.get(bound.socket.borrow().handle, whole);
+    if (os == .linux) try testing.expectEqual(@as(c_int, 3), value) else try testing.expect(value != 0);
+}
+
+/// The control message that sends with `mark`, in `room`.
+fn marked(room: []align(8) u8, address: IpAddress, mark: u8) ![]const u8 {
+    const kind = (if (address == .ip4) net.control.mark4 else net.control.mark6) orelse return error.SkipZigTest; // the system sends no mark by a control message
+    if (os == .freebsd and address == .ip4) return control.put(room, kind, &.{mark});
+    const int: c_int = mark;
+    return control.put(room, kind, std.mem.asBytes(&int));
+}
+
+/// Checks that `message` came to loopback, and when: not an hour from now,
+/// where the clock is the wall's.
+fn expectArrival(io: Io, message: *const Io.net.IncomingMessage, address: IpAddress, took: net.DatagramsTook) !void {
+    if (took.local_address) switch (address) {
+        .ip4 => |a| {
+            const payload = control.find(message.control, net.control.local4.?) orelse return error.NoLocalAddress;
+            // `in_pktinfo` ends in the datagram's address; Windows and the BSDs begin with it.
+            const at: usize = if (os == .linux or os.isDarwin()) 8 else 0;
+            try testing.expectEqualSlices(u8, &a.bytes, payload[at..][0..4]);
+        },
+        .ip6 => |a| {
+            const payload = control.find(message.control, net.control.local6.?) orelse return error.NoLocalAddress;
+            try testing.expectEqualSlices(u8, &a.bytes, payload[0..16]);
+            try testing.expect(std.mem.bytesToValue(u32, payload[16..20]) != 0);
+        },
+    };
+    if (took.time) {
+        const payload = control.find(message.control, net.control.time.?) orelse return error.NoTime;
+        const first = std.mem.bytesToValue(i64, payload[0..8]);
+        if (os == .windows) return testing.expect(first != 0);
+        const now = Io.Clock.real.now(io).toSeconds();
+        try testing.expect(@abs(now - first) < 3600);
+    }
+}
+
+fn saysOfItself(io: Io) anyerror!void {
+    for ([_]IpAddress{ loopback4, loopback6 }) |address| {
+        var hears = try bindLoopback(io, address, everything) orelse return;
+        defer hears.socket.deinit(io);
+        // Windows has no option for a mark, only the control message.
+        const class: net.SocketOptions = if (os == .windows) .{} else .{ .traffic_class = 2 };
+        var speaks = try bindLoopback(io, address, .{ .bind = .{ .socket = class } }) orelse return;
+        defer speaks.socket.deinit(io);
+        var mark_room: [64]u8 align(8) = undefined;
+        const by_message = os == .windows and onRuntime(io);
+        var out: Io.net.OutgoingMessage = .{ .address = &hears.socket.borrow().address, .data_ptr = "here", .data_len = 4, .control = if (by_message) try marked(&mark_room, address, 2) else &.{} };
+        try speaks.socket.borrow().sendMany(io, (&out)[0..1], .{});
+
+        const room = try testing.allocator.alloc(u8, 65_535);
+        defer testing.allocator.free(room);
+        var control_room: [512]u8 align(8) = undefined;
+        var messages: [1]Io.net.IncomingMessage = .{.init};
+        messages[0].control = &control_room;
+        try testing.expectEqual(@as(?usize, 1), try datagram.receiveMany(io, hears.socket.borrow(), &messages, room, 5000));
+        try testing.expectEqualStrings("here", messages[0].data);
+        try testing.expect(!messages[0].flags.ctrunc);
+        try testing.expect(messages[0].from.eql(&speaks.socket.borrow().address));
+        if (hears.took.marks) {
+            const kind = if (address == .ip4) net.control.received_mark4.? else net.control.received_mark6.?;
+            const payload = control.find(messages[0].control, kind) orelse return error.NoMark;
+            try testing.expectEqual(@as(u32, 2), try control.number(payload) & 3);
+        }
+        try expectArrival(io, &messages[0], address, hears.took);
+    }
+}
+
+test "a datagram says its mark, the address it came to and when, on IPv4 and on IPv6" {
+    try backends.onEach(saysOfItself);
+}
+
+fn sendOne(io: Io, socket: *const Io.net.Socket, message: *Io.net.OutgoingMessage) !void {
+    return socket.sendMany(io, message[0..1], .{});
+}
+
+fn sendOneInBatch(io: Io, socket: *const Io.net.Socket, message: *Io.net.OutgoingMessage) !void {
+    var storage: [1]Io.Operation.Storage = undefined;
+    var batch: Io.Batch = .init(&storage);
+    batch.addAt(0, .{ .net_send = .{ .socket_handle = socket.handle, .messages = message[0..1], .flags = .{} } });
+    try batch.awaitConcurrent(io, .none);
+    const failed, const count = batch.next().?.result.net_send;
+    if (failed) |err| return err;
+    try testing.expectEqual(@as(usize, 1), count);
+}
+
+fn receiveOneInBatch(io: Io, socket: *const Io.net.Socket, message: *Io.net.IncomingMessage, buffer: []u8) !void {
+    var storage: [1]Io.Operation.Storage = undefined;
+    var batch: Io.Batch = .init(&storage);
+    batch.addAt(0, .{ .net_receive = .{ .socket_handle = socket.handle, .message_buffer = message[0..1], .data_buffer = buffer, .flags = .{} } });
+    try batch.awaitConcurrent(io, .none);
+    const failed, const count = batch.next().?.result.net_receive;
+    if (failed) |err| return err;
+    try testing.expectEqual(@as(usize, 1), count);
+}
+
+fn marksOneSend(io: Io) anyerror!void {
+    for ([_]IpAddress{ loopback4, loopback6 }) |address| {
+        var hears = try bindLoopback(io, address, .{ .marks = true }) orelse return;
+        defer hears.socket.deinit(io);
+        var speaks = try bindLoopback(io, address, .{}) orelse return;
+        defer speaks.socket.deinit(io);
+        inline for (.{ sendOne, sendOneInBatch }, [_]u8{ 1, 3 }) |sendBy, mark| {
+            var mark_room: [64]u8 align(8) = undefined;
+            var out: Io.net.OutgoingMessage = .{ .address = &hears.socket.borrow().address, .data_ptr = "mark", .data_len = 4, .control = try marked(&mark_room, address, mark) };
+            try sendBy(io, speaks.socket.borrow(), &out);
+            var buffer: [16]u8 = undefined;
+            var control_room: [128]u8 align(8) = undefined;
+            var in: Io.net.IncomingMessage = .init;
+            in.control = &control_room;
+            try receiveOneInBatch(io, hears.socket.borrow(), &in, &buffer);
+            try testing.expectEqualStrings("mark", in.data);
+            const kind = if (address == .ip4) net.control.received_mark4.? else net.control.received_mark6.?;
+            const payload = control.find(in.control, kind) orelse return error.NoMark;
+            try testing.expectEqual(@as(u32, mark), try control.number(payload) & 3);
+        }
+    }
+}
+
+test "a mark given with one datagram goes out with it, in an operation and in a batch, and comes back in a batch" {
+    try backends.onRuntimes(marksOneSend);
+}
+
+fn segmentSize(room: []align(8) u8, size: u16) []const u8 {
+    const wide: u32 = size;
+    return control.put(room, net.control.segment.?, if (os == .windows) std.mem.asBytes(&wide) else std.mem.asBytes(&size));
+}
+
+fn cutsOneSend(io: Io) anyerror!void {
+    var plain = try net.bindDatagrams(io, &loopback4, .{});
+    defer plain.socket.deinit(io);
+    var joins = try net.bindDatagrams(io, &loopback4, .{ .coalesced = true });
+    defer joins.socket.deinit(io);
+    if (plain.took.segments < 2) return error.SkipZigTest; // the system cuts no send
+    var bytes: [250]u8 = undefined;
+    for (&bytes, 0..) |*b, i| b.* = @truncate(i);
+    const room = try testing.allocator.alloc(u8, 65_535);
+    defer testing.allocator.free(room);
+    var size_room: [64]u8 align(8) = undefined;
+    inline for (.{ sendOne, sendOneInBatch }) |sendBy| {
+        var out: Io.net.OutgoingMessage = .{ .address = &plain.socket.borrow().address, .data_ptr = &bytes, .data_len = bytes.len, .control = segmentSize(&size_room, 100) };
+        try sendBy(io, joins.socket.borrow(), &out);
+        try testing.expectEqual(bytes.len, out.data_len);
+        for ([_][]const u8{ bytes[0..100], bytes[100..200], bytes[200..] }) |piece| {
+            const heard = try datagram.receive(io, plain.socket.borrow(), room, 5000) orelse return error.HeardNothing;
+            try testing.expectEqualSlices(u8, piece, heard);
+        }
+        if (joins.took.coalesced) {
+            out = .{ .address = &joins.socket.borrow().address, .data_ptr = &bytes, .data_len = bytes.len, .control = segmentSize(&size_room, 100) };
+            try sendBy(io, plain.socket.borrow(), &out);
+            try expectJoined(io, joins.socket.borrow(), room, &bytes);
+        }
+    }
+}
+
+/// Reads `bytes`, sent in datagrams of 100, however the system joined them:
+/// a read longer than one datagram says how long each was.
+fn expectJoined(io: Io, socket: *const Io.net.Socket, room: []u8, bytes: []const u8) !void {
+    var got: usize = 0;
+    while (got < bytes.len) {
+        var control_room: [128]u8 align(8) = undefined;
+        var messages: [1]Io.net.IncomingMessage = .{.init};
+        messages[0].control = &control_room;
+        _ = try datagram.receiveMany(io, socket, &messages, room, 5000) orelse return error.HeardNothing;
+        const data = messages[0].data;
+        try testing.expect(data.len > 0);
+        try testing.expect(data.len <= bytes.len - got);
+        try testing.expectEqualSlices(u8, bytes[got..][0..data.len], data);
+        if (data.len > 100) {
+            const payload = control.find(messages[0].control, net.control.coalesced.?) orelse return error.NoSize;
+            try testing.expectEqual(@as(u32, 100), try control.number(payload));
+        }
+        got += data.len;
+    }
+}
+
+test "one buffer sent as many datagrams comes as them, or as one read that says their size" {
+    try backends.onRuntimes(cutsOneSend);
+}
+
+fn refusesTheTwo(io: Io) anyerror!void {
+    var hears = try net.bindDatagrams(io, &loopback4, .{});
+    defer hears.socket.deinit(io);
+    if (hears.took.segments < 2) return error.SkipZigTest; // the system cuts no send
+    const bytes: [2000]u8 = @splat('x');
+    var size_room: [64]u8 align(8) = undefined;
+    inline for (.{ sendOne, sendOneInBatch }) |sendBy| {
+        // More segments than any system takes.
+        var out: Io.net.OutgoingMessage = .{ .address = &hears.socket.borrow().address, .data_ptr = &bytes, .data_len = bytes.len, .control = segmentSize(&size_room, 1) };
+        try testing.expectError(error.MessageOversize, sendBy(io, hears.socket.borrow(), &out));
+    }
+    try hears.socket.borrow().send(io, &hears.socket.borrow().address, "after");
+    var buffer: [16]u8 = undefined;
+    try testing.expectEqualStrings("after", try datagram.receive(io, hears.socket.borrow(), &buffer, 5000) orelse return error.HeardNothing);
+}
+
+test "a send cut into more datagrams than the system takes is refused by name, and the next goes" {
+    try backends.onRuntimes(refusesTheTwo);
+}
+
+fn refusesControlUnasked(io: Io) anyerror!void {
+    var bound = try net.bind(io, &loopback4, .{});
+    defer bound.deinit(io);
+    var mark_room: [64]u8 align(8) = undefined;
+    inline for (.{ sendOne, sendOneInBatch }) |sendBy| {
+        var out: Io.net.OutgoingMessage = .{ .address = &bound.borrow().address, .data_ptr = "lost", .data_len = 4, .control = try marked(&mark_room, loopback4, 1) };
+        try testing.expectError(error.MessageOversize, sendBy(io, bound.borrow(), &out));
+    }
+    try bound.borrow().send(io, &bound.borrow().address, "here");
+    var buffer: [16]u8 = undefined;
+    var control_room: [128]u8 align(8) = undefined;
+    var in: Io.net.IncomingMessage = .init;
+    in.control = &control_room;
+    try receiveOneInBatch(io, bound.borrow(), &in, &buffer);
+    try testing.expectEqualStrings("here", in.data);
+    try testing.expectEqual(@as(usize, 0), in.control.len);
+}
+
+test "on Windows a socket not bound for control data refuses it on a send, and hears without it" {
+    // Elsewhere every socket carries it.
+    if (comptime os != .windows) return error.SkipZigTest;
+    try backends.onRuntimes(refusesControlUnasked);
+}
+
+fn saysControlWasCut(io: Io) anyerror!void {
+    var hears = try net.bindDatagrams(io, &loopback4, .{ .local_address = true });
+    defer hears.socket.deinit(io);
+    if (!hears.took.local_address) return error.SkipZigTest; // no control data comes
+    const socket = hears.socket.borrow();
+    for (0..2) |round| {
+        try socket.send(io, &socket.address, "whole");
+        var buffer: [16]u8 = undefined;
+        // Room for a header at most, never for an address after it.
+        var control_room: [16]u8 align(8) = undefined;
+        var messages: [1]Io.net.IncomingMessage = .{.init};
+        messages[0].control = &control_room;
+        if (round == 0) {
+            _ = try datagram.receiveMany(io, socket, &messages, &buffer, 5000) orelse return error.HeardNothing;
+        } else try receiveOneInBatch(io, socket, &messages[0], &buffer);
+        try testing.expectEqualStrings("whole", messages[0].data);
+        try testing.expect(messages[0].flags.ctrunc);
+        try testing.expect(!messages[0].flags.trunc);
+        try testing.expect(messages[0].control.len <= control_room.len);
+    }
+}
+
+test "control data longer than its room is told, and the datagram is whole" {
+    try backends.onRuntimes(saysControlWasCut);
+}
+
+fn takeWaiting(io: Io, socket: *const Io.net.Socket, messages: []Io.net.IncomingMessage, room: []u8) !usize {
+    const failed, const count = (try io.operate(.{ .net_receive = .{ .socket_handle = socket.handle, .message_buffer = messages, .data_buffer = room, .flags = .{} } })).net_receive;
+    if (failed) |err| return err;
+    return count;
+}
+
+const several = 5;
+
+fn receivesSeveral(io: Io) anyerror!void {
+    var hears = try net.bindDatagrams(io, &loopback4, .{ .local_address = true });
+    defer hears.socket.deinit(io);
+    const socket = hears.socket.borrow();
+    const room = try testing.allocator.alloc(u8, 8 * 65_535);
+    defer testing.allocator.free(room);
+    // With room for each whole, in an operation of its own and in a batch
+    // under a deadline, and with room for one alone.
+    const Round = struct { len: usize, timed: bool };
+    for ([_]Round{ .{ .len = room.len, .timed = false }, .{ .len = room.len, .timed = true }, .{ .len = 65_535, .timed = true } }) |round| {
+        for (0..several) |i| {
+            const text: [3]u8 = .{ 'n', 'o', '0' + @as(u8, @intCast(i)) };
+            try socket.send(io, &socket.address, &text);
+        }
+        var got: usize = 0;
+        var calls: usize = 0;
+        while (got < several) : (calls += 1) {
+            var control_room: [8][64]u8 align(8) = undefined;
+            var messages: [8]Io.net.IncomingMessage = @splat(.init);
+            for (&messages, &control_room) |*m, *c| m.control = c;
+            const count = if (round.timed) try datagram.receiveMany(io, socket, &messages, room[0..round.len], 5000) orelse return error.HeardNothing else try takeWaiting(io, socket, &messages, room[0..round.len]);
+            for (messages[0..count]) |*m| {
+                try testing.expectEqualStrings(&.{ 'n', 'o', '0' + @as(u8, @intCast(got)) }, m.data);
+                try expectArrival(io, m, loopback4, hears.took);
+                got += 1;
+            }
+        }
+        // All of them waited, and Linux has a call for that.
+        const once = os == .linux and onRuntime(io) and round.len == room.len;
+        try testing.expectEqual(@as(usize, if (once) 1 else several), calls);
+    }
+}
+
+test "the datagrams that wait come in one call where the system has one, each whole and with its own control data" {
+    try backends.onEach(receivesSeveral);
+}
+
+fn waitForSeveral(io: Io, socket: *const Io.net.Socket, room: []u8) !usize {
+    var control_room: [2][64]u8 align(8) = undefined;
+    var messages: [2]Io.net.IncomingMessage = .{ .init, .init };
+    for (&messages, &control_room) |*m, *c| m.control = c;
+    const count = try takeWaiting(io, socket, &messages, room);
+    try testing.expectEqualStrings("late", messages[0].data);
+    return count;
+}
+
+fn endsAWait(io: Io) anyerror!void {
+    const room = try testing.allocator.alloc(u8, 2 * 65_535);
+    defer testing.allocator.free(room);
+    var bound = try net.bindDatagrams(io, &loopback4, everything);
+    const handle = bound.socket.borrow();
+    {
+        errdefer bound.socket.deinit(io);
+        var canceled = try io.concurrent(waitForSeveral, .{ io, handle, room });
+        try io.sleep(.fromMilliseconds(2), .awake);
+        try testing.expectError(error.Canceled, canceled.cancel(io));
+        // The socket goes on, and a receive that waits is given what comes.
+        var waiting = try io.concurrent(waitForSeveral, .{ io, handle, room });
+        try io.sleep(.fromMilliseconds(2), .awake);
+        try handle.send(io, &handle.address, "late");
+        try testing.expectEqual(@as(usize, 1), try waiting.await(io));
+    }
+    const socket = handle.*;
+    var ended = try io.concurrent(waitForSeveral, .{ io, &socket, room });
+    try io.sleep(.fromMilliseconds(2), .awake);
+    bound.socket.deinit(io);
+    try testing.expectError(error.SocketUnconnected, ended.await(io));
+}
+
+test "a receive with room for control data and for several ends by a cancel, a datagram, and its socket's close" {
+    try backends.onRuntimes(endsAWait);
+}

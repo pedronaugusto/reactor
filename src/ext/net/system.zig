@@ -26,6 +26,8 @@ const unix_windows = @import("../../sys/unix_windows.zig");
 const getaddrinfo = @import("../../sys/getaddrinfo.zig");
 const receive = @import("../../sys/receive.zig");
 const options = @import("../../sys/options.zig");
+const datagram = @import("../../sys/datagram.zig");
+const message_windows = @import("../../sys/message_windows.zig");
 const multicast = @import("../../sys/multicast.zig");
 const message = @import("../../sys/message.zig");
 const raw = @import("../../sys/raw.zig");
@@ -91,6 +93,9 @@ pub const Call = enum {
     multicast_outgoing,
     message_receive,
     message_send,
+    datagram_ask,
+    message_windows_open,
+    message_windows_bind,
     bounded_operate,
     pipe_create_file,
     pipe_create_named,
@@ -134,6 +139,9 @@ fn Target(comptime c: Call) type {
             .multicast_outgoing => multicast.outgoing,
             .message_receive => message.receive,
             .message_send => message.send,
+            .datagram_ask => datagram.ask,
+            .message_windows_open => message_windows.open,
+            .message_windows_bind => message_windows.bindTo,
             .bounded_operate => bounded.operate,
             .pipe_create_file => pipe_windows.CreateFileW,
             .pipe_create_named => pipe_windows.CreateNamedPipeW,
@@ -170,6 +178,13 @@ pub const AfdShare = afd.Share;
 pub const Received = message.Received;
 pub const MessageError = message.Error;
 pub const max_pieces = message.max_pieces;
+/// The control messages datagrams come and go with.
+pub const control = datagram.control;
+pub const ControlKind = datagram.Kind;
+/// Whose calls a datagram socket is asked by.
+pub const DatagramWay = datagram.Way;
+/// What Winsock is told of a bind of its own.
+pub const WinsockBind = message_windows.Bind;
 /// A deadline's operation's errors, and a write's first piece.
 pub const BoundedError = bounded.Error;
 pub const firstChunk = bounded.firstChunk;

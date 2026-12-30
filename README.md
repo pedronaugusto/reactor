@@ -80,6 +80,40 @@ try reactor.net.joinGroup(io, socket.borrow().*, .{ .address = group, .interface
 ```
 <!-- END GENERATED -->
 
+Datagrams that say their ECN mark and the address they came to, several a call:
+
+<!-- BEGIN GENERATED zig build docs -- datagrams -->
+```zig
+const reactor = @import("reactor");
+
+// Asked before the bind, so the first datagram has it. What this system
+// lacks is no error: `took` says what it has.
+var bound = try reactor.net.bindDatagrams(io, &.{ .ip4 = .loopback(0) }, .{ .marks = true, .local_address = true, .unfragmented = true });
+defer bound.socket.deinit(io);
+const socket = bound.socket.borrow();
+if (!bound.took.marks) std.log.info("no ECN on this system", .{});
+std.log.info("one send makes {d} datagrams at most", .{bound.took.segments});
+
+for ([_][]const u8{ "one", "two" }) |text| try socket.send(io, &socket.address, text);
+
+// Room for four datagrams of any length, and for the control data of each.
+const buffer = try gpa.alloc(u8, 4 * 65_535);
+defer gpa.free(buffer);
+var control: [4][128]u8 align(@alignOf(usize)) = undefined;
+var messages: [4]std.Io.net.IncomingMessage = @splat(.init);
+var heard: usize = 0;
+while (heard < 2) {
+    for (&messages, &control) |*message, *room| message.control = room;
+    const failed, const count = socket.receiveManyTimeout(io, &messages, buffer, .{}, .none);
+    if (failed) |err| return err;
+    // Each message's `control` holds what came with it, by the numbers in
+    // `reactor.net.control`: the mark, the address it was sent to.
+    for (messages[0..count]) |message| std.log.info("{s}, {d} bytes of control data", .{ message.data, message.control.len });
+    heard += count;
+}
+```
+<!-- END GENERATED -->
+
 ## Design
 
 `Runtime.init` builds the runtime in place and starts its scheduler workers:
@@ -274,6 +308,14 @@ off every runtime's task counted by `reactor.fallbacks()`.
   bind: the port shared with others or not (`share_port`), IPv6 alone
   (`ip6_only`), one interface. `joinGroup` and `leaveGroup` are a datagram
   socket's multicast groups, of every sender or of one.
+  `bindDatagrams` is a `bind` that also asks for what QUIC and its like need
+  of each datagram: its ECN mark, the local address it came to, when it came,
+  datagrams joined into one read (GRO, URO), and none fragmented. What the
+  system lacks is said in `took`, with how many datagrams one send may be cut
+  into (GSO, USO). It all travels as std's control data, by the numbers in
+  `net.control`; on Windows that is a runtime's, no other `Io`'s there. Given
+  several messages and 65,535 bytes for each, a receive on Linux takes all
+  that wait in one call.
   `connect` binds a local address (`reuse_address` for a fixed port) or an
   interface, and makes a socket with no local end asked for unbound until
   it connects, so its port is picked per destination. Then `connect` with a timeout, a bounded `resolve`, `abort`,

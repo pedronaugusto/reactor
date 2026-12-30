@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `net.bindDatagrams`: a datagram socket asked before its bind for the ECN mark of each datagram (`marks`), several datagrams joined into one read (`coalesced`: GRO on Linux, URO on Windows), nothing fragmented (`unfragmented`), the address and interface each datagram came to (`local_address`) and when it came (`time`). `Datagrams.took` says which of them the system took, a refused one failing nothing, and how many datagrams one send may be cut into (`segments`: GSO, USO).
+- `net.control`: the level and type of the control messages all of that comes and goes in, null where the system has none. reactor carries their bytes and reads none.
+- On Windows a runtime carries control data with datagrams both ways, on a socket of `net.bindDatagrams`, in operations and in batches. On any other socket there a send with control data is `MessageOversize`, where it went out without it, unsaid.
+
+### Changed
+
+- On Linux a receive given several messages and 65,535 bytes of buffer for each takes all the datagrams that wait in one call, at most 64 (`Socket.receiveManyTimeout`, a `net_receive`).
+- A datagram whose control data the system refuses, a segment size it cannot do for one, is `MessageOversize` on io_uring, epoll and kqueue, where a Debug build stopped and others said `Unexpected`.
+
 ## [0.13.0] - 2026-12-29
 
 ### Breaking

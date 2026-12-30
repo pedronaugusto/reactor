@@ -51,6 +51,20 @@ test "a bind, a listen and a group under a hooked Io are told to the hook, and n
     try testing.expectError(error.NotJoined, reactor.net.leaveGroup(io, socket.borrow().*, group));
 }
 
+test "a bind for datagrams under a hooked Io tells the hook what was asked, and takes none of it" {
+    const io = testing.io;
+    var s: seam_testing.Seam = undefined;
+    s.init(io);
+    var bound = try reactor.net.bindDatagrams(s.io(), &.{ .ip4 = .loopback(0) }, .{ .bind = .{ .share_port = true }, .marks = true, .time = true });
+    defer bound.socket.deinit(io);
+    try testing.expectEqual(reactor.net.DatagramsTook{}, bound.took);
+    const last = s.asked().last.?;
+    try testing.expectEqual(@as(?bool, true), last.share_port);
+    try testing.expect(last.datagrams.?.marks);
+    try testing.expect(last.datagrams.?.time);
+    try testing.expect(!last.datagrams.?.coalesced);
+}
+
 test "a peek under a hooked Io answers nothing; on the system it looks" {
     const io = testing.io;
     var server = try reactor.net.listen(io, &.{ .ip4 = .loopback(0) }, .{ .reuse_address = true });

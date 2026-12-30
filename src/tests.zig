@@ -36,6 +36,7 @@ test {
     _ = @import("pipe_test.zig");
     _ = @import("socket_options_test.zig");
     _ = @import("multicast_test.zig");
+    _ = @import("datagram_test.zig");
     _ = @import("interval_test.zig");
     _ = @import("seam_test.zig");
     _ = @import("ext/Signals.zig");

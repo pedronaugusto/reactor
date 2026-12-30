@@ -55,6 +55,18 @@ pub const BindOptions = bind_file.Options;
 pub const BindError = bind_file.Error;
 pub const bind = bind_file.bind;
 
+/// A datagram socket whose datagrams come with more than their bytes: the
+/// ECN mark, the address they came to, the time; and which of it the system has.
+pub const DatagramOptions = bind_file.DatagramOptions;
+pub const DatagramsTook = bind_file.DatagramsTook;
+pub const Datagrams = bind_file.Datagrams;
+pub const bindDatagrams = bind_file.bindDatagrams;
+/// The control messages of datagrams by this system's numbers, each a
+/// `ControlKind`, null where the system has none. Reading and writing their
+/// bytes is the caller's.
+pub const control = @import("net/system.zig").control;
+pub const ControlKind = @import("net/system.zig").ControlKind;
+
 /// A multicast group as a datagram socket hears it, joined and left.
 pub const Group = multicast_file.Group;
 pub const GroupError = multicast_file.Error;
