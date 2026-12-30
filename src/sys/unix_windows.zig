@@ -6,37 +6,13 @@
 //! fails once a listener is there. The handle is a socket std's streams
 //! read, write and close.
 const std = @import("std");
-const aegis = @import("aegis");
-const windows = std.os.windows;
-const ws2_32 = windows.ws2_32;
+const winsock = @import("winsock.zig");
+const ws2_32 = std.os.windows.ws2_32;
 const net = std.Io.net;
 
-const Socket = windows.HANDLE;
-const invalid_socket: Socket = @ptrFromInt(std.math.maxInt(usize));
+const Socket = winsock.Socket;
 
-extern "ws2_32" fn WSAStartup(version: u16, data: *anyopaque) callconv(.winapi) c_int;
-extern "ws2_32" fn WSASocketW(family: c_int, kind: c_int, protocol: c_int, info: ?*anyopaque, group: u32, flags: u32) callconv(.winapi) Socket;
 extern "ws2_32" fn connect(s: Socket, name: *const anyopaque, len: c_int) callconv(.winapi) c_int;
-extern "ws2_32" fn closesocket(s: Socket) callconv(.winapi) c_int;
-extern "ws2_32" fn WSAGetLastError() callconv(.winapi) c_int;
-
-/// `WSASocketW`'s flags: a socket as `socket` makes one, but no process this
-/// one starts inherits it, as none does any other socket of reactor's or
-/// std's. A child that did would keep the connection open past its close.
-const overlapped: u32 = 0x01; // WSA_FLAG_OVERLAPPED
-const no_handle_inherit: u32 = 0x80; // WSA_FLAG_NO_HANDLE_INHERIT
-
-/// Winsock started once for the process and left running: a socket made
-/// here outlives the call, and `WSACleanup` would reset it.
-var started: aegis.Atomic(enum(u8) { no, yes }) = .init(.no);
-
-fn start() net.UnixAddress.ConnectError!void {
-    if (started.load(.acquire) == .yes) return;
-    var data: [512]u8 align(8) = undefined;
-    if (WSAStartup(0x202, &data) != 0) return error.SystemResources;
-    // A second start from a racing thread only counts Winsock up once more.
-    started.store(.yes, .release);
-}
 
 /// `address` connected. AF_UNIX through Winsock names a socket file with
 /// nothing listening, and a file that is no socket, `WSAECONNREFUSED`, and
@@ -48,17 +24,13 @@ pub fn connectUnix(address: *const net.UnixAddress) net.UnixAddress.ConnectError
     var name: ws2_32.sockaddr.un = .{ .path = @splat(0) };
     if (address.path.len >= name.path.len) return error.FileNotFound;
     @memcpy(name.path[0..address.path.len], address.path);
-    try start();
-    const handle = WSASocketW(ws2_32.AF.UNIX, ws2_32.SOCK.STREAM, 0, null, 0, overlapped | no_handle_inherit);
-    if (handle == invalid_socket) return switch (WSAGetLastError()) {
-        10047 => error.AddressFamilyUnsupported, // WSAEAFNOSUPPORT
-        10024 => error.ProcessFdQuotaExceeded, // WSAEMFILE
-        10055 => error.SystemResources, // WSAENOBUFS
-        else => error.Unexpected,
+    const handle = winsock.open(ws2_32.AF.UNIX, ws2_32.SOCK.STREAM, 0) catch |err| return switch (err) {
+        error.ProtocolUnsupportedByAddressFamily, error.SocketModeUnsupported => error.Unexpected,
+        else => |e| e,
     };
-    errdefer _ = closesocket(handle);
+    errdefer winsock.close(handle);
     const len: c_int = @intCast(@offsetOf(ws2_32.sockaddr.un, "path") + address.path.len + 1);
-    if (connect(handle, &name, len) != 0) return switch (WSAGetLastError()) {
+    if (connect(handle, &name, len) != 0) return switch (winsock.lastError()) {
         10061 => error.ConnectionRefused, // WSAECONNREFUSED
         10050 => error.FileNotFound, // WSAENETDOWN
         10013 => error.AccessDenied, // WSAEACCES
