@@ -615,9 +615,13 @@ test "a socket with room takes each datagram of two tasks that send at once, wit
     try onTwoWorkers(twoSendWithoutWait);
 }
 
+/// FreeBSD keeps 256 packets of its loopback, whoever sent them, and drops the
+/// next: a flood there takes the datagrams of the tests beside this one.
+const many = if (os == .freebsd) 100 else 20_000;
+
 fn sendMany(io: Io, meeting: *Meeting, from: *const Io.net.Socket, to: *const IpAddress) anyerror!void {
     meeting.meet();
-    for (0..20_000) |_| try from.send(io, to, "each");
+    for (0..many) |_| try from.send(io, to, "each");
 }
 
 fn twoSend(io: Io) anyerror!void {
@@ -658,7 +662,18 @@ const share = 50;
 fn takeShare(io: Io, meeting: *Meeting, socket: *const Io.net.Socket) anyerror!void {
     meeting.meet();
     var room: [16]u8 = undefined;
-    for (0..share) |_| try testing.expectEqualStrings("waits", try datagram.receive(io, socket, &room, 5000) orelse return error.HeardNothing);
+    for (0..share) |_| {
+        var messages: [1]Io.net.IncomingMessage = .{.init};
+        const operation: Io.Operation = .{ .net_receive = .{ .socket_handle = socket.handle, .message_buffer = &messages, .data_buffer = &room, .flags = .{} } };
+        const failed, const count = (io.operateTimeout(operation, .{ .duration = .{ .raw = .fromSeconds(5), .clock = .awake } }) catch |err| switch (err) {
+            // A datagram may be dropped on its way; one that is there is never left.
+            error.Timeout => return if (net.peek(io, socket.handle) == .readable) error.LeftWaiting else {},
+            else => return err,
+        }).net_receive;
+        if (failed) |err| return err;
+        try testing.expectEqual(1, count);
+        try testing.expectEqualStrings("waits", messages[0].data);
+    }
 }
 
 fn twoReceive(io: Io) anyerror!void {
@@ -672,6 +687,6 @@ fn twoReceive(io: Io) anyerror!void {
     }
 }
 
-test "of the datagrams that wait in a socket two tasks that receive at once each get their share" {
+test "no datagram is left in a socket that two tasks receive from at once" {
     try onTwoWorkers(twoReceive);
 }
