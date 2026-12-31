@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- On Darwin a runtime puts a socket in non-blocking mode before its first receive too, as it did before a send: a program that hands the descriptor on puts it back itself.
+
+### Fixed
+
+- On Darwin a socket that tasks on several threads use at once takes and gives each datagram while it has room or something to read: a send without a wait goes, and a send or a receive that waits ends. `net.UnixDatagrams.send` says `WouldBlock` for the other socket's full queue alone.
+
 ## [0.13.1] - 2026-12-31
 
 ### Added

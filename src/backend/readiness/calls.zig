@@ -4,8 +4,8 @@
 //! the same call, so a program sees the same errors on either `Io`.
 //!
 //! Sockets are read and written with `MSG_DONTWAIT`, whatever their mode,
-//! except where a send ignores it (Darwin, `socket.send_honors_dontwait`):
-//! the backend puts a socket there in non-blocking mode before it writes.
+//! except on Darwin (`socket.called_by_mode`): the backend puts a socket
+//! there in non-blocking mode before it calls it.
 //! Other descriptors are called only once they are ready, in their own
 //! mode: one read takes what is there (`readReady`), and one write is kept
 //! within the room the kernel counted for it (`counts_room`), or else within
@@ -28,6 +28,10 @@ const sys_poll = @import("../../sys/poll.zig");
 const sys_socket = @import("../../sys/socket.zig");
 
 const Direction = @import("records.zig").Direction;
+
+/// What a socket's call is passed so that it does not wait: nothing where
+/// the socket's mode says it.
+const dont_wait: u32 = if (sys_socket.called_by_mode) 0 else posix.MSG.DONTWAIT;
 const How = @import("Waiter.zig").How;
 
 const bug = Threaded.errnoBug;
@@ -79,7 +83,7 @@ pub fn howOf(operation: Io.Operation) How {
 }
 
 /// `operation` made now. Null when it would wait: a socket's call, which
-/// passes `MSG_DONTWAIT`, or a read of a file in blocking mode that has
+/// never does (`dont_wait`), or a read of a file in blocking mode that has
 /// nothing (`readReady`); a file in non-blocking mode reports `WouldBlock`,
 /// as std's own `Io` does. `room`: the most a write to a descriptor in
 /// blocking mode moves (`atomic_write` where nothing counted its room).
@@ -266,13 +270,13 @@ fn netRead(r: Io.Operation.NetRead) ?Io.Operation.NetRead.Error!net.Stream.ReadR
         count = 1;
     }
     var msg: posix.msghdr = .{ .name = null, .namelen = 0, .iov = &iovecs, .iovlen = @intCast(count), .control = if (r.control.len == 0) null else r.control.ptr, .controllen = @intCast(r.control.len), .flags = 0 };
-    const flags: u32 = posix.MSG.DONTWAIT | close_on_exec;
+    const flags: u32 = dont_wait | close_on_exec;
     // One buffer and no control messages: `recv`, which costs less than
     // `recvmsg` (~7% on Darwin for a 64-byte message).
     const simple = count == 1 and r.control.len == 0;
     while (true) {
         const rc = if (simple)
-            posix.system.recvfrom(r.socket_handle, iovecs[0].base, iovecs[0].len, posix.MSG.DONTWAIT, null, null)
+            posix.system.recvfrom(r.socket_handle, iovecs[0].base, iovecs[0].len, dont_wait, null, null)
         else
             posix.system.recvmsg(r.socket_handle, &msg, flags);
         return switch (posix.errno(rc)) {
@@ -305,9 +309,9 @@ fn netWrite(w: Io.Operation.NetWrite) ?Io.Operation.NetWrite.Error!usize {
     const simple = count == 1 and w.control.len == 0;
     while (true) {
         const rc = if (simple)
-            posix.system.sendto(w.socket_handle, iovecs[0].base, iovecs[0].len, posix.MSG.DONTWAIT | posix.MSG.NOSIGNAL, null, 0)
+            posix.system.sendto(w.socket_handle, iovecs[0].base, iovecs[0].len, dont_wait | posix.MSG.NOSIGNAL, null, 0)
         else
-            posix.system.sendmsg(w.socket_handle, &msg, posix.MSG.DONTWAIT | posix.MSG.NOSIGNAL);
+            posix.system.sendmsg(w.socket_handle, &msg, dont_wait | posix.MSG.NOSIGNAL);
         return switch (posix.errno(rc)) {
             .SUCCESS => @as(usize, @intCast(rc)),
             .INTR => continue,
@@ -356,7 +360,7 @@ fn netReceive(r: Io.Operation.NetReceive) ?struct { ?net.Socket.ReceiveError, us
     const message = &r.message_buffer[0];
     var msg: posix.msghdr = .{ .name = &storage.any, .namelen = @sizeOf(Threaded.PosixAddress), .iov = (&iov)[0..1], .iovlen = 1, .control = message.control.ptr, .controllen = @intCast(message.control.len), .flags = 0 };
     while (true) {
-        const rc = posix.system.recvmsg(r.socket_handle, &msg, receiveFlags(r.flags) | posix.MSG.DONTWAIT);
+        const rc = posix.system.recvmsg(r.socket_handle, &msg, receiveFlags(r.flags) | dont_wait);
         switch (posix.errno(rc)) {
             .SUCCESS => {
                 datagram.fill(message, r.data_buffer, @intCast(rc), &storage, msg.controllen, msg.flags);
@@ -392,7 +396,7 @@ fn sendFlags(flags: net.SendFlags) u32 {
         @as(u32, if (flags.eor) posix.MSG.EOR else 0) |
         @as(u32, if (flags.oob) posix.MSG.OOB else 0) |
         @as(u32, if (@hasDecl(posix.MSG, "FASTOPEN") and flags.fastopen) posix.MSG.FASTOPEN else 0) |
-        posix.MSG.NOSIGNAL | posix.MSG.DONTWAIT;
+        posix.MSG.NOSIGNAL | dont_wait;
 }
 
 /// As many messages as the socket takes now; null when it takes none.
@@ -634,8 +638,8 @@ pub fn makeNonblocking(fd: posix.fd_t) error{Unexpected}!bool {
 }
 
 /// Puts `fd` back in blocking mode; a descriptor that refuses stays as it
-/// is, which reactor's own calls never mind (they pass `MSG_DONTWAIT`), and
-/// the error says so to the caller that asked for blocking mode.
+/// is, which reactor's own calls never mind, and the error says so to the
+/// caller that asked for blocking mode.
 pub fn makeBlocking(fd: posix.fd_t) error{Unexpected}!void {
     const flags = try statusFlags(fd);
     try setStatusFlags(fd, flags & ~nonblock_flag);

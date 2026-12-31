@@ -196,7 +196,12 @@ A deadline is the wheel's timer and a cancel of the operation, except for
 a linked timeout is two more entries and a kernel timer to save a cancel that
 most operations never need.
 
-Sockets are called with `MSG_DONTWAIT`, which a send on Darwin ignores while the socket is in blocking mode: there the backend puts a socket in non-blocking mode before it writes to it (`socket.send_honors_dontwait`), where elsewhere every socket keeps the mode it was opened in.
+Sockets are called with `MSG_DONTWAIT`, and every socket keeps the mode it was
+opened in, except on Darwin. A send there waits for room under that flag, and a
+send or a receive made under it while another thread is in one on the same
+socket answers `EAGAIN` with room or bytes there, which no event follows. So
+the backend puts a socket in non-blocking mode before it first calls it, and
+passes no flag (`socket.called_by_mode`).
 
 A pipe or a terminal opened in blocking mode has no such flag, and one readiness
 event wakes the loop of every processor with a read on it. On Linux the read

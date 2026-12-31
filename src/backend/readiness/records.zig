@@ -128,8 +128,8 @@ pub fn Records(comptime Waiter: type) type {
             /// `ready`. Kept until the descriptor is replaced.
             urgent: bool = false,
             /// The backend switched the descriptor to non-blocking mode: a
-            /// listening socket, and where a send ignores `MSG_DONTWAIT`
-            /// (`socket.send_honors_dontwait`) a socket that is written.
+            /// listening socket, and where a socket's calls go by its mode
+            /// (`socket.called_by_mode`) each socket that is called.
             nonblocking: bool = false,
             /// Events in a row that found nobody waiting: at two the record
             /// lets go of the descriptor, which is waited on elsewhere now.

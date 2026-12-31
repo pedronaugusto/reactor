@@ -268,7 +268,7 @@ pub fn Readiness(comptime Poller: type) type {
                 .io => |operation| {
                     const fd, const direction = calls.subject(operation);
                     const how = calls.howOf(operation);
-                    try self.nonblockingToSend(operation, fd);
+                    try self.nonblockingToCall(operation, fd);
                     if (self.now(operation, fd, direction, how)) |result| {
                         o.result = .{ .io = result };
                         return true;
@@ -407,16 +407,16 @@ pub fn Readiness(comptime Poller: type) type {
             return drained;
         }
 
-        /// A socket about to be written is in non-blocking mode where its
-        /// send would otherwise wait for room (`socket.send_honors_dontwait`),
-        /// once for the record. A socket that cannot be recorded or switched
-        /// fails the submission: in blocking mode its send could hold the
-        /// loop's thread until the peer reads, which on a loop whose reader
-        /// is another of its tasks is forever.
-        fn nonblockingToSend(self: *Self, operation: Io.Operation, fd: posix.fd_t) SubmitError!void {
-            if (comptime socket.send_honors_dontwait) return;
+        /// A socket about to be called is in non-blocking mode where its
+        /// calls go by that (`socket.called_by_mode`), once for the record. A
+        /// socket that cannot be recorded or switched fails the submission:
+        /// in blocking mode its call could hold the loop's thread until the
+        /// peer acts, which on a loop whose peer is another of its tasks is
+        /// forever.
+        fn nonblockingToCall(self: *Self, operation: Io.Operation, fd: posix.fd_t) SubmitError!void {
+            if (comptime !socket.called_by_mode) return;
             switch (operation) {
-                .net_write, .net_send => {},
+                .net_read, .net_receive, .net_write, .net_send => {},
                 else => return,
             }
             const index = try self.recordFor(fd, .call);
@@ -512,7 +512,7 @@ pub fn Readiness(comptime Poller: type) type {
         pub fn submitPending(self: *Self, token: pending.Token, operation: Io.Operation) SubmitError!void {
             const fd, const direction = calls.subject(operation);
             const how = calls.howOf(operation);
-            try self.nonblockingToSend(operation, fd);
+            try self.nonblockingToCall(operation, fd);
             const w = self.takeEntry() orelse return error.SystemResources;
             const e = Entry.of(w);
             e.* = .{ .token = token };

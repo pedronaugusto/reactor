@@ -565,3 +565,83 @@ fn endsAWait(io: Io) anyerror!void {
 test "a receive with room for control data and for several ends by a cancel, a datagram, and its socket's close" {
     try backends.onRuntimes(endsAWait);
 }
+
+/// Runs `check` on a runtime of two workers, where two tasks are in one socket's calls at the same time.
+fn onTwoWorkers(comptime check: fn (Io) anyerror!void) !void {
+    var runtime: reactor.Runtime = undefined;
+    try runtime.init(testing.allocator, .{ .workers = 2, .max_tasks = 16, .offload = .none });
+    defer runtime.deinit();
+    var task = try runtime.io().concurrent(check, .{runtime.io()});
+    try task.await(runtime.io());
+}
+
+fn sendWithoutWait(io: Io, from: *const Io.net.Socket, to: *const IpAddress) anyerror!void {
+    for (0..20_000) |_| {
+        var messages: [1]Io.net.OutgoingMessage = .{.{ .address = to, .data_ptr = "now", .data_len = 3 }};
+        const sent = try io.operateTimeout(.{ .net_send = .{ .socket_handle = from.handle, .messages = &messages, .flags = .{} } }, .{ .duration = .{ .raw = .zero, .clock = .awake } });
+        try testing.expectEqual(.{ null, 1 }, sent.net_send);
+    }
+}
+
+fn twoSendWithoutWait(io: Io) anyerror!void {
+    var heard = try net.bindDatagrams(io, &loopback4, .{});
+    defer heard.socket.deinit(io);
+    var shared = try net.bindDatagrams(io, &loopback4, .{});
+    defer shared.socket.deinit(io);
+    const to = &heard.socket.borrow().address;
+    var other = try io.concurrent(sendWithoutWait, .{ io, shared.socket.borrow(), to });
+    defer other.cancel(io) catch {};
+    try sendWithoutWait(io, shared.socket.borrow(), to);
+    try other.await(io);
+}
+
+test "a socket with room takes each datagram of two tasks that send at once, without a wait" {
+    // Elsewhere a datagram on its way to the other socket still takes room of the sender's.
+    if (!os.isDarwin()) return error.SkipZigTest;
+    try onTwoWorkers(twoSendWithoutWait);
+}
+
+fn sendMany(io: Io, from: *const Io.net.Socket, to: *const IpAddress) anyerror!void {
+    for (0..20_000) |_| try from.send(io, to, "each");
+}
+
+fn twoSend(io: Io) anyerror!void {
+    var heard = try net.bindDatagrams(io, &loopback4, .{});
+    defer heard.socket.deinit(io);
+    var shared = try net.bindDatagrams(io, &loopback4, .{});
+    defer shared.socket.deinit(io);
+    const to = &heard.socket.borrow().address;
+    var other = try io.concurrent(sendMany, .{ io, shared.socket.borrow(), to });
+    defer other.cancel(io) catch {};
+    try sendMany(io, shared.socket.borrow(), to);
+    try other.await(io);
+}
+
+test "two tasks that send on one socket at once both end" {
+    try onTwoWorkers(twoSend);
+}
+
+const share = 50;
+
+fn takeShare(io: Io, socket: *const Io.net.Socket) anyerror!void {
+    var room: [16]u8 = undefined;
+    for (0..share) |_| try testing.expectEqualStrings("waits", try datagram.receive(io, socket, &room, 5000) orelse return error.HeardNothing);
+}
+
+fn twoReceive(io: Io) anyerror!void {
+    for (0..200) |_| {
+        var from = try net.bindDatagrams(io, &loopback4, .{});
+        defer from.socket.deinit(io);
+        var shared = try net.bindDatagrams(io, &loopback4, .{});
+        defer shared.socket.deinit(io);
+        for (0..2 * share) |_| try from.socket.borrow().send(io, &shared.socket.borrow().address, "waits");
+        var other = try io.concurrent(takeShare, .{ io, shared.socket.borrow() });
+        defer other.cancel(io) catch {};
+        try takeShare(io, shared.socket.borrow());
+        try other.await(io);
+    }
+}
+
+test "of the datagrams that wait in a socket two tasks that receive at once each get their share" {
+    try onTwoWorkers(twoReceive);
+}
