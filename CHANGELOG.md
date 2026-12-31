@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-31
+
 ### Added
 
 - `net.bindDatagrams`: a datagram socket asked before its bind for the ECN mark of each datagram (`marks`), several datagrams joined into one read (`coalesced`: GRO on Linux, URO on Windows), nothing fragmented (`unfragmented`), the address and interface each datagram came to (`local_address`) and when it came (`time`). `Datagrams.took` says which of them the system took, a refused one failing nothing, and how many datagrams one send may be cut into (`segments`: GSO, USO).
@@ -20,6 +22,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - On Linux a receive given several messages and 65,535 bytes of buffer for each takes all the datagrams that wait in one call, at most 64 (`Socket.receiveManyTimeout`, a `net_receive`).
 - A datagram whose control data the system refuses, a segment size it cannot do for one, is `MessageOversize` on io_uring, epoll and kqueue, where a Debug build stopped and others said `Unexpected`.
 - The doc of `allow_broadcast` in the options of `net.bind` says what a broadcast without it gets: `AccessDenied`, except that Windows sends one without control data.
+- Pins preflight 0.27.3.
 
 ### Fixed
 

@@ -1,6 +1,6 @@
 .{
     .name = .reactor,
-    .version = "0.13.0",
+    .version = "0.13.1",
     .minimum_zig_version = "0.17.1",
     .fingerprint = 0x3cf52171583e3432,
     .paths = .{ "build.zig", "build.zig.zon", "src", "docs", "README.md", "CHANGELOG.md", "LICENSE" },
@@ -28,8 +28,8 @@
     },
     .tools = .{
         .preflight = .{
-            .url = "git+https://github.com/pedronaugusto/preflight?ref=v0.27.1#f137bc487c92033e92ae3cfcbc48b33df5b81e86",
-            .hash = "preflight-0.27.1-LX1ZwhTbSgA7XURqZEEbqXlBcubjLkqYPHHtNZ3mFO3d",
+            .url = "git+https://github.com/pedronaugusto/preflight?ref=v0.27.3#2a2ea521caee79aca62598e73f0bdd8c28af015b",
+            .hash = "preflight-0.27.3-LX1ZwlhGSwCsa1TtpI-hIB6CO2oGaQBAsbKIGbI01J1e",
         },
     },
 }
