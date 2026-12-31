@@ -121,7 +121,8 @@ pub const control = struct {
     pub const local6: ?Kind = kind(ip6_level, .{ .linux = 50, .apple = 46, .freebsd = 46, .netbsd = 46, .openbsd = 46, .windows = 19 });
     /// When the system had the datagram (`DatagramOptions.time`). On Linux
     /// a `timespec` and on Apple's systems and the BSDs a `timeval`, both of
-    /// the wall clock; on Windows a `u64`, the performance counter's ticks.
+    /// the wall clock; on Windows a `u64`, the performance counter's ticks,
+    /// 0 for a datagram no adapter brought, as over loopback.
     pub const time: ?Kind = kind(socket_level, .{ .linux = linux_time, .apple = 2, .freebsd = 2, .netbsd = 8, .openbsd = 4, .windows = 0x300A });
 };
 
