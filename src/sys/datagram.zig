@@ -93,9 +93,12 @@ pub const control = struct {
     /// An IPv6 datagram's. A C int.
     pub const received_mark6: ?Kind = kind(ip6_level, .{ .linux = 67, .apple = 36, .freebsd = 61, .netbsd = 61, .openbsd = 61, .windows = 50 });
     /// The traffic class an IPv4 datagram is sent with. A C int, on FreeBSD
-    /// one byte; on Windows the ECN mark alone.
+    /// one byte; on Windows the ECN mark alone, which may say that the
+    /// sender knows ECN (1, 2) and not that the path is full: Windows refuses
+    /// a 3 (`MessageOversize`).
     pub const mark4: ?Kind = kind(ip4_level, .{ .linux = 1, .apple = 3, .freebsd = 3, .windows = 50 });
-    /// The one an IPv6 datagram is sent with. A C int; on Windows the mark.
+    /// The one an IPv6 datagram is sent with. A C int; on Windows the mark,
+    /// as `mark4`.
     pub const mark6: ?Kind = kind(ip6_level, .{ .linux = 67, .apple = 36, .freebsd = 61, .netbsd = 61, .openbsd = 61, .windows = 50 });
     /// How long each datagram was of those one read joined, the last maybe
     /// shorter (`DatagramOptions.coalesced`). A C int. A datagram that came

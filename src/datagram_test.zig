@@ -204,9 +204,10 @@ fn marksOneSend(io: Io) anyerror!void {
         defer hears.socket.deinit(io);
         var speaks = try bindLoopback(io, address, .{}) orelse return;
         defer speaks.socket.deinit(io);
-        inline for (.{ sendOne, sendOneInBatch }, [_]u8{ 1, 3 }) |sendBy, mark| {
+        inline for (.{ sendOne, sendOneInBatch }, [_]u8{ 1, 2 }) |sendBy, mark| {
             var mark_room: [64]u8 align(8) = undefined;
             var out: Io.net.OutgoingMessage = .{ .address = &hears.socket.borrow().address, .data_ptr = "mark", .data_len = 4, .control = try marked(&mark_room, address, mark) };
+            errdefer std.debug.print("mark {d} to {f}\n", .{ mark, hears.socket.borrow().address });
             try sendBy(io, speaks.socket.borrow(), &out);
             var buffer: [16]u8 = undefined;
             var control_room: [128]u8 align(8) = undefined;

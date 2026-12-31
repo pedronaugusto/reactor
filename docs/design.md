@@ -450,7 +450,8 @@ must be able to send more than the kernel believes in.
 **`net.control` is the numbers**: the level and type of each control message, null where the system has none, with the
 layout of its payload in its doc. They differ more than they look. Linux gives a received mark the type of the option
 that sets one, Apple and FreeBSD the type of the option that asks for it; IPv4's mark is received as one byte and
-IPv6's as a C int; a time is a `timespec`, a `timeval` or a counter.
+IPv6's as a C int; a time is a `timespec`, a `timeval` or a counter. Windows lets a program send the marks of a sender
+that knows ECN (1 and 2) and refuses a 3, which is a router's to set.
 
 **Sending one buffer as many datagrams is a send with a control message** (`net.control.segment`), so it needs no call
 of its own, and a batch, a deadline and `sendMany` work with it. A send whose control data the system refuses with
