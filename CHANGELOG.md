@@ -6,9 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-31
+
+### Added
+
+- `net.hasSystemSockets(io)`: whether an `Io`'s sockets are the system's own, so that a program may set on their handles what `Io` has no option for. Not so under `reactor.testing`.
+
 ### Changed
 
-- On Darwin a runtime puts a socket in non-blocking mode before its first receive too, as it did before a send: a program that hands the descriptor on puts it back itself.
 - On Darwin and the BSDs a runtime puts a socket in non-blocking mode before its first send or receive, and one it connects stays so; on Darwin it did before a send. A program that hands the descriptor on puts it back itself.
 - Developed on preflight 0.28.0.
 

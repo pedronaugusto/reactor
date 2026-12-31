@@ -57,6 +57,15 @@ pub fn of(io: Io) ?System {
     return .{ .door_key = .{} };
 }
 
+/// Whether the sockets of `io` are the system's own, so that a program may ask
+/// the system itself for what `Io` has no option for, on their handles. Not so
+/// under `reactor.testing`, whose handles are a test's or a simulation's numbers:
+/// to the system they are nothing, or another file. Any other `Io`'s are taken
+/// to be the system's, as reactor's own calls take them.
+pub fn hasSystemSockets(io: Io) bool {
+    return of(io) != null;
+}
+
 /// Thrown by a test that runs reactor under a hooked `Io`: a raw call
 /// reached then stops the run, named. One switch for every raw call of
 /// reactor's (`sys/raw.zig`), the waits' as the networking's.

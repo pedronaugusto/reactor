@@ -55,6 +55,9 @@ pub const KeepaliveCount = options_file.KeepaliveCount;
 pub const OptionsError = options_file.Error;
 pub const setOptions = options_file.setOptions;
 
+/// Whether an `Io`'s sockets are the system's, or a test's.
+pub const hasSystemSockets = @import("net/system.zig").hasSystemSockets;
+
 /// A look at a socket that neither waits nor takes anything (`peek`), and
 /// what it finds.
 pub const Peek = @import("net/peek.zig").Peek;

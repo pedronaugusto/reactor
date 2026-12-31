@@ -324,6 +324,8 @@ test "a readUnix that is the Io's own read gives up when its time ends, not befo
     var layer: Hooked = .init(hasty.io(), .{ .hook = &hook });
     try givesUpInTime(layer.io());
     try testing.expect(hasty.state.waits > 0);
+    try testing.expect(!net.hasSystemSockets(layer.io()));
+    try testing.expect(net.hasSystemSockets(hasty.io()));
 }
 
 /// A Unix listener, and connections to it whose other end says nothing.
