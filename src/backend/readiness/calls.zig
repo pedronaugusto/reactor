@@ -4,7 +4,7 @@
 //! the same call, so a program sees the same errors on either `Io`.
 //!
 //! Sockets are read and written with `MSG_DONTWAIT`, whatever their mode,
-//! except on Darwin (`socket.called_by_mode`): the backend puts a socket
+//! except on Darwin and the BSDs (`socket.called_by_mode`): the backend puts a socket
 //! there in non-blocking mode before it calls it.
 //! Other descriptors are called only once they are ready, in their own
 //! mode: one read takes what is there (`readReady`), and one write is kept

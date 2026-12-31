@@ -208,7 +208,8 @@ Benchmarks are code in `bench/`; measurements are maintained separately.
   monitor thread hands the processor to a spare thread, so they go on, under
   `stealing` and `per_core` alike, and the task rejoins a processor at its
   next call into the runtime. No signals: a task is never preempted. A
-  listening socket reactor accepts on is put in non-blocking mode.
+  listening socket reactor accepts on is put in non-blocking mode, and on
+  macOS and the BSDs each socket it calls.
 - **std's cancellation exactly.** A cancel lands at the next cancelation point;
   an operation the kernel finished first keeps its result. `operateTimeout` and
   `Batch.awaitConcurrent` never return while the kernel still holds a buffer.

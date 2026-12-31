@@ -9,6 +9,7 @@ const shakedown = @import("shakedown");
 const testing = std.testing;
 const Io = std.Io;
 
+const Meeting = @import("testing/Meeting.zig");
 const reactor = @import("reactor.zig");
 const net = reactor.net;
 const misses_end = @import("ext/net/unix.zig").misses_end;
@@ -533,6 +534,77 @@ fn endedBothWays(io: Io, pair: [2]Io.net.Stream, last: bool, by_reset: bool) !vo
     if (by_reset) return net.reset(io, mine.socket);
     net.abort(io, mine.socket.handle);
     mine.close(io);
+}
+
+/// A task that reads its share of the bytes that wait in a connection, one a call.
+const Share = struct {
+    stream: Io.net.Stream,
+    meeting: *Meeting,
+    ended: Io.Event = .unset,
+    result: Io.Reader.Error!void = {},
+
+    const bytes = 50;
+
+    fn run(s: *Share, io: Io) void {
+        s.meeting.meet();
+        s.result = s.take(io);
+        s.ended.set(io);
+    }
+
+    fn take(s: *Share, io: Io) Io.Reader.Error!void {
+        var reader = s.stream.reader(io, &.{});
+        var byte: [1]u8 = undefined;
+        for (0..bytes) |_| try reader.interface.readSliceAll(&byte);
+    }
+};
+
+fn eachTakesItsShare(io: Io, pair: [2]Io.net.Stream) !void {
+    defer for (pair) |stream| stream.close(io);
+    var writer = pair[1].writer(io, &.{});
+    try writer.interface.writeAll(&@as([2 * Share.bytes]u8, @splat('b')));
+    var meeting: Meeting = .{};
+    var shares: [2]Share = @splat(.{ .stream = pair[0], .meeting = &meeting });
+    var one = try io.concurrent(Share.run, .{ &shares[0], io });
+    defer one.cancel(io);
+    var other = io.concurrent(Share.run, .{ &shares[1], io }) catch |err| {
+        meeting.meet(); // the first goes on
+        return err;
+    };
+    defer other.cancel(io);
+    for (&shares) |*share| {
+        share.ended.waitTimeout(io, ms(10_000)) catch |err| return switch (err) {
+            error.Timeout => error.BytesLeftReadWaiting,
+            else => |e| e,
+        };
+        try share.result;
+    }
+}
+
+test "of the bytes that wait in a connection two tasks that read at once each get their share, on TCP and on a Unix socket, on each backend" {
+    if (!Io.net.has_unix_sockets or !@import("Scheduler.zig").supported) return error.SkipZigTest;
+    var ran: usize = 0;
+    for (std.enums.values(@import("Loop.zig").Backend)) |backend| {
+        if (backend == .auto) continue; // one of the others
+        errdefer std.debug.print("on {t}\n", .{backend});
+        var r: reactor.Runtime = undefined;
+        r.init(testing.allocator, .{ .backend = backend, .workers = 3, .max_tasks = 64, .stack_size = .fromRaw(256 << 10) }) catch |err| switch (err) {
+            error.BackendUnavailable => continue,
+            else => |e| return e,
+        };
+        defer r.deinit();
+        const io = r.io();
+        var listener = try (try Io.net.IpAddress.parse("127.0.0.1", 0)).listen(io, .{});
+        defer listener.deinit(io);
+        var pairs: Pairs = undefined;
+        try pairs.open(io);
+        defer pairs.close(io);
+        for (0..200) |round| {
+            errdefer std.debug.print("round {d}\n", .{round});
+            try eachTakesItsShare(io, if (round % 2 == 0) try pairs.next(io) else try tcpPair(io, &listener));
+        }
+        ran += 1;
+    }
+    if (ran == 0) return error.SkipZigTest;
 }
 
 fn endsBothWays(io: Io) !void {

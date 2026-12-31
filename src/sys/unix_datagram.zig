@@ -106,8 +106,8 @@ pub fn send(handle: Handle, to: *const net.UnixAddress, data: []const u8, contro
         .controllen = @intCast(control.len),
         .flags = 0,
     };
-    // Darwin refuses a full queue at once whatever the flags, and under
-    // `MSG_DONTWAIT` also a send made while another thread's is on its way.
+    // Darwin and the BSDs refuse a full queue at once whatever the flags, and
+    // under `MSG_DONTWAIT` also a send made while another thread's is on its way.
     const dont_wait: u32 = if (socket.called_by_mode) 0 else posix.MSG.DONTWAIT;
     while (true) switch (posix.errno(posix.system.sendmsg(handle, &msg, dont_wait | message.no_signal))) {
         .SUCCESS => return,

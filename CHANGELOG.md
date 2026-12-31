@@ -9,10 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - On Darwin a runtime puts a socket in non-blocking mode before its first receive too, as it did before a send: a program that hands the descriptor on puts it back itself.
+- On Darwin and the BSDs a runtime puts a socket in non-blocking mode before its first send or receive, and one it connects stays so; on Darwin it did before a send. A program that hands the descriptor on puts it back itself.
+- Developed on preflight 0.28.0.
 
 ### Fixed
 
-- On Darwin a socket that tasks on several threads use at once takes and gives each datagram while it has room or something to read: a send without a wait goes, and a send or a receive that waits ends. `net.UnixDatagrams.send` says `WouldBlock` for the other socket's full queue alone.
+- On Darwin and the BSDs a socket that tasks on several threads use at once takes and gives each datagram while it has room or something to read: a send without a wait goes, and a send or a receive that waits ends. `net.abort` ends a read that begins to wait at that moment. `net.UnixDatagrams.send` says `WouldBlock` for the other socket's full queue alone.
 - On Windows the first two calls on a new handle may be made by two threads at the same moment; the second was `SystemResources` or `Unexpected` at times.
 
 ## [0.13.1] - 2026-12-31

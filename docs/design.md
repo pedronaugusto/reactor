@@ -197,10 +197,10 @@ a linked timeout is two more entries and a kernel timer to save a cancel that
 most operations never need.
 
 Sockets are called with `MSG_DONTWAIT`, and every socket keeps the mode it was
-opened in, except on Darwin. A send there waits for room under that flag, and a
-send or a receive made under it while another thread is in one on the same
-socket answers `EAGAIN` with room or bytes there, which no event follows. So
-the backend puts a socket in non-blocking mode before it first calls it, and
+opened in, except on Darwin and the BSDs. A send or a receive made there under
+that flag while another thread is in a call on the same socket, a shutdown too,
+answers `EAGAIN` with room, bytes or the end there, which no event follows; and
+Darwin's send waits for room under it. So the backend puts a socket in non-blocking mode before it first calls it, and
 passes no flag (`socket.called_by_mode`).
 
 A pipe or a terminal opened in blocking mode has no such flag, and one readiness

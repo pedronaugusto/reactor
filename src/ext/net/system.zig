@@ -176,8 +176,9 @@ fn Return(comptime c: Call) type {
 pub const SocketStart = sys_socket.Start;
 /// Whether a path fits a Unix socket's address here.
 pub const unixPathFits = sys_socket.unixPathFits;
-/// Whether a send here takes `MSG_DONTWAIT`.
-pub const send_honors_dontwait = sys_socket.send_honors_dontwait;
+/// Whether a readiness loop goes by a socket's mode, and leaves one it
+/// connected in non-blocking mode.
+pub const called_by_mode = sys_socket.called_by_mode;
 /// What a look at a socket found (`socket_peek`).
 pub const Look = sys_socket.Look;
 /// Whether the C library's lookup is here.

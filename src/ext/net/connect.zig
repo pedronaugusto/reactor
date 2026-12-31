@@ -228,9 +228,9 @@ fn made(io: Io, address: *const net.IpAddress, options: Options) Error!Connected
                 break :narrow error.Unexpected;
             },
         };
-        // Where a send ignores `MSG_DONTWAIT` (Darwin) a readiness loop
-        // writes only to sockets in non-blocking mode: it stays so.
-        if (start == .nonblocking and system.send_honors_dontwait) try sys.call(.socket_set_blocking, .{socket.handle});
+        // Where a readiness loop goes by a socket's mode (Darwin, the BSDs)
+        // it stays non-blocking.
+        if (start == .nonblocking and !system.called_by_mode) try sys.call(.socket_set_blocking, .{socket.handle});
         return .{ .stream = .init(.{ .socket = .{ .handle = socket.handle, .address = try sys.call(.dial_local, .{ io, socket.handle }) } }) };
     }
     if (builtin.target.os.tag == .windows) {

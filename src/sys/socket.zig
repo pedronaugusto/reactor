@@ -43,18 +43,18 @@ const nonblock_flag: usize = 1 << @bitOffsetOf(posix.O, "NONBLOCK");
 /// anyway (its receives do not): a stream write larger than the free room in
 /// the send buffer then holds the calling thread until the peer has read,
 /// which on a loop whose reader is another task of that thread is forever.
-/// Where this is false a readiness loop calls only sockets in non-blocking
-/// mode (`called_by_mode`), and a socket it connects stays in it.
 pub const send_honors_dontwait = !builtin.target.os.tag.isDarwin();
 
 /// Whether a readiness loop puts each socket it calls in non-blocking mode
-/// and passes no `MSG_DONTWAIT`. Darwin's sends wait for room under the flag,
-/// and its sends and receives answer `EAGAIN` under it while another thread
-/// is in such a call on the same socket, with room or bytes there: no event
+/// and passes no `MSG_DONTWAIT`: on Darwin and the BSDs. Under the flag their
+/// sends and receives answer `EAGAIN` while another thread is in a call on the
+/// same socket, with room, bytes or the end there: a send, a receive, or a
+/// shutdown, which first tells the end and then empties the socket. No event
 /// follows that, as nothing changed. In non-blocking mode they wait for the
 /// other call's end alone, and `EAGAIN` says there is no room or nothing to
-/// read.
-pub const called_by_mode = !send_honors_dontwait;
+/// read. A socket the loop connects stays in that mode. Linux's calls wait for
+/// each other under the flag too.
+pub const called_by_mode = builtin.target.os.tag != .linux;
 
 /// A socket of `family`, close-on-exec, and on Darwin and the BSDs one that
 /// never raises `SIGPIPE`, whichever call writes to it: Darwin's sends have

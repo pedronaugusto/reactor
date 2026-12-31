@@ -6,10 +6,10 @@
 const builtin = @import("builtin");
 const std = @import("std");
 const testing = std.testing;
-const aegis = @import("aegis");
 const Io = std.Io;
 const IpAddress = Io.net.IpAddress;
 
+const Meeting = @import("testing/Meeting.zig");
 const reactor = @import("reactor.zig");
 const net = reactor.net;
 const backends = @import("testing/backends.zig");
@@ -575,18 +575,6 @@ fn onTwoWorkers(comptime check: fn (Io) anyerror!void) !void {
     var task = try runtime.io().concurrent(check, .{runtime.io()});
     try task.await(runtime.io());
 }
-
-/// Where two tasks wait for each other, each on its thread, so that what follows overlaps.
-const Meeting = struct {
-    here: aegis.Atomic(Here) = .init(.neither),
-
-    const Here = enum(u8) { neither, one, both };
-
-    fn meet(m: *Meeting) void {
-        if (m.here.cmpxchgStrong(.neither, .one, .acq_rel, .acquire) != null) m.here.store(.both, .release);
-        while (m.here.load(.acquire) != .both) std.atomic.spinLoopHint();
-    }
-};
 
 fn sendWithoutWait(io: Io, meeting: *Meeting, from: *const Io.net.Socket, to: *const IpAddress) anyerror!void {
     meeting.meet();
