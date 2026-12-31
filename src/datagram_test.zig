@@ -576,6 +576,21 @@ fn onTwoWorkers(comptime check: fn (Io) anyerror!void) !void {
     try task.await(runtime.io());
 }
 
+/// Starts `run` twice, on two threads at once, and ends with both.
+fn twice(io: Io, comptime run: anytype, args: anytype) anyerror!void {
+    var meeting: Meeting = .{};
+    const all = .{ io, &meeting } ++ args;
+    var one = try io.concurrent(run, all);
+    defer one.cancel(io) catch {};
+    var other = io.concurrent(run, all) catch |err| {
+        meeting.callOff();
+        return err;
+    };
+    defer other.cancel(io) catch {};
+    try one.await(io);
+    try other.await(io);
+}
+
 fn sendWithoutWait(io: Io, meeting: *Meeting, from: *const Io.net.Socket, to: *const IpAddress) anyerror!void {
     meeting.meet();
     for (0..20_000) |_| {
@@ -591,11 +606,7 @@ fn twoSendWithoutWait(io: Io) anyerror!void {
     var shared = try net.bindDatagrams(io, &loopback4, .{});
     defer shared.socket.deinit(io);
     const to = &heard.socket.borrow().address;
-    var meeting: Meeting = .{};
-    var other = try io.concurrent(sendWithoutWait, .{ io, &meeting, shared.socket.borrow(), to });
-    defer other.cancel(io) catch {};
-    try sendWithoutWait(io, &meeting, shared.socket.borrow(), to);
-    try other.await(io);
+    try twice(io, sendWithoutWait, .{ shared.socket.borrow(), to });
 }
 
 test "a socket with room takes each datagram of two tasks that send at once, without a wait" {
@@ -615,11 +626,7 @@ fn twoSend(io: Io) anyerror!void {
     var shared = try net.bindDatagrams(io, &loopback4, .{});
     defer shared.socket.deinit(io);
     const to = &heard.socket.borrow().address;
-    var meeting: Meeting = .{};
-    var other = try io.concurrent(sendMany, .{ io, &meeting, shared.socket.borrow(), to });
-    defer other.cancel(io) catch {};
-    try sendMany(io, &meeting, shared.socket.borrow(), to);
-    try other.await(io);
+    try twice(io, sendMany, .{ shared.socket.borrow(), to });
 }
 
 test "two tasks that send on one socket at once both end" {
@@ -638,11 +645,7 @@ fn twoSendFirst(io: Io) anyerror!void {
     for (0..500) |_| {
         var shared = try net.bindDatagrams(io, &loopback4, .{});
         defer shared.socket.deinit(io);
-        var meeting: Meeting = .{};
-        var other = try io.concurrent(sendFirst, .{ io, &meeting, shared.socket.borrow(), to });
-        defer other.cancel(io) catch {};
-        try sendFirst(io, &meeting, shared.socket.borrow(), to);
-        try other.await(io);
+        try twice(io, sendFirst, .{ shared.socket.borrow(), to });
     }
 }
 
@@ -665,11 +668,7 @@ fn twoReceive(io: Io) anyerror!void {
         var shared = try net.bindDatagrams(io, &loopback4, .{});
         defer shared.socket.deinit(io);
         for (0..2 * share) |_| try from.socket.borrow().send(io, &shared.socket.borrow().address, "waits");
-        var meeting: Meeting = .{};
-        var other = try io.concurrent(takeShare, .{ io, &meeting, shared.socket.borrow() });
-        defer other.cancel(io) catch {};
-        try takeShare(io, &meeting, shared.socket.borrow());
-        try other.await(io);
+        try twice(io, takeShare, .{shared.socket.borrow()});
     }
 }
 

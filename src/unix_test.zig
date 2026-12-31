@@ -567,7 +567,7 @@ fn eachTakesItsShare(io: Io, pair: [2]Io.net.Stream) !void {
     var one = try io.concurrent(Share.run, .{ &shares[0], io });
     defer one.cancel(io);
     var other = io.concurrent(Share.run, .{ &shares[1], io }) catch |err| {
-        meeting.meet(); // the first goes on
+        meeting.callOff();
         return err;
     };
     defer other.cancel(io);
