@@ -638,6 +638,30 @@ test "two tasks that send on one socket at once both end" {
     try onTwoWorkers(twoSend);
 }
 
+fn sendFirst(io: Io, meeting: *Meeting, from: *const Io.net.Socket, to: *const IpAddress) anyerror!void {
+    meeting.meet();
+    try from.send(io, to, "first");
+}
+
+fn twoSendFirst(io: Io) anyerror!void {
+    var heard = try net.bindDatagrams(io, &loopback4, .{});
+    defer heard.socket.deinit(io);
+    const to = &heard.socket.borrow().address;
+    for (0..500) |_| {
+        var shared = try net.bindDatagrams(io, &loopback4, .{});
+        defer shared.socket.deinit(io);
+        var meeting: Meeting = .{};
+        var other = try io.concurrent(sendFirst, .{ io, &meeting, shared.socket.borrow(), to });
+        defer other.cancel(io) catch {};
+        try sendFirst(io, &meeting, shared.socket.borrow(), to);
+        try other.await(io);
+    }
+}
+
+test "a new socket's first two calls may be made by two tasks at once" {
+    try onTwoWorkers(twoSendFirst);
+}
+
 const share = 50;
 
 fn takeShare(io: Io, meeting: *Meeting, socket: *const Io.net.Socket) anyerror!void {

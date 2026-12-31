@@ -175,7 +175,9 @@ pub fn bind(handle: Handle, port: Handle, key: usize) BindResult {
     var info: CompletionInformation = .{ .port = port, .key = key };
     const result: BindResult = switch (windows.ntdll.NtSetInformationFile(handle, &iosb, &info, @sizeOf(CompletionInformation), .Completion)) {
         .SUCCESS => .bound,
-        .INVALID_PARAMETER => .already,
+        // The second is another thread's binding, made between the two looks the
+        // system takes at the handle.
+        .INVALID_PARAMETER, .PORT_ALREADY_SET => .already,
         else => return .refused,
     };
     var modes: u32 = skip_completion_port_on_success | skip_set_event_on_handle;

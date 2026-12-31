@@ -13,6 +13,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - On Darwin a socket that tasks on several threads use at once takes and gives each datagram while it has room or something to read: a send without a wait goes, and a send or a receive that waits ends. `net.UnixDatagrams.send` says `WouldBlock` for the other socket's full queue alone.
+- On Windows the first two calls on a new handle may be made by two threads at the same moment; the second was `SystemResources` or `Unexpected` at times.
 
 ## [0.13.1] - 2026-12-31
 
