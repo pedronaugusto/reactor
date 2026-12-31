@@ -21,7 +21,9 @@ pub fn onEach(comptime check: fn (std.Io) anyerror!void) !void {
 pub fn onRuntimes(comptime check: fn (std.Io) anyerror!void) !void {
     for (all) |backend| {
         var runtime: reactor.Runtime = undefined;
-        runtime.init(testing.allocator, .{ .max_tasks = 64, .stack_size = .fromRaw(256 << 10), .offload = .none, .backend = backend }) catch |err| switch (err) {
+        // The default stack: on Windows a stack trace, printed where a check
+        // meets an unexpected status, ends the program on a smaller one.
+        runtime.init(testing.allocator, .{ .max_tasks = 64, .offload = .none, .backend = backend }) catch |err| switch (err) {
             error.BackendUnavailable => continue,
             else => return err,
         };

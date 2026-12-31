@@ -19,7 +19,15 @@ pub fn path(tmp: *testing.TmpDir, name: []const u8) ![]u8 {
 }
 
 /// A connected Unix pair, the accepted end first, neither bound to a port.
+/// Made on a thread of std's `Io`, for a caller that is a runtime's task: std
+/// holds each path in buffers of 32 Ki UTF-16 units on Windows, several to a
+/// call, and makes a directory, resolves it and listens here.
 pub fn pair() ![2]net.Stream {
+    var making = try testing.io.concurrent(make, .{});
+    return making.await(testing.io);
+}
+
+fn make() anyerror![2]net.Stream {
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
