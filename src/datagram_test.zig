@@ -156,6 +156,7 @@ fn saysOfItself(io: Io) anyerror!void {
         var messages: [1]Io.net.IncomingMessage = .{.init};
         messages[0].control = &control_room;
         try testing.expectEqual(@as(?usize, 1), try datagram.receiveMany(io, hears.socket.borrow(), &messages, room, 5000));
+        errdefer std.debug.print("heard at {f}, asked for {any}\nfrom {f}, sent from {f}, {any}\ncontrol data {x}\n", .{ hears.socket.borrow().address, hears.took, messages[0].from, speaks.socket.borrow().address, messages[0].flags, messages[0].control });
         try testing.expectEqualStrings("here", messages[0].data);
         try testing.expect(!messages[0].flags.ctrunc);
         try testing.expect(messages[0].from.eql(&speaks.socket.borrow().address));
