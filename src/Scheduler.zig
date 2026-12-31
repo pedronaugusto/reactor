@@ -25,6 +25,7 @@ const RunQueue = run_queue.RunQueue(Task);
 const Inbox = @import("scheduler/inbox.zig").Inbox;
 pub const Monitor = @import("scheduler/Monitor.zig");
 pub const Spares = @import("scheduler/Spares.zig").Of(Processor);
+pub const Threads = @import("scheduler/Threads.zig");
 
 pub const Scheduling = enum { stealing, per_core };
 
@@ -912,6 +913,8 @@ pub const Site = aegis.id.Id(Task, usize);
 const Passes = Monitor.Passes;
 /// A number of tasks held at once.
 const Tasks = aegis.units.Count(Task, u32);
+/// A number of spares started.
+const SparesStarted = aegis.units.Count(Spares, u16);
 /// A number of processors.
 const Processors = aegis.units.Count(Processor, u32);
 /// A number of visits under way.
@@ -1037,6 +1040,10 @@ home_thread: std.Thread.Id,
 monitor: ?*Monitor = null,
 /// Threads waiting for a processor (handoff only).
 spares: Spares = undefined,
+/// What the threads are called, held to and told the host of.
+threads: Threads = .{},
+/// How many spares have started, which numbers them.
+spares_started: aegis.Atomic(SparesStarted) = .init(.fromRaw(0)),
 
 /// The system's own `Io`, for the few waits a thread outside any task
 /// makes on a kernel futex.
@@ -1637,6 +1644,9 @@ fn claim(p: *Processor, word: Lease, owner: *Seat, stage: Stage) bool {
 
 /// The monitor thread's body.
 pub fn watch(s: *Scheduler) void {
+    const thread: Threads.Thread = .{ .kind = .monitor, .number = 1 };
+    s.threads.begin(thread);
+    defer s.threads.end(thread);
     s.monitor.?.run(s);
 }
 
@@ -1644,6 +1654,16 @@ pub fn watch(s: *Scheduler) void {
 /// its scheduler, and waits as a spare whenever the processor is handed
 /// on, until the runtime stops.
 pub fn serveThread(s: *Scheduler, first: ?*Processor) void {
+    const thread: Threads.Thread = if (first) |p|
+        .{ .kind = .worker, .number = p.index }
+    else
+        .{ .kind = .spare, .number = s.spares_started.fetchAddWrapping(.fromRaw(1), .monotonic).raw() + 1 };
+    s.threads.begin(thread);
+    defer s.threads.end(thread);
+    s.serveProcessors(first);
+}
+
+fn serveProcessors(s: *Scheduler, first: ?*Processor) void {
     var fresh = first == null;
     var next = first;
     while (true) {

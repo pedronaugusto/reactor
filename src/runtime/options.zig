@@ -26,6 +26,9 @@ pub const Files = enum {
 
 pub const Offload = Lanes.Config;
 
+/// The names, CPUs and hooks of a runtime's threads.
+pub const Threads = Scheduler.Threads;
+
 pub const StackClass = @import("../scheduler/stacks.zig").Class;
 
 /// The workers a runtime starts when `Options.workers` is null: the logical
@@ -108,6 +111,9 @@ pub const Options = struct {
     /// (workers + 1), so every processor can go to a spare while the thread
     /// that lent it still runs its task.
     spares: ?u16 = null,
+    /// What the runtime's threads are called, the CPUs its workers are held
+    /// to, and what the host does as each starts and ends.
+    threads: Threads = .{},
     /// How long a worker lends its processor, while its task runs its own
     /// code or sits in a blocking call, before the processor is handed to a
     /// spare thread, if it has tasks queued or operations in its loop.

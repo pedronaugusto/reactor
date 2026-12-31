@@ -36,6 +36,7 @@ const assert = aegis.assert.invariant;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const SlotPool = @import("lanes/SlotPool.zig");
+const Cpus = @import("sys/thread.zig").Cpus;
 
 /// Tests only: called by `submit` between the executor refusing a job and
 /// the job finishing as rejected, off every lock, where a test lands a cancel
@@ -76,6 +77,10 @@ pub const Environment = struct {
     argv0: Io.Threaded.Argv0 = .empty,
     /// Maximum admitted calls per lane, including queued and retiring jobs.
     max_jobs: u32 = 2048,
+    /// The CPUs a lane's threads run on where the workers are each held to
+    /// one: a thread begins with those of the thread that makes it, and a
+    /// worker makes a lane's.
+    cpus: ?Cpus = null,
 };
 
 /// One call. Lives in the waiting task's frame until `done` has run and
@@ -229,6 +234,8 @@ pub const State = struct {
 };
 
 mode: std.meta.Tag(Config),
+/// `Environment.cpus`.
+cpus: ?Cpus,
 /// The executors: owned instances, the injected one, or none.
 threaded: [count]Io.Threaded = undefined,
 /// Each owned lane's reserve jobs, awaited at `deinit`.
@@ -266,6 +273,7 @@ pub fn init(l: *Lanes, gpa: Allocator, config: Config, env: Environment) Allocat
     const units: u32 = if (config == .injected) capacity else std.math.maxInt(u32);
     l.* = .{
         .mode = config,
+        .cpus = env.cpus,
         .borrowed = .init(.failing, .{ .async_limit = .nothing, .concurrent_limit = .nothing, .environ = env.environ, .argv0 = env.argv0 }),
         .states = undefined,
         // A closure for each running call, each cancel of one, and each
@@ -637,6 +645,14 @@ pub fn cancel(l: *Lanes, job: *Job) void {
 fn reach(l: *Lanes, lane: Lane, launching: *Launch, threads: u32) bool {
     if (l.mode != .owned or threadsOf(&l.threaded[@backingInt(lane)]) >= threads) return true;
     const index = @backingInt(lane);
+    const held: ?Cpus = if (l.cpus) |*home| held: {
+        const own = Cpus.now();
+        if (own != null) _ = home.hold();
+        break :held own;
+    } else null;
+    defer if (held) |*own| {
+        _ = own.hold();
+    };
     return grow(&l.threaded[index], &l.reserve_groups[index], launching, threads);
 }
 

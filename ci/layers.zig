@@ -34,6 +34,7 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/sys/datagram.zig",
         "src/sys/peer.zig",
         "src/sys/unix_datagram.zig",
+        "src/sys/thread.zig",
     } },
     .{ .name = "time and lanes", .patterns = &.{
         "src/Wheel.zig",
@@ -89,6 +90,7 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/scheduler/Monitor.zig",
         "src/scheduler/Spares.zig",
         "src/scheduler/stage.zig",
+        "src/scheduler/Threads.zig",
     } },
     .{ .name = "operations", .patterns = &.{
         "src/ops.zig",

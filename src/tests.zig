@@ -9,6 +9,8 @@ test {
     _ = @import("scheduler/monitor_test.zig");
     _ = @import("runtime_test.zig");
     _ = @import("init_test.zig");
+    _ = @import("threads_test.zig");
+    _ = @import("scheduler/Threads.zig");
     _ = @import("lanes_test.zig");
     _ = @import("boundary_test.zig");
     _ = @import("r1_regression_test.zig");

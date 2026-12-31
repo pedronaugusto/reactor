@@ -535,6 +535,14 @@ elsewhere it says `unbounded`.
 
 A runtime made without `workers` runs the logical CPUs less one, and on Darwin a quarter of them. The kernel's loopback path there costs more per message with more threads in it (a thread for each socket plateaus at ~165k 64-byte round trips a second however many there are; system time per message on 15 workers was twice that on 4), so tasks that talk to each other through sockets run faster on a few workers, while arithmetic-only tasks scale to every CPU. The quarter is measured on one machine (Apple M3 Max, 16 CPUs): 2 to 4 workers were best for sockets, 15 for arithmetic.
 
+**Names, CPUs and hooks** (`Options.threads`, `scheduler/Threads.zig`). Each thread takes its name and its CPU by
+itself, before it runs a task: Darwin names only the calling thread. `init` first tries every CPU on the home thread, so
+one that cannot be had is its error and not a worker that runs elsewhere, unsaid. Only workers are held. A spare stands
+in for a worker whose task computes, and held to that worker's CPU it would wait for the task it is there to go around.
+On Linux and FreeBSD a thread begins with the CPUs of the thread that makes it, and a worker makes a lane's, so a lane
+grows with the home thread's CPUs put back for as long. The hooks are for the threads that run tasks and the monitor; a
+lane's are its executor's.
+
 ## Startup and executor capacity
 
 `init` reserves storage, then starts the scheduler workers and the monitor.
@@ -721,7 +729,7 @@ embedding API `Loop` matches; glommio and monoio `per_core`; Seastar, Netty, BEA
 Their drivers and results live outside this repository.
 
 Out, and why: pre-emption of CPU-bound tasks and growable stacks (both need the compiler: safe points, stack
-maps); NUMA placement (no affinity today); a live console (`stats` and `dump` are in); io_uring direct
+maps); NUMA placement (`threads.cpus` holds a worker to a CPU; memory is where the system puts it); a live console (`stats` and `dump` are in); io_uring direct
 descriptors (callers pass real descriptors to `setsockopt` and children); NAPI busy poll and zero-copy receive
 (the raw SQE escape reaches them); directory reading as a ring op (none in mainline); DNS caching and DoH (uplink's
 resolver seam); terminals, watching and spawning policy (conduit, lookout); wasm, WASI and 32-bit targets (no

@@ -13,6 +13,7 @@ const Allocator = std.mem.Allocator;
 const backend = @import("../backend.zig");
 const shuttle = @import("shuttle");
 const Stacks = @import("../scheduler/stacks.zig");
+const sys_thread = @import("../sys/thread.zig");
 const clock = @import("../clock.zig");
 const Lanes = @import("../Lanes.zig");
 const Lookup = @import("../ops/Lookup.zig");
@@ -31,9 +32,11 @@ const options_ = @import("options.zig");
 pub const Options = options_.Options;
 /// Why a runtime could not be made: no evented backend here
 /// (`BackendUnavailable`), a ring, a stack or a thread the system refused, or
-/// an owned lane with no thread allowed (`SystemResources`), or more tasks
-/// than the address space holds (`TooManyTasks`).
-pub const InitError = error{ BackendUnavailable, SystemResources, Unexpected, OutOfMemory, TooManyTasks };
+/// an owned lane with no thread allowed (`SystemResources`), more tasks
+/// than the address space holds (`TooManyTasks`), or a CPU of
+/// `Options.threads` no thread of the process can be held to
+/// (`CpuUnavailable`).
+pub const InitError = error{ CpuUnavailable, BackendUnavailable, SystemResources, Unexpected, OutOfMemory, TooManyTasks };
 
 gpa: Allocator,
 options: Options,
@@ -110,6 +113,7 @@ pub fn init(c: *Core, gpa: Allocator, options: Options, how: Construction, vtabl
 /// the calling thread seated as the home processor's.
 fn build(c: *Core, gpa: Allocator, options: Options, how: Construction, vtable: *const Io.VTable) InitError!void {
     if (comptime !Scheduler.supported) return error.BackendUnavailable;
+    if (!options.threads.available()) return error.CpuUnavailable;
     const workers: u16 = options.workers orelse options_.defaultWorkers(builtin.target.os.tag, std.Thread.getCpuCount() catch 1);
     // The home processor and one for each worker: the count is the caller's, to its top.
     const count = (aegis.int.Checked(u16).init(workers).add(1) catch return error.SystemResources).raw();
@@ -155,6 +159,7 @@ fn build(c: *Core, gpa: Allocator, options: Options, how: Construction, vtable: 
         .budget_ops = options.budget_ops,
         .budget = clock.spanOf(options.budget_time),
         .home_thread = std.Thread.getCurrentId(),
+        .threads = options.threads,
     };
 
     var made: usize = 0;
@@ -177,7 +182,7 @@ fn build(c: *Core, gpa: Allocator, options: Options, how: Construction, vtable: 
         c.processors[0].loop.backend.iocp.binds_to = c.processors[1].loop.backend.iocp.port;
     };
 
-    try c.lanes.init(gpa, options.offload, .{ .environ = options.environ, .argv0 = options.argv0, .max_jobs = (jobsFor(options.max_tasks, options.max_lookups) catch return error.TooManyTasks).raw() });
+    try c.lanes.init(gpa, options.offload, .{ .environ = options.environ, .argv0 = options.argv0, .max_jobs = (jobsFor(options.max_tasks, options.max_lookups) catch return error.TooManyTasks).raw(), .cpus = if (options.threads.cpus.len != 0) sys_thread.Cpus.now() else null });
     errdefer c.lanes.deinit(gpa);
     try c.lanes.prepare();
 

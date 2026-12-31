@@ -168,6 +168,12 @@ the more threads are in it ([the design](docs/design.md#workers) has what was
 measured). A host whose tasks are mostly arithmetic on macOS sets `workers`
 to the CPUs it has.
 
+`threads` names the threads the runtime makes, holds each worker to a CPU of
+its own (`cpus`, on Linux, FreeBSD and Windows; elsewhere `init` returns
+`CpuUnavailable`), and calls the host's `hooks` on each as it starts and ends.
+A spare, which stands in while a worker's task computes, runs on any CPU, as do
+the lanes' threads.
+
 `measure_stacks` enables diagnostic painting for overall touched depth.
 `stats().parked_high_water` is retained across task release;
 `stack_high_water` is available with painting enabled. Profiling commits and

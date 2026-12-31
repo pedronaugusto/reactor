@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Breaking
+
+- `Runtime.init` has one error more, `CpuUnavailable`, for a CPU of `Options.threads.cpus` no thread can be held to. Migration: a `switch` that names each of `Runtime.InitError`'s errors handles it; with no `cpus` given it is never returned.
+
+### Added
+
+- `Runtime.Options.threads`: `name`, the first part of the name of each thread a runtime makes for its tasks; `cpus`, the CPUs its workers are held to, one each, on Linux, FreeBSD and Windows (`Runtime.Threads.holds_cpus`); `hooks`, what the host does on each as it starts and ends.
+
 ## [0.13.2] - 2026-12-31
 
 ### Added

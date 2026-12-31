@@ -23,6 +23,7 @@ pub const Scheduling = options.Scheduling;
 pub const Lane = options.Lane;
 pub const Files = options.Files;
 pub const Offload = options.Offload;
+pub const Threads = options.Threads;
 pub const Options = options.Options;
 pub const InitError = Core.InitError;
 
