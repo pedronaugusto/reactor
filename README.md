@@ -324,7 +324,9 @@ off every runtime's task counted by `reactor.fallbacks()`.
   `listen` and `bind` (a datagram socket) take what only holds before a
   bind: the port shared with others or not (`share_port`), IPv6 alone
   (`ip6_only`), one interface. `joinGroup` and `leaveGroup` are a datagram
-  socket's multicast groups, of every sender or of one.
+  socket's multicast groups, of every sender or of one. `interfaces` lists the
+  machine's network interfaces: number, name, state, hardware address, and
+  each address with its prefix.
   `bindDatagrams` is a `bind` that also asks for what QUIC and its like need
   of each datagram: its ECN mark, the local address it came to, when it came,
   datagrams joined into one read (GRO, URO), and none fragmented. What the

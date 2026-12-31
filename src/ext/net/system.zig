@@ -34,6 +34,7 @@ const multicast = @import("../../sys/multicast.zig");
 const message = @import("../../sys/message.zig");
 const raw = @import("../../sys/raw.zig");
 const pipe_windows = @import("../../sys/pipe_windows.zig");
+const interfaces = @import("../../sys/interfaces.zig");
 const bounded = @import("system/bounded.zig");
 const wait = @import("../wait.zig");
 
@@ -107,6 +108,7 @@ pub const Call = enum {
     option_interface,
     multicast_member,
     multicast_outgoing,
+    interfaces_list,
     message_receive,
     message_send,
     datagram_ask,
@@ -158,6 +160,7 @@ fn Target(comptime c: Call) type {
             .option_interface => options.interface,
             .multicast_member => multicast.member,
             .multicast_outgoing => multicast.outgoing,
+            .interfaces_list => interfaces.list,
             .message_receive => message.receive,
             .message_send => message.send,
             .datagram_ask => datagram.ask,
@@ -208,6 +211,11 @@ pub const UnixDatagram = unix_datagram.Received;
 pub const UnixDatagramBindError = unix_datagram.BindError;
 pub const UnixDatagramSendError = unix_datagram.SendError;
 pub const UnixDatagramReceiveError = unix_datagram.ReceiveError;
+/// The machine's interfaces, and why the system gave none.
+pub const Interfaces = interfaces.Interfaces;
+pub const Interface = interfaces.Interface;
+pub const InterfaceAddress = interfaces.Address;
+pub const InterfacesError = interfaces.Error;
 /// The control messages datagrams come and go with.
 pub const control = datagram.control;
 pub const ControlKind = datagram.Kind;

@@ -14,6 +14,8 @@ test {
     _ = @import("scheduler/waited.zig");
     _ = @import("home_thread_test.zig");
     _ = @import("task_local_test.zig");
+    _ = @import("sys/interfaces.zig");
+    _ = @import("interfaces_test.zig");
     _ = @import("lanes_test.zig");
     _ = @import("boundary_test.zig");
     _ = @import("r1_regression_test.zig");

@@ -310,6 +310,8 @@ fn everyEntry(base: Io) !void {
     const gpa = testing.allocator;
     const net = reactor.net;
     const address: Io.net.IpAddress = try .parse("127.0.0.1", 80);
+    // The system's interfaces are none of the simulation's.
+    try testing.expectError(error.Unsupported, net.interfaces(io, gpa));
 
     // listen, plain and with options; connect, plain, timed and made.
     var plain = try net.listen(io, &address, .{});

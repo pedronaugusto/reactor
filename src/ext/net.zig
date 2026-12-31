@@ -9,6 +9,7 @@ const options_file = @import("net/options.zig");
 const listen_file = @import("net/listen.zig");
 const bind_file = @import("net/bind.zig");
 const multicast_file = @import("net/multicast.zig");
+const interfaces_file = @import("net/interfaces.zig");
 const unix_datagram_file = @import("net/unix/datagram.zig");
 
 /// The handles `connect`, `connectUnix`, `listen` and the pipes hand back,
@@ -84,6 +85,13 @@ pub const bindDatagrams = bind_file.bindDatagrams;
 /// bytes is the caller's.
 pub const control = @import("net/system.zig").control;
 pub const ControlKind = @import("net/system.zig").ControlKind;
+
+/// The machine's network interfaces, with the addresses of each.
+pub const Interfaces = interfaces_file.Interfaces;
+pub const Interface = interfaces_file.Interface;
+pub const InterfaceAddress = interfaces_file.InterfaceAddress;
+pub const InterfacesError = interfaces_file.Error;
+pub const interfaces = interfaces_file.interfaces;
 
 /// A multicast group as a datagram socket hears it, joined and left.
 pub const Group = multicast_file.Group;

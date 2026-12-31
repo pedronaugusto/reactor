@@ -373,6 +373,13 @@ What can be asked of a socket is sorted by the moment it still can be, so that a
 `listen` and `bind` with none of it are the `Io`'s own. With any of it reactor makes the socket, sets what was asked
 and binds it, on every `Io`: `std.Io` has no words for these. A refused option fails the call by its name.
 
+**The machine's interfaces** (`net.interfaces`, `sys/interfaces.zig`) are one list on every system. An address is on its
+interface's entry with its prefix, where `getifaddrs` gives an entry for each address and leaves the caller to group
+them. On Linux the two lists come from the kernel itself, with no C library, and are asked for again when the kernel
+says they changed while it gave them, so an address is never listed under an interface that has gone. A link-local IPv6
+address names its interface, as a connect to it needs. Under a hooked `Io` there is no list: the system's is not the
+simulation's.
+
 **A port shared is not an address reused.** std's `reuse_address` sets both `SO_REUSEADDR` and `SO_REUSEPORT`. The
 first lets a server bind again while its last connections wait out `TIME_WAIT`. The second lets a second listener hold
 the port at the same time, and a server started twice by mistake then takes the first one's connections, unsaid. So
