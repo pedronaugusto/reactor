@@ -437,7 +437,8 @@ may be cut into (`segments`, 1 where the system cuts none). What fails a bind st
 | `segments` | 64 | 1 | 1 | 1 | 512 |
 
 The kernel has the last word on each: an older Linux has no `UDP_GRO`, and says so there. Linux has taken 128 segments
-since 6.9, but no call tells which limit holds, so the answer is the one every kernel with the option keeps. On ARM64
+since 6.9, but no call tells which limit holds, so the answer is the one every kernel with the option keeps. Windows
+documents no limit at all: 512 is what to count on there, and a send of more may go too. On ARM64
 Windows joins datagrams and leaves out the size they had, which nobody can take apart again: it is not asked there.
 
 An IPv6 socket that hears IPv4 too is asked for both families where the system has two sets of options (Linux; Windows

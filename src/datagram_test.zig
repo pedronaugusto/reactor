@@ -287,11 +287,17 @@ fn refusesTheTwo(io: Io) anyerror!void {
     var hears = try net.bindDatagrams(io, &loopback4, .{});
     defer hears.socket.deinit(io);
     if (hears.took.segments < 2) return error.SkipZigTest; // the system cuts no send
+    var full = try net.bindDatagrams(io, &loopback4, .{});
+    defer full.socket.deinit(io);
     const bytes: [2000]u8 = @splat('x');
-    var size_room: [64]u8 align(8) = undefined;
+    var room: [64]u8 align(8) = undefined;
     inline for (.{ sendOne, sendOneInBatch }) |sendBy| {
-        // More segments than any system takes.
-        var out: Io.net.OutgoingMessage = .{ .address = &hears.socket.borrow().address, .data_ptr = &bytes, .data_len = bytes.len, .control = segmentSize(&size_room, 1) };
+        var out: Io.net.OutgoingMessage = .{ .address = &full.socket.borrow().address, .data_ptr = &bytes, .data_len = hears.took.segments, .control = segmentSize(&room, 1) };
+        try sendBy(io, hears.socket.borrow(), &out);
+        // More segments than Linux takes. Windows documents no such limit,
+        // but that it refuses to send the mark of a full path.
+        const no = if (os == .windows) try marked(&room, loopback4, 3) else segmentSize(&room, 1);
+        out = .{ .address = &hears.socket.borrow().address, .data_ptr = &bytes, .data_len = bytes.len, .control = no };
         try testing.expectError(error.MessageOversize, sendBy(io, hears.socket.borrow(), &out));
     }
     try hears.socket.borrow().send(io, &hears.socket.borrow().address, "after");
@@ -299,7 +305,7 @@ fn refusesTheTwo(io: Io) anyerror!void {
     try testing.expectEqualStrings("after", try datagram.receive(io, hears.socket.borrow(), &buffer, 5000) orelse return error.HeardNothing);
 }
 
-test "a send cut into more datagrams than the system takes is refused by name, and the next goes" {
+test "a send is cut into as many datagrams as said, one with control data the system refuses is named, and the next goes" {
     try backends.onRuntimes(refusesTheTwo);
 }
 

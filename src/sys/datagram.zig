@@ -71,7 +71,8 @@ const whole6_link = option(ip6_level, .{ .linux = 62 });
 /// there (`UDP_SEGMENT`, `UDP_SEND_MSG_SIZE`).
 const segmented = option(udp_level, .{ .linux = 103, .windows = 2 });
 /// How many segments a system that has them takes of one send. Linux has
-/// taken 128 since 6.9, and tells nobody.
+/// taken 128 since 6.9, and tells nobody. Windows documents no limit; Server
+/// 2025 took 2,000 of a byte each, and an older one may take fewer.
 const most_segments: u16 = if (is_windows) 512 else 64;
 
 /// A control message by the system's numbers: the level and the type its
