@@ -346,32 +346,59 @@ fn sendSecond(io: Io, socket: *const Io.net.Socket, message: *Io.net.OutgoingMes
     if (failed) |err| return err;
 }
 
+/// What becomes of a send without control data: refused as one with it, or
+/// sent.
+const Bare = enum { refused, sent };
+
+/// Whether a send that answered `said`, null for one that went, did as it
+/// should: failed with one of `names`, or went.
+fn asExpected(said: ?anyerror, names: []const Io.net.Socket.SendError, wanted: Bare) bool {
+    const err = said orelse return wanted == .sent;
+    if (wanted == .sent) return false;
+    for (names) |name| {
+        if (err == name) return true;
+    }
+    return false;
+}
+
 /// Sends to `address` from a socket at `from`, singly, in a batch and second
-/// of two, without control data and with it: each fails with one of `names`.
-fn expectNamed(io: Io, from: IpAddress, address: IpAddress, names: []const Io.net.Socket.SendError) !void {
+/// of two, without control data and with it: each fails with one of `names`,
+/// but those without control data as `bare` says. All six are told if one
+/// does not.
+fn expectNamed(io: Io, from: IpAddress, address: IpAddress, names: []const Io.net.Socket.SendError, bare: Bare) !void {
     var bound = try net.bindDatagrams(io, &from, .{});
     defer bound.socket.deinit(io);
     var mark_room: [64]u8 align(8) = undefined;
     const mark = marked(&mark_room, loopback4, 1) catch |err| switch (err) {
         error.SkipZigTest => "", // no mark to give there: without control data alone
     };
-    for ([_][]const u8{ "", mark }) |given| {
-        inline for (.{ sendOne, sendOneInBatch, sendSecond }) |sendBy| {
+    var said: [2][3]?anyerror = undefined;
+    for ([_][]const u8{ "", mark }, &said) |given, *answers| {
+        inline for (.{ sendOne, sendOneInBatch, sendSecond }, answers) |sendBy, *answer| {
             var out: Io.net.OutgoingMessage = .{ .address = &address, .data_ptr = "lost", .data_len = 4, .control = given };
-            if (sendBy(io, bound.socket.borrow(), &out)) |_| return error.TestUnexpectedResult else |err| {
-                for (names) |name| {
-                    if (err == name) break;
-                } else return err;
-            }
+            answer.* = if (sendBy(io, bound.socket.borrow(), &out)) |_| null else |err| err;
         }
     }
+    var good = true;
+    for (said, [_]Bare{ bare, if (mark.len == 0) bare else .refused }) |answers, wanted| {
+        for (answers) |answer| good = good and asExpected(answer, names, wanted);
+    }
+    if (good) return;
+    for (said, [_][]const u8{ "without control data", "with it" }) |answers, given| {
+        for (answers, [_][]const u8{ "alone", "in a batch", "second of two" }) |answer, how| {
+            std.debug.print("to {f} {s}, {s}: {s}\n", .{ address, given, how, if (answer) |err| @errorName(err) else "sent" });
+        }
+    }
+    return error.TestUnexpectedResult;
 }
 
 fn namesABroadcast(io: Io) anyerror!void {
     // Linux broadcasts on loopback from an address there, so nothing hangs on
     // the machine's network. Elsewhere one without a way out says that first.
-    if (os == .linux) return expectNamed(io, loopback4, everybody, &.{error.AccessDenied});
-    try expectNamed(io, .{ .ip4 = .unspecified(0) }, everybody, &.{ error.AccessDenied, error.NetworkUnreachable, error.HostUnreachable });
+    // Windows' driver has no such rule, and Winsock, which sends what has
+    // control data, has.
+    if (os == .linux) return expectNamed(io, loopback4, everybody, &.{error.AccessDenied}, .refused);
+    try expectNamed(io, .{ .ip4 = .unspecified(0) }, everybody, &.{ error.AccessDenied, error.NetworkUnreachable, error.HostUnreachable }, if (os == .windows) .sent else .refused);
 }
 
 test "a broadcast without the option for it is AccessDenied, alone, in a batch, after another, and with control data" {
@@ -379,7 +406,7 @@ test "a broadcast without the option for it is AccessDenied, alone, in a batch, 
 }
 
 fn namesAnotherFamily(io: Io) anyerror!void {
-    try expectNamed(io, loopback4, .{ .ip6 = .loopback(9) }, &.{error.AddressFamilyUnsupported});
+    try expectNamed(io, loopback4, .{ .ip6 = .loopback(9) }, &.{error.AddressFamilyUnsupported}, .refused);
 }
 
 test "a datagram from an IPv4 socket to an IPv6 address is AddressFamilyUnsupported" {
@@ -391,7 +418,7 @@ test "a datagram from an IPv4 socket to an IPv6 address is AddressFamilyUnsuppor
 fn namesAnUnusableAddress(io: Io) anyerror!void {
     // An address kept for documentation (RFC 5737), which nobody has.
     const outside: IpAddress = .{ .ip4 = .{ .bytes = .{ 192, 0, 2, 1 }, .port = 9 } };
-    try expectNamed(io, loopback4, outside, &.{ error.NetworkUnreachable, error.HostUnreachable });
+    try expectNamed(io, loopback4, outside, &.{ error.NetworkUnreachable, error.HostUnreachable }, .refused);
 }
 
 test "a datagram that cannot leave from its socket's address is NetworkUnreachable" {

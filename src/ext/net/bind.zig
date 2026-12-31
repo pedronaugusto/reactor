@@ -29,6 +29,10 @@ pub const Options = struct {
     /// interface's address where that matters. FreeBSD and NetBSD have no
     /// such restriction: `OptionUnsupported`.
     interface: net.Interface = .none,
+    /// Let datagrams out to a broadcast address. Without it one is
+    /// `AccessDenied`. On Windows only one with control data is then: the
+    /// option is Winsock's own, and the driver, which takes the others,
+    /// sends them.
     allow_broadcast: bool = false,
     /// Set before the bind. A refused one fails it, named.
     socket: options_file.Options = .{},

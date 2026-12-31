@@ -19,6 +19,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - On Linux a receive given several messages and 65,535 bytes of buffer for each takes all the datagrams that wait in one call, at most 64 (`Socket.receiveManyTimeout`, a `net_receive`).
 - A datagram whose control data the system refuses, a segment size it cannot do for one, is `MessageOversize` on io_uring, epoll and kqueue, where a Debug build stopped and others said `Unexpected`.
+- The doc of `allow_broadcast` in the options of `net.bind` says what a broadcast without it gets: `AccessDenied`, except that Windows sends one without control data.
 
 ### Fixed
 
