@@ -15,6 +15,7 @@ const clock = @import("../clock.zig");
 const Task = @import("../scheduler/Task.zig");
 const Scheduler = @import("../Scheduler.zig");
 const tasks = @import("../ops/tasks.zig");
+const locals = @import("../ops/locals.zig");
 const futex = @import("../ops/futex.zig");
 const batch = @import("../ops/batch.zig");
 const perform = @import("../ops/perform.zig");
@@ -259,6 +260,8 @@ fn crashHandler(userdata: ?*anyopaque) void {
 fn async(userdata: ?*anyopaque, result: []u8, result_alignment: Alignment, context: []const u8, context_alignment: Alignment, start: *const fn (*const anyopaque, *anyopaque) void) ?*Io.AnyFuture {
     const r = Core.of(userdata);
     const t = tasks.concurrent(&r.scheduler, result.len, result_alignment, context, context_alignment, start, @returnAddress()) catch {
+        const hidden: locals.Hidden = .begin();
+        defer hidden.end();
         if (Scheduler.current()) |t| Scheduler.callOut(t, start, .{ context.ptr, result.ptr }) else start(context.ptr, result.ptr);
         return null;
     };
@@ -289,7 +292,11 @@ fn cancel(userdata: ?*anyopaque, future: *Io.AnyFuture, result: []u8, result_ali
 
 fn groupAsync(userdata: ?*anyopaque, group: *Io.Group, context: []const u8, context_alignment: Alignment, start: *const fn (*const anyopaque) void) void {
     const r = Core.of(userdata);
-    tasks.groupConcurrent(&r.scheduler, group, context, context_alignment, start, @returnAddress()) catch if (Scheduler.current()) |t| Scheduler.callOut(t, start, .{context.ptr}) else start(context.ptr);
+    tasks.groupConcurrent(&r.scheduler, group, context, context_alignment, start, @returnAddress()) catch {
+        const hidden: locals.Hidden = .begin();
+        defer hidden.end();
+        if (Scheduler.current()) |t| Scheduler.callOut(t, start, .{context.ptr}) else start(context.ptr);
+    };
 }
 
 fn groupConcurrent(userdata: ?*anyopaque, group: *Io.Group, context: []const u8, context_alignment: Alignment, start: *const fn (*const anyopaque) void) Io.ConcurrentError!void {

@@ -51,3 +51,5 @@ pub const kernel = ext.kernel;
 pub const TaskOptions = ext.tasks.Options;
 /// `Io.concurrent` with those options for its one task.
 pub const concurrent = ext.tasks.concurrent;
+/// A value a task carries for the code it calls.
+pub const TaskLocal = ext.task_local.TaskLocal;

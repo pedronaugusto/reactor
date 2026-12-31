@@ -24,6 +24,7 @@ const stacks = @import("stacks.zig");
 const Lanes = @import("../Lanes.zig");
 const Loop = @import("../Loop.zig");
 const Raised = @import("../sync/Raised.zig");
+const Local = @import("Local.zig");
 
 /// Saved registers while the task is not running.
 context: shuttle.Context = .{},
@@ -87,6 +88,9 @@ context_bytes: [*]u8 = undefined,
 result_bytes: [*]u8 = undefined,
 /// Where `concurrent`, `async` or a group call started it.
 spawned_at: usize = 0,
+/// The last value set of its task-local ones (`ops/locals.zig`), in a frame
+/// of its own stack. The task's own.
+locals: ?*Local = null,
 /// The crashing task's own summary; no other thread reads these fields.
 operation: ?std.meta.Tag(op.Kind) = null,
 lane: ?Lanes.Lane = null,

@@ -15,3 +15,4 @@ pub const net = @import("ext/net.zig");
 pub const kernel = @import("ext/kernel.zig");
 
 pub const tasks = @import("ext/tasks.zig");
+pub const task_local = @import("ext/task_local.zig");

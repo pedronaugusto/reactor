@@ -91,6 +91,7 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/scheduler/Spares.zig",
         "src/scheduler/stage.zig",
         "src/scheduler/Threads.zig",
+        "src/scheduler/Local.zig",
         "src/scheduler/waited.zig",
     } },
     .{ .name = "operations", .patterns = &.{
@@ -98,6 +99,7 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/ops/perform.zig",
         "src/ops/futex.zig",
         "src/ops/tasks.zig",
+        "src/ops/locals.zig",
         "src/ops/batch.zig",
         "src/ops/lane_call.zig",
         "src/ops/readiness.zig",
@@ -123,6 +125,7 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/ext/native.zig",
         "src/ext/kernel.zig",
         "src/ext/tasks.zig",
+        "src/ext/task_local.zig",
         "src/ext/Overlapped.zig",
         "src/ext/Process.zig",
         "src/ext/wait.zig",

@@ -540,6 +540,14 @@ elsewhere it says `unbounded`.
 
 A runtime made without `workers` runs the logical CPUs less one, and on Darwin a quarter of them. The kernel's loopback path there costs more per message with more threads in it (a thread for each socket plateaus at ~165k 64-byte round trips a second however many there are; system time per message on 15 workers was twice that on 4), so tasks that talk to each other through sockets run faster on a few workers, while arithmetic-only tasks scale to every CPU. The quarter is measured on one machine (Apple M3 Max, 16 CPUs): 2 to 4 workers were best for sockets, 15 for arithmetic.
 
+**Task-local values** (`TaskLocal`, `ops/locals.zig`). A value is set for one call and gone when it returns, so it
+stands in that call's frame: no allocation, and none left by an error or a cancel. A task holds one pointer, to the last
+value set, and a switch between tasks does nothing for them. They are not inherited: a task may outlive the frame its
+value stands in, and a copy for each task started would be paid by every program. A frame that is not on its task's own
+stack (a simulation's task inside a runtime's) is refused, because such a scheduler may end two `with` calls in the
+order they began. Where a runtime started no task the value is the thread's, and `with` takes only the `Io`s whose code
+keeps to its thread's stack.
+
 **Busy time** (`Options.measure_busy`, `scheduler/waited.zig`). A processor counts the time it waits in its kernel with
 nothing to do; the rest is busy. A clock read at each end of a wait is all it costs, where a count of the time in tasks
 would read it at every switch. One word holds the total and whether a wait is under way, so another thread reads both of

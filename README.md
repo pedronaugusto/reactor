@@ -144,6 +144,10 @@ up to eight turns before queued normal work, on CPU and blocking lanes.
 `home_thread` keeps the task on the thread that made the runtime, for what a
 thread owns (a window, a C library with state by thread): it runs when the root
 waits in the `Io` or the host calls `run`.
+
+`reactor.TaskLocal(T)` is a value a task carries for the code it calls, such as a
+request's id for a log line: `with` sets it for one call, `get` reads it anywhere
+below, on a runtime and on `Io.Threaded`. A task that is started has none.
 Byte counts in the options are aegis `units.Bytes`, written
 `.stack_size = .literal("256KiB")`; a size or count too large to map or
 allocate is refused with an error. A task's stack is 1 MiB by default, and
