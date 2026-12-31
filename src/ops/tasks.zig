@@ -20,23 +20,23 @@ const Scheduler = @import("../Scheduler.zig");
 /// A future's task, or `ConcurrencyUnavailable` when no stack can be had
 /// (every one in use, or the system refused to make a new one usable).
 pub fn concurrent(s: *Scheduler, result_len: usize, result_alignment: Alignment, context: []const u8, context_alignment: Alignment, start: *const fn (*const anyopaque, *anyopaque) void, spawned_at: usize) Io.ConcurrentError!*Task {
-    return concurrentMode(false, s, result_len, result_alignment, context, context_alignment, start, spawned_at, null, .normal);
+    return concurrentMode(false, s, result_len, result_alignment, context, context_alignment, start, spawned_at, .{});
 }
 
-pub fn concurrentWith(s: *Scheduler, result_len: usize, result_alignment: Alignment, context: []const u8, context_alignment: Alignment, start: *const fn (*const anyopaque, *anyopaque) void, spawned_at: usize, stack_size: ?aegis.units.Bytes(usize), priority: Task.Priority) Io.ConcurrentError!*Task {
-    return concurrentMode(true, s, result_len, result_alignment, context, context_alignment, start, spawned_at, stack_size, priority);
+pub fn concurrentWith(s: *Scheduler, result_len: usize, result_alignment: Alignment, context: []const u8, context_alignment: Alignment, start: *const fn (*const anyopaque, *anyopaque) void, spawned_at: usize, wanted: Scheduler.Wanted) Io.ConcurrentError!*Task {
+    return concurrentMode(true, s, result_len, result_alignment, context, context_alignment, start, spawned_at, wanted);
 }
 
-inline fn concurrentMode(comptime customized: bool, s: *Scheduler, result_len: usize, result_alignment: Alignment, context: []const u8, context_alignment: Alignment, start: *const fn (*const anyopaque, *anyopaque) void, spawned_at: usize, stack_size: ?aegis.units.Bytes(usize), priority: Task.Priority) Io.ConcurrentError!*Task {
+inline fn concurrentMode(comptime customized: bool, s: *Scheduler, result_len: usize, result_alignment: Alignment, context: []const u8, context_alignment: Alignment, start: *const fn (*const anyopaque, *anyopaque) void, spawned_at: usize, wanted: Scheduler.Wanted) Io.ConcurrentError!*Task {
     const layout = Layout.of(context.len, context_alignment, result_len, result_alignment);
-    const created = if (customized) s.createWith(.future, layout.size, layout.alignment, futureEntry, stack_size, priority) else s.create(.future, layout.size, layout.alignment, futureEntry);
+    const created = if (customized) s.createWith(.future, layout.size, layout.alignment, futureEntry, wanted) else s.create(.future, layout.size, layout.alignment, futureEntry);
     const t, const extra = created orelse return error.ConcurrencyUnavailable;
     t.context_bytes = extra + layout.context_offset;
     t.result_bytes = extra + layout.result_offset;
     @memcpy(t.context_bytes[0..context.len], context);
     t.start = .{ .future = start };
     t.spawned_at = spawned_at;
-    s.place(t);
+    if (customized and wanted.home_thread) s.placeHome(t) else s.place(t);
     return t;
 }
 

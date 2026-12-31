@@ -13,6 +13,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - `Runtime.Options.threads`: `name`, the first part of the name of each thread a runtime makes for its tasks; `cpus`, the CPUs its workers are held to, one each, on Linux, FreeBSD and Windows (`Runtime.Threads.holds_cpus`); `hooks`, what the host does on each as it starts and ends.
+- `TaskOptions.home_thread` keeps a task `reactor.concurrent` starts on the runtime's home thread, for what a thread owns: a window, a C library with state by thread.
+- `Runtime.worker(index)`: how many tasks wait in a worker's own queue and, with `Runtime.Options.measure_busy`, how long it was busy and how long it waited. `Stats.queued` is the queue all workers share.
 
 ## [0.13.2] - 2026-12-31
 

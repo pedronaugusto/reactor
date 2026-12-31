@@ -141,6 +141,9 @@ Reserve stack classes in `Runtime.Options.stack_classes`, whose counts come
 out of `max_tasks`. `concurrent(io, f, args, options)` chooses a reserved
 `stack_size` and a `priority` (`normal` or `latency`). Latency work receives
 up to eight turns before queued normal work, on CPU and blocking lanes.
+`home_thread` keeps the task on the thread that made the runtime, for what a
+thread owns (a window, a C library with state by thread): it runs when the root
+waits in the `Io` or the host calls `run`.
 Byte counts in the options are aegis `units.Bytes`, written
 `.stack_size = .literal("256KiB")`; a size or count too large to map or
 allocate is refused with an error. A task's stack is 1 MiB by default, and
@@ -173,6 +176,9 @@ its own (`cpus`, on Linux, FreeBSD and Windows; elsewhere `init` returns
 `CpuUnavailable`), and calls the host's `hooks` on each as it starts and ends.
 A spare, which stands in while a worker's task computes, runs on any CPU, as do
 the lanes' threads.
+
+`measure_busy` counts, for `Runtime.worker(index)`, the time a worker waited for
+something to do and the time it did not; it reads the clock twice at each wait.
 
 `measure_stacks` enables diagnostic painting for overall touched depth.
 `stats().parked_high_water` is retained across task release;

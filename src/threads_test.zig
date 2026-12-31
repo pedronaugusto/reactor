@@ -9,6 +9,7 @@ const Runtime = @import("Runtime.zig");
 const Threads = Runtime.Threads;
 const Cpus = @import("sys/thread.zig").Cpus;
 const Scheduler = @import("Scheduler.zig");
+const Driver = @import("testing/Driver.zig");
 
 const os = builtin.target.os.tag;
 
@@ -130,3 +131,39 @@ test "a CPU no machine has is refused before a thread is made" {
     try testing.expectError(error.CpuUnavailable, r.init(testing.allocator, .{ .workers = 1, .threads = .{ .cpus = &.{std.math.maxInt(u16)}, .hooks = &seen.hooks } }));
     try testing.expectEqual(0, seen.begun);
 }
+
+test "a worker's time is what it waited and what it did not" {
+    if (!Scheduler.supported) return error.SkipZigTest;
+    var d: Driver = undefined;
+    try d.init(testing.allocator, 0, .{ .max_tasks = 4, .offload = .none, .measure_busy = true });
+    defer d.deinit();
+    const io = d.io();
+    const before = d.runtime.worker(0).time.?;
+    // Virtual time moves only while the processor waits.
+    try io.sleep(.fromMilliseconds(5), .awake);
+    const after = d.runtime.worker(0).time.?;
+    try testing.expectEqual(5 * std.time.ns_per_ms, after.waited.nanoseconds - before.waited.nanoseconds);
+    try testing.expectEqual(before.busy.nanoseconds, after.busy.nanoseconds);
+    d.virtual.advance(.fromMilliseconds(3));
+    try testing.expectEqual(3 * std.time.ns_per_ms, d.runtime.worker(0).time.?.busy.nanoseconds - after.busy.nanoseconds);
+}
+
+test "a worker's time is not measured unless asked, and its queue is seen all the same" {
+    if (!Scheduler.supported) return error.SkipZigTest;
+    var d: Driver = undefined;
+    try d.init(testing.allocator, 0, .{ .max_tasks = 4, .offload = .none });
+    defer d.deinit();
+    const io = d.io();
+    try testing.expectEqual(null, d.runtime.worker(0).time);
+    try testing.expectEqual(0, d.runtime.stats().queued);
+    // As one with workers does: a runtime of one processor keeps every task there.
+    d.runtime.core.scheduler.scheduling = .stealing;
+    var tasks: [3]Io.Future(void) = undefined;
+    for (&tasks) |*task| task.* = try io.concurrent(nothing, .{});
+    // The one started last runs next, and no other processor may take it.
+    try testing.expectEqual(2, d.runtime.worker(0).queued);
+    for (&tasks) |*task| task.await(io);
+    try testing.expectEqual(0, d.runtime.worker(0).queued);
+}
+
+fn nothing() void {}

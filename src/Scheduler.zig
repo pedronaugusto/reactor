@@ -20,6 +20,7 @@ const Task = @import("scheduler/Task.zig");
 const Records = @import("scheduler/Records.zig");
 const Trims = @import("scheduler/Trims.zig");
 const Raised = @import("sync/Raised.zig");
+const Waited = @import("scheduler/waited.zig").Waited;
 const run_queue = @import("scheduler/run_queue.zig");
 const RunQueue = run_queue.RunQueue(Task);
 const Inbox = @import("scheduler/inbox.zig").Inbox;
@@ -164,6 +165,10 @@ pub const Processor = struct {
     /// Group members of this processor between leaving their group and
     /// giving their stack back; written by the owner alone.
     retiring: aegis.Atomic(Tasks) = .init(.fromRaw(0)),
+    /// How long it has waited in its kernel (`measure_busy`), and when it
+    /// was made; the wait is written by the owner alone.
+    waited: aegis.Atomic(Waited) = .init(.none),
+    made_at: clocks.Awake = .fromRaw(0),
     /// What other threads write, on cache lines of their own.
     remote: Remote = .{},
     /// How many operations this processor's kernel queue holds on each
@@ -179,9 +184,10 @@ pub const Processor = struct {
     passes: aegis.Atomic(Passes) = .init(.fromRaw(0)),
     /// Where the running task was started.
     site: aegis.Atomic(Site) = .init(.fromRaw(0)),
-    /// The root, ready, while another thread holds the home processor and
-    /// the home thread has not asked for it yet; given back with it.
-    root_aside: bool = false,
+    /// The root and other tasks of the home thread, ready while another
+    /// thread holds the home processor and the home thread has not asked for
+    /// it yet; given back with it.
+    aside: Fifo = .{},
     /// What the monitor did with the processor (`Lease`), its generation
     /// moving at every change of owner, so a word one owner held it with
     /// never matches under the next.
@@ -514,13 +520,7 @@ pub const Processor = struct {
     // or thread-local reads at every task switch.
     fn scheduleMode(p: *Processor, comptime watched: bool, own: *Seat) void {
         while (true) {
-            if (watched and p.index == 0 and p.remote.home_wants.raised(.seq_cst) and !p.on_home_thread) {
-                if (p.root_aside) {
-                    p.root_aside = false;
-                    p.pushLocal(p.scheduler.root, .completed);
-                }
-                return p.giveBack();
-            }
+            if (watched and p.index == 0 and p.remote.home_wants.raised(.seq_cst) and !p.on_home_thread) return p.giveBack();
             if (p.next()) |t| {
                 p.runTask(watched, t, own);
                 // The processor was handed on: this thread lets go of it.
@@ -625,19 +625,17 @@ pub const Processor = struct {
         t.budget = p.scheduler.budget_ops;
         t.slice_start = no_slice;
         if (watched) {
-            // The root runs on the home thread alone: another thread holding
-            // the home processor gives it back instead.
-            if (t.kind == .root and !p.on_home_thread) {
+            // The root and its like run on the home thread alone: another
+            // thread holding the home processor gives it back instead.
+            if (t.policy.home_thread and !p.on_home_thread) {
                 p.current = null;
+                p.scheduler.records.publish(t, p.index, .ready);
+                p.aside.push(t);
                 // Kept aside until the home thread asks for its processor:
                 // given back now, it would sit with no thread to run it
                 // while the home thread still runs a task of its own.
-                if (!p.remote.home_wants.raised(.seq_cst)) {
-                    p.root_aside = true;
-                    return;
-                }
-                p.pushLocal(t, .completed);
-                return p.giveBack();
+                if (p.remote.home_wants.raised(.seq_cst)) p.giveBack();
+                return;
             }
 
             p.site.store(.fromRaw(t.spawned_at), .monotonic);
@@ -737,7 +735,10 @@ pub const Processor = struct {
             .within, .until => |deadline| .{ .within = deadline },
             .nowait, .once => .once,
         } else .once;
+        const measured = p.scheduler.measure_busy;
+        if (measured) p.waited.store(p.waited.load(.monotonic).begun(p.loop.clock.awake()), .monotonic);
         _ = p.pollKernel(mode);
+        if (measured) p.waited.store(p.waited.load(.monotonic).ended(p.loop.clock.awake()), .monotonic);
         if (p.serving) |*s| s.polled = true;
     }
 
@@ -864,8 +865,9 @@ pub const Processor = struct {
     }
 
     /// On a thread holding the home processor for the home thread: back it
-    /// goes, and this thread lets go.
+    /// goes, with the tasks kept aside for it, and this thread lets go.
     fn giveBack(p: *Processor) void {
+        while (p.aside.pop()) |t| p.pushLocal(t, .completed);
         const word = seatNow().lease;
         // A look of the monitor's may be under way: it ends with the word
         // as it found it.
@@ -1015,6 +1017,8 @@ records: Records,
 trims: Trims,
 scheduling: Scheduling,
 measure_stacks: bool = false,
+/// Whether each processor counts the time it waits in its kernel.
+measure_busy: bool = false,
 budget_ops: u16,
 /// The longest a task runs through cancelation points without waiting.
 budget: clocks.Span,
@@ -1753,10 +1757,22 @@ pub inline fn create(s: *Scheduler, kind: Task.Kind, extra: usize, extra_align: 
     return s.createAt(taken, kind, extra, extra_align, entry, .normal);
 }
 
-pub fn createWith(s: *Scheduler, kind: Task.Kind, extra: usize, extra_align: std.mem.Alignment, entry: *const fn (t: *Task) callconv(.c) noreturn, size: ?aegis.units.Bytes(usize), priority: Task.Priority) ?struct { *Task, [*]u8 } {
-    const taken = stacks_.take(&s.stacks, s.stack_size, size) orelse return null;
-    return s.createAt(taken, kind, extra, extra_align, entry, priority);
+pub fn createWith(s: *Scheduler, kind: Task.Kind, extra: usize, extra_align: std.mem.Alignment, entry: *const fn (t: *Task) callconv(.c) noreturn, wanted: Wanted) ?struct { *Task, [*]u8 } {
+    const taken = stacks_.take(&s.stacks, s.stack_size, wanted.stack_size) orelse return null;
+    const made = s.createAt(taken, kind, extra, extra_align, entry, wanted.priority) orelse return null;
+    if (wanted.home_thread) {
+        made[0].policy.home = true;
+        made[0].policy.home_thread = true;
+    }
+    return made;
 }
+
+/// What `createWith` makes a task with: `reactor.concurrent`'s options.
+pub const Wanted = struct {
+    stack_size: ?aegis.units.Bytes(usize) = null,
+    priority: Task.Priority = .normal,
+    home_thread: bool = false,
+};
 
 inline fn createAt(s: *Scheduler, taken: shuttle.Stack, kind: Task.Kind, extra: usize, extra_align: std.mem.Alignment, entry: *const fn (t: *Task) callconv(.c) noreturn, priority: Task.Priority) ?struct { *Task, [*]u8 } {
     var stack = taken;
@@ -1828,6 +1844,16 @@ pub inline fn place(s: *Scheduler, t: *Task) void {
         return p.pushRemote(t);
     }
     s.inject(t);
+}
+
+/// `place` for a task of the home thread: on the home processor, from
+/// wherever it is made.
+pub fn placeHome(s: *Scheduler, t: *Task) void {
+    s.records.created(t);
+    const home = &s.processors[0];
+    t.processor_loop = &home.loop;
+    if (heldNow() == home) return home.pushLocal(t, .spawned);
+    home.pushRemote(t);
 }
 
 /// A task's first code, once the switch that started it is finished.

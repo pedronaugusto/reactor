@@ -11,6 +11,8 @@ test {
     _ = @import("init_test.zig");
     _ = @import("threads_test.zig");
     _ = @import("scheduler/Threads.zig");
+    _ = @import("scheduler/waited.zig");
+    _ = @import("home_thread_test.zig");
     _ = @import("lanes_test.zig");
     _ = @import("boundary_test.zig");
     _ = @import("r1_regression_test.zig");

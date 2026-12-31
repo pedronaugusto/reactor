@@ -91,6 +91,7 @@ pub const layers: []const gantry.rules.Layer = &.{
         "src/scheduler/Spares.zig",
         "src/scheduler/stage.zig",
         "src/scheduler/Threads.zig",
+        "src/scheduler/waited.zig",
     } },
     .{ .name = "operations", .patterns = &.{
         "src/ops.zig",

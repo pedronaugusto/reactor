@@ -11,6 +11,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
 const backend = @import("backend.zig");
+const clocks = @import("clock.zig");
 const Lanes = @import("Lanes.zig");
 const Loop = @import("Loop.zig");
 const Core = @import("runtime/Core.zig");
@@ -97,6 +98,8 @@ pub const Stats = struct {
     max_tasks: u32,
     steals: u64,
     forced_yields: u64,
+    /// Tasks ready to run that no worker has taken into its own queue.
+    queued: u32,
     lanes: [Lanes.count]Lanes.Stats,
     /// Processors the monitor handed to a spare thread from a worker whose
     /// task ran its own code, or sat in a blocking call, past `handoff_after`.
@@ -127,9 +130,47 @@ pub fn stats(r: *Runtime) Stats {
         .max_tasks = r.core.options.max_tasks,
         .steals = r.core.scheduler.shared.steals.load(.monotonic).raw(),
         .forced_yields = r.core.scheduler.shared.forced_yields.load(.monotonic).raw(),
+        .queued = r.core.scheduler.injectedLen(),
         .lanes = lanes,
         .handoffs = if (r.core.scheduler.monitor) |m| m.handoffs.load(.monotonic).raw() else 0,
         .stalls = if (r.core.scheduler.monitor) |m| m.stalls.load(.monotonic).raw() else 0,
+    };
+}
+
+/// One of the runtime's processors, as `worker` finds it.
+pub const Worker = struct {
+    /// Tasks ready in its own queue that another may take. The one it runs
+    /// next, and those that stay with it, are not counted.
+    queued: u32,
+    /// null unless `Options.measure_busy` is on.
+    time: ?Time,
+
+    /// Its time since the runtime was made, in two parts.
+    pub const Time = struct {
+        /// All it did not wait: tasks run, and looking for more. On the home
+        /// processor the host's own code counts too.
+        busy: Io.Duration,
+        /// In its kernel with nothing to do. What the kernel then brings is
+        /// taken in the same call and counts here.
+        waited: Io.Duration,
+    };
+};
+
+/// From any thread: how worker `index` does, from 1 to `Stats.workers`; 0
+/// is the home thread's processor. A worker's processor goes on being its
+/// own while a spare thread holds it. Two looks give the busy share between
+/// them.
+pub fn worker(r: *Runtime, index: u16) Worker {
+    const p = &r.core.processors[index];
+    return .{
+        .queued = p.local.offers() + p.latency.offers(),
+        .time = if (!r.core.scheduler.measure_busy) null else time: {
+            // The clock first: a wait that begins after it counts as none.
+            const now = p.loop.clock.awake();
+            const waited = p.waited.load(.monotonic).by(now);
+            const all = clocks.since(p.made_at, now);
+            break :time .{ .busy = all.saturatingSub(waited).toIoDuration(), .waited = waited.toIoDuration() };
+        },
     };
 }
 

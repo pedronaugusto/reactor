@@ -95,16 +95,20 @@ pub const Priority = Lanes.Priority;
 
 pub const Kind = enum(u8) { root, future, member };
 
-pub const Policy = packed struct(u3) {
-    /// The root and per-core tasks stay on their processor.
+pub const Policy = packed struct(u4) {
+    /// The root, per-core tasks and those of the home thread stay on their
+    /// processor.
     home: bool = false,
     priority: Priority = .normal,
     measured: bool = false,
+    /// The home thread alone runs it, and not a spare that holds the home
+    /// processor: the root, and a task asked to stay there. With `home`.
+    home_thread: bool = false,
 
     /// Whether the task leaves the ordinary path: it stays on its processor
     /// or runs with latency priority. One test of the byte.
     pub inline fn routed(policy: Policy) bool {
-        return @as(u3, @bitCast(policy)) & 0b011 != 0;
+        return @as(u4, @bitCast(policy)) & 0b0011 != 0;
     }
 };
 pub const Execution = packed struct(u3) {

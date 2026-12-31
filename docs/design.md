@@ -98,6 +98,11 @@ processor's queue. Latency tasks (`reactor.concurrent`) run up to eight at a tim
 before queued normal work; a processor that has seen none takes the plain
 path and never looks at priorities.
 
+A task of the home thread (`TaskOptions.home_thread`) runs as the root does:
+in the home processor's pinned queue, which nobody steals from, and never on a
+spare that holds that processor while the home thread computes. The spare sets
+it aside, and gives it back with the processor when the home thread asks.
+
 A task in the LIFO slot cannot be stolen, so spawning or waking one does not
 wake an idle processor; only a task displaced into the queue does. A wake
 sent to a sleeping processor reaches it at once: on io_uring as a ring
@@ -534,6 +539,11 @@ elsewhere it says `unbounded`.
 ## Workers
 
 A runtime made without `workers` runs the logical CPUs less one, and on Darwin a quarter of them. The kernel's loopback path there costs more per message with more threads in it (a thread for each socket plateaus at ~165k 64-byte round trips a second however many there are; system time per message on 15 workers was twice that on 4), so tasks that talk to each other through sockets run faster on a few workers, while arithmetic-only tasks scale to every CPU. The quarter is measured on one machine (Apple M3 Max, 16 CPUs): 2 to 4 workers were best for sockets, 15 for arithmetic.
+
+**Busy time** (`Options.measure_busy`, `scheduler/waited.zig`). A processor counts the time it waits in its kernel with
+nothing to do; the rest is busy. A clock read at each end of a wait is all it costs, where a count of the time in tasks
+would read it at every switch. One word holds the total and whether a wait is under way, so another thread reads both of
+one moment, and a worker that has waited for an hour does not look busy until it wakes.
 
 **Names, CPUs and hooks** (`Options.threads`, `scheduler/Threads.zig`). Each thread takes its name and its CPU by
 itself, before it runs a task: Darwin names only the calling thread. `init` first tries every CPU on the home thread, so

@@ -77,6 +77,9 @@ pub const Options = struct {
     /// Paint and scan task stacks to measure overall touched depth. This
     /// commits diagnostic pages and suspends trimming; leave off when timing.
     measure_stacks: bool = false,
+    /// Count the time each processor waits for something to do, for
+    /// `Runtime.worker`: two reads of the clock at each such wait.
+    measure_busy: bool = false,
     /// Additional size classes, counted within max_tasks; reserved at init.
     stack_classes: []const StackClass = &.{},
     /// Past this, `concurrent` fails with `ConcurrencyUnavailable` and

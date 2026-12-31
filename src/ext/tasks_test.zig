@@ -85,6 +85,7 @@ test "injected latency tasks give globally queued normal work a turn after eight
 
 test "foreign Io refuses options it cannot honor and supports defaults" {
     try testing.expectError(error.ConcurrencyUnavailable, reactor.concurrent(testing.io, record, undefined, .{ .stack_size = .fromRaw(1024) }));
+    try testing.expectError(error.ConcurrencyUnavailable, reactor.concurrent(testing.io, record, undefined, .{ .home_thread = true }));
     var order: [11]u8 = undefined;
     var used: usize = 0;
     var future = try reactor.concurrent(testing.io, record, .{ &order, &used, @as(u8, 7) }, .{});

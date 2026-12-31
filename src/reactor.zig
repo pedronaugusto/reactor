@@ -47,7 +47,7 @@ pub const fallbacks = ext.native.fallbacks;
 /// Backend-native requests, with the runtime's cancellation and deadlines.
 pub const kernel = ext.kernel;
 
-/// Per-task stack reservation and latency class.
+/// Per-task stack reservation, latency class, and a place on the home thread.
 pub const TaskOptions = ext.tasks.Options;
 /// `Io.concurrent` with those options for its one task.
 pub const concurrent = ext.tasks.concurrent;

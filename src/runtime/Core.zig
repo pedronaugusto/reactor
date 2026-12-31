@@ -123,7 +123,7 @@ fn build(c: *Core, gpa: Allocator, options: Options, how: Construction, vtable: 
         .vtable = vtable,
         .scheduler = undefined,
         .processors = try gpa.alloc(Processor, count),
-        .root = .{ .kind = .root, .policy = .{ .home = true } },
+        .root = .{ .kind = .root, .policy = .{ .home = true, .home_thread = true } },
         .lanes = undefined,
         .lookup = undefined,
         .jobs = undefined,
@@ -156,6 +156,7 @@ fn build(c: *Core, gpa: Allocator, options: Options, how: Construction, vtable: 
         .trims = trims,
         .scheduling = if (workers == 0) .per_core else options.scheduling,
         .measure_stacks = options.measure_stacks,
+        .measure_busy = options.measure_busy,
         .budget_ops = options.budget_ops,
         .budget = clock.spanOf(options.budget_time),
         .home_thread = std.Thread.getCurrentId(),
@@ -169,6 +170,7 @@ fn build(c: *Core, gpa: Allocator, options: Options, how: Construction, vtable: 
     for (c.processors, 0..) |*p, i| {
         p.* = .{ .scheduler = &c.scheduler, .index = @intCast(i), .loop = undefined };
         try c.buildLoop(p, how);
+        if (options.measure_busy) p.made_at = p.loop.clock.awake();
         if (comptime builtin.target.os.tag == .windows and Scheduler.supported) if (p.loop.backend == .iocp) {
             p.loop.backend.iocp.notifications = &c.jobs;
         };
