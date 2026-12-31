@@ -100,7 +100,9 @@ fn read(comptime T: type, handle: Handle, level: i32, name: u32) Error!T {
     };
 }
 
-/// `SIO_AF_UNIX_GETPEERPID`: the process alone.
+/// `SIO_AF_UNIX_GETPEERPID`: the process alone. Windows writes the number
+/// and says it wrote no bytes (microsoft/WSL issue 4676), so the length is no
+/// sign: the number is, which is no process's while it is 0.
 fn windowsPeer(handle: Handle) Error!Peer {
     const get_peer_process: u32 = 0x58000100; // _WSAIOR(IOC_VENDOR, 256)
     var id: u32 = 0;
@@ -112,6 +114,6 @@ fn windowsPeer(handle: Handle) Error!Peer {
             else => |e| e,
         },
     }
-    if (answer.len != @sizeOf(u32) or id == 0) return error.OptionUnsupported;
+    if (id == 0) return error.OptionUnsupported;
     return .{ .process = id };
 }

@@ -16,6 +16,7 @@ const cancel = @import("testing/cancel.zig");
 const backends = @import("testing/backends.zig");
 const unix_sockets = @import("testing/unix.zig");
 const Raised = @import("sync/Raised.zig");
+const afd = @import("sys/afd.zig");
 const Seam = @import("reactor.testing").Seam;
 
 fn ms(n: i64) Io.Timeout {
@@ -979,7 +980,14 @@ fn knowsBothEnds(io: Io) anyerror!void {
     defer near.close(io);
     {
         defer far.close(io);
-        for ([_]Io.net.Stream{ far, near }) |end| try expectSelf(try net.unixPeer(io, end.socket.handle));
+        for ([_]Io.net.Stream{ far, near }, [_][]const u8{ "accepted", "connecting" }) |end, which| {
+            errdefer if (builtin.target.os.tag == .windows) {
+                var id: [4]u8 = @splat(0);
+                const answer = afd.ioctl(end.socket.handle, 0x58000100, &id); // SIO_AF_UNIX_GETPEERPID
+                std.debug.print("the {s} end: status 0x{x}, {d} bytes said, {x} there; this process is {d}\n", .{ which, @backingInt(answer.status), answer.len, &id, std.os.windows.GetCurrentProcessId() });
+            };
+            try expectSelf(try net.unixPeer(io, end.socket.handle));
+        }
     }
     // Windows is not known to say it of an end that has gone.
     if (builtin.target.os.tag == .windows) return;
