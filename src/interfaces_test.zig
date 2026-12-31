@@ -10,7 +10,7 @@ const Runtime = reactor.Runtime;
 const Scheduler = @import("Scheduler.zig");
 
 /// The loopback interface with its address, each number the name's own, and
-/// every address one a socket can be bound to.
+/// an address of the link alone naming its interface once, beside its bytes.
 fn check(io: Io) !void {
     var list = try net.interfaces(io, testing.allocator);
     defer list.deinit(testing.allocator);
@@ -32,7 +32,9 @@ fn check(io: Io) !void {
             },
             .ip6 => |ip| {
                 try testing.expect(at.prefix <= 128);
-                if (ip.interface.index != 0) try testing.expectEqual(each.interface.index, ip.interface.index);
+                const of_link = ip.bytes[0] == 0xfe and ip.bytes[1] & 0xc0 == 0x80;
+                try testing.expectEqual(if (of_link) each.interface.index else 0, ip.interface.index);
+                if (of_link) try testing.expectEqual([2]u8{ 0, 0 }, ip.bytes[2..4].*);
             },
         };
     }

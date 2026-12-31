@@ -61,7 +61,7 @@ pub fn TaskLocal(comptime T: type) type {
                 .foreign => return error.NoTaskLocals,
             }
             const held = value;
-            var set: Local = .{ .key = local, .value = &held, .previous = null };
+            var set: Local = .{ .key = local, .value = @ptrCast(&held), .previous = null }; // safe: `get` reads it back under this address as the `T` it is
             place.put(&set);
             defer place.drop(&set);
             return @call(.auto, function, args);

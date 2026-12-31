@@ -70,6 +70,8 @@ pub fn list(gpa: Allocator) Error!Interfaces {
 const Found = struct {
     arena: Allocator,
     drafts: std.ArrayList(Draft) = .empty,
+    /// The kernel said the list changed while it gave it.
+    interrupted: bool = false,
 
     const Draft = struct {
         index: u32 = 0,
@@ -167,7 +169,8 @@ const rtnetlink = struct {
 const Answer = enum { more, done, interrupted };
 
 /// One datagram of a list's answer, `seq` its request's. Messages of no
-/// concern, or of a kernel's to come, are passed over.
+/// concern, or of a kernel's to come, are passed over. A list the kernel
+/// changed is read to its end too: until then it answers no other request.
 fn read(found: *Found, datagram: []const u8, seq: u32) (error{OutOfMemory} || Refusal)!Answer {
     var rest = datagram;
     while (rest.len >= @sizeOf(rtnetlink.Header)) {
@@ -176,9 +179,9 @@ fn read(found: *Found, datagram: []const u8, seq: u32) (error{OutOfMemory} || Re
         const body = rest[@sizeOf(rtnetlink.Header)..header.len];
         rest = rest[@min(std.mem.alignForward(usize, header.len, 4), rest.len)..];
         if (header.seq != seq) continue;
-        if (header.flags & rtnetlink.interrupted != 0) return .interrupted;
+        if (header.flags & rtnetlink.interrupted != 0) found.interrupted = true;
         switch (header.kind) {
-            rtnetlink.done => return .done,
+            rtnetlink.done => return if (found.interrupted) .interrupted else .done,
             rtnetlink.failed => return refusal(if (body.len < 4) 0 else std.mem.bytesToValue(i32, body[0..4])),
             rtnetlink.new_link => try readLink(found, body),
             rtnetlink.new_address => try readAddress(found, body),
@@ -246,6 +249,7 @@ fn netlink(gpa: Allocator, found: *Found) Error!void {
     var seq: u32 = 0;
     changed: while (true) {
         found.drafts = .empty;
+        found.interrupted = false;
         for ([_]u16{ rtnetlink.get_link, rtnetlink.get_address }) |kind| {
             seq += 1;
             try ask(fd, kind, seq);
@@ -401,8 +405,7 @@ const iphlpapi = struct {
         len: u32 align(8),
         flags: u32,
         next: ?*Unicast,
-        address: ?[*]const u8,
-        address_len: i32,
+        address: SocketAddress,
         prefix_origin: i32,
         suffix_origin: i32,
         state: i32,
@@ -410,6 +413,9 @@ const iphlpapi = struct {
         preferred: u32,
         lease: u32,
         prefix: u8,
+
+        /// `SOCKET_ADDRESS`, padded to a pointer's width.
+        const SocketAddress = extern struct { bytes: ?[*]const u8, len: i32 };
     };
     /// No anycast, multicast or name server addresses.
     const skipped = 0x2 | 0x4 | 0x8;
@@ -461,7 +467,7 @@ fn readAdapter(found: *Found, adapter: *const iphlpapi.Adapter) error{OutOfMemor
     };
     var at = adapter.first_unicast;
     while (at) |unicast| : (at = unicast.next) {
-        const address = (unicast.address orelse continue)[0..@intCast(@max(unicast.address_len, 0))];
+        const address = (unicast.address.bytes orelse continue)[0..@intCast(@max(unicast.address.len, 0))];
         if (address.len < 2) continue;
         switch (std.mem.bytesToValue(u16, address[0..2])) {
             2 => if (address.len >= 8) try found.address(draft, address[4..8], unicast.prefix),
@@ -542,13 +548,24 @@ test "a list the kernel changed, refused or cut short is no list" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     var found: Found = .{ .arena = arena.allocator() };
+    // Said in the middle of the list, whose end is waited for all the same.
     var changed: Written = .{};
-    changed.begin(rtnetlink.done, 2 | rtnetlink.interrupted, 1, &.{ 0, 0, 0, 0 });
-    try testing.expectEqual(.interrupted, try read(&found, changed.bytes[0..changed.len], 1));
+    changed.begin(rtnetlink.new_link, 2 | rtnetlink.interrupted, 1, std.mem.asBytes(&rtnetlink.Link{ .index = 7 }));
+    changed.attribute(3, "eth0\x00");
+    try testing.expectEqual(.more, try read(&found, changed.bytes[0..changed.len], 1));
+    var last: Written = .{};
+    last.begin(rtnetlink.done, 2, 1, &.{ 0, 0, 0, 0 });
+    try testing.expectEqual(.interrupted, try read(&found, last.bytes[0..last.len], 1));
     var refused: Written = .{};
     refused.begin(rtnetlink.failed, 0, 1, std.mem.asBytes(&@as(i32, -13)));
     try testing.expectError(error.AccessDenied, read(&found, refused.bytes[0..refused.len], 1));
     try testing.expectError(error.Unexpected, read(&found, refused.bytes[0 .. refused.len - 1], 1));
+}
+
+test "an address of Windows' has its prefix where Windows puts it" {
+    const Unicast = iphlpapi.Unicast;
+    // `IP_ADAPTER_UNICAST_ADDRESS_LH`, by the widths of a pointer.
+    try testing.expectEqual(if (@sizeOf(usize) == 8) 56 else 44, @offsetOf(Unicast, "prefix"));
 }
 
 test "a mask cut after its last byte counts as its whole" {

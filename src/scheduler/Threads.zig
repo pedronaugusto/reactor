@@ -17,6 +17,8 @@ name: ?[]const u8 = null,
 /// process may not use, or any on a system that holds no thread to one
 /// (`holds_cpus`), is `error.CpuUnavailable` from `init`. On Linux and
 /// FreeBSD a thread or a process a task starts by itself begins held so too.
+/// On Windows with more than 64 CPUs the home thread and the lanes' stay in
+/// the group of 64 they were in.
 cpus: []const u16 = &.{},
 /// Called on each thread as it starts and ends.
 hooks: ?*Hooks = null,
@@ -106,5 +108,5 @@ test "a thread's name keeps its end, and is cut between characters" {
     var buffer: [16]u8 = undefined;
     try std.testing.expectEqualStrings("pool-1", named(&buffer, "pool", .{ .kind = .worker, .number = 1 }));
     try std.testing.expectEqualStrings("a-long-nam-s123", named(&buffer, "a-long-name-for-it", .{ .kind = .spare, .number = 123 }));
-    try std.testing.expectEqualStrings("twelve-byte-m", named(&buffer, "twelve-byte\u{e9}\u{e9}", .{ .kind = .monitor, .number = 1 }));
+    try std.testing.expectEqualStrings("twelve-bytes-m", named(&buffer, "twelve-bytes\u{e9}", .{ .kind = .monitor, .number = 1 }));
 }
