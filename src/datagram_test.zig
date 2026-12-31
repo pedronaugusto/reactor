@@ -6,6 +6,7 @@
 const builtin = @import("builtin");
 const std = @import("std");
 const testing = std.testing;
+const aegis = @import("aegis");
 const Io = std.Io;
 const IpAddress = Io.net.IpAddress;
 
@@ -575,7 +576,20 @@ fn onTwoWorkers(comptime check: fn (Io) anyerror!void) !void {
     try task.await(runtime.io());
 }
 
-fn sendWithoutWait(io: Io, from: *const Io.net.Socket, to: *const IpAddress) anyerror!void {
+/// Where two tasks wait for each other, each on its thread, so that what follows overlaps.
+const Meeting = struct {
+    here: aegis.Atomic(Here) = .init(.neither),
+
+    const Here = enum(u8) { neither, one, both };
+
+    fn meet(m: *Meeting) void {
+        if (m.here.cmpxchgStrong(.neither, .one, .acq_rel, .acquire) != null) m.here.store(.both, .release);
+        while (m.here.load(.acquire) != .both) std.atomic.spinLoopHint();
+    }
+};
+
+fn sendWithoutWait(io: Io, meeting: *Meeting, from: *const Io.net.Socket, to: *const IpAddress) anyerror!void {
+    meeting.meet();
     for (0..20_000) |_| {
         var messages: [1]Io.net.OutgoingMessage = .{.{ .address = to, .data_ptr = "now", .data_len = 3 }};
         const sent = try io.operateTimeout(.{ .net_send = .{ .socket_handle = from.handle, .messages = &messages, .flags = .{} } }, .{ .duration = .{ .raw = .zero, .clock = .awake } });
@@ -589,9 +603,10 @@ fn twoSendWithoutWait(io: Io) anyerror!void {
     var shared = try net.bindDatagrams(io, &loopback4, .{});
     defer shared.socket.deinit(io);
     const to = &heard.socket.borrow().address;
-    var other = try io.concurrent(sendWithoutWait, .{ io, shared.socket.borrow(), to });
+    var meeting: Meeting = .{};
+    var other = try io.concurrent(sendWithoutWait, .{ io, &meeting, shared.socket.borrow(), to });
     defer other.cancel(io) catch {};
-    try sendWithoutWait(io, shared.socket.borrow(), to);
+    try sendWithoutWait(io, &meeting, shared.socket.borrow(), to);
     try other.await(io);
 }
 
@@ -601,7 +616,8 @@ test "a socket with room takes each datagram of two tasks that send at once, wit
     try onTwoWorkers(twoSendWithoutWait);
 }
 
-fn sendMany(io: Io, from: *const Io.net.Socket, to: *const IpAddress) anyerror!void {
+fn sendMany(io: Io, meeting: *Meeting, from: *const Io.net.Socket, to: *const IpAddress) anyerror!void {
+    meeting.meet();
     for (0..20_000) |_| try from.send(io, to, "each");
 }
 
@@ -611,9 +627,10 @@ fn twoSend(io: Io) anyerror!void {
     var shared = try net.bindDatagrams(io, &loopback4, .{});
     defer shared.socket.deinit(io);
     const to = &heard.socket.borrow().address;
-    var other = try io.concurrent(sendMany, .{ io, shared.socket.borrow(), to });
+    var meeting: Meeting = .{};
+    var other = try io.concurrent(sendMany, .{ io, &meeting, shared.socket.borrow(), to });
     defer other.cancel(io) catch {};
-    try sendMany(io, shared.socket.borrow(), to);
+    try sendMany(io, &meeting, shared.socket.borrow(), to);
     try other.await(io);
 }
 
@@ -623,7 +640,8 @@ test "two tasks that send on one socket at once both end" {
 
 const share = 50;
 
-fn takeShare(io: Io, socket: *const Io.net.Socket) anyerror!void {
+fn takeShare(io: Io, meeting: *Meeting, socket: *const Io.net.Socket) anyerror!void {
+    meeting.meet();
     var room: [16]u8 = undefined;
     for (0..share) |_| try testing.expectEqualStrings("waits", try datagram.receive(io, socket, &room, 5000) orelse return error.HeardNothing);
 }
@@ -635,9 +653,10 @@ fn twoReceive(io: Io) anyerror!void {
         var shared = try net.bindDatagrams(io, &loopback4, .{});
         defer shared.socket.deinit(io);
         for (0..2 * share) |_| try from.socket.borrow().send(io, &shared.socket.borrow().address, "waits");
-        var other = try io.concurrent(takeShare, .{ io, shared.socket.borrow() });
+        var meeting: Meeting = .{};
+        var other = try io.concurrent(takeShare, .{ io, &meeting, shared.socket.borrow() });
         defer other.cancel(io) catch {};
-        try takeShare(io, shared.socket.borrow());
+        try takeShare(io, &meeting, shared.socket.borrow());
         try other.await(io);
     }
 }
