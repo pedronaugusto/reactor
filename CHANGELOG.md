@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Breaking
 
 - `Runtime.init` has one error more, `CpuUnavailable`, for a CPU of `Options.threads.cpus` no thread can be held to. Migration: a `switch` that names each of `Runtime.InitError`'s errors handles it; with no `cpus` given it is never returned.
+- `Runtime.Stats` has one field more, `queued`. Migration: code that builds a `Stats` of its own gives it; code that reads one is as it was.
 
 ### Added
 

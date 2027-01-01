@@ -346,10 +346,25 @@ fn ifaddrs(found: *Found) Error!void {
         if (address.len < start + len) continue;
         var bytes: [16]u8 = undefined;
         @memcpy(bytes[0..len], address[start..][0..len]);
-        // The kernel keeps a link address's interface in its second pair of bytes, and some of these C libraries leave it there.
-        if (len == 16 and ofLink(&bytes)) @memset(bytes[2..4], 0);
+        if (len == 16) bytes = unscoped(bytes);
         try found.address(draft, bytes[0..len], if (entry.mask) |mask| maskPrefix(whole(mask), start, len) else @intCast(8 * len));
     }
+}
+
+/// An IPv6 address without the interface: the BSDs' kernels keep a link
+/// address's in its second pair of bytes, and some of their C libraries leave
+/// it there.
+fn unscoped(bytes: [16]u8) [16]u8 {
+    var plain = bytes;
+    if (ofLink(&plain)) @memset(plain[2..4], 0);
+    return plain;
+}
+
+test "a link address loses the interface a BSD's kernel keeps in it, and no other address a byte" {
+    const kept = [_]u8{ 0xfe, 0x80, 0, 4 } ++ @as([11]u8, @splat(0)) ++ [_]u8{1};
+    try testing.expectEqual([_]u8{ 0xfe, 0x80 } ++ @as([13]u8, @splat(0)) ++ [_]u8{1}, unscoped(kept));
+    const wide = [_]u8{ 0x20, 0x01, 0x0d, 0xb8 } ++ @as([11]u8, @splat(0)) ++ [_]u8{1};
+    try testing.expectEqual(wide, unscoped(wide));
 }
 
 fn whole(address: *const bsd.Named) []const u8 {

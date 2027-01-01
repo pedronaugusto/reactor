@@ -17,8 +17,7 @@ pub fn name(text: [:0]const u8) void {
         .linux => _ = linux.prctl(@backingInt(linux.PR.SET_NAME), @intFromPtr(text.ptr), 0, 0, 0),
         .windows => {
             var buffer: [name_max]u16 = undefined;
-            const len = std.unicode.wtf8ToWtf16Le(&buffer, text) catch return;
-            _ = windows.ntdll.NtSetInformationThread(windows.GetCurrentThread(), .NameInformation, &windows.UNICODE_STRING.init(buffer[0..len]), @sizeOf(windows.UNICODE_STRING));
+            _ = windows.ntdll.NtSetInformationThread(windows.GetCurrentThread(), .NameInformation, &windows.UNICODE_STRING.init(wide(&buffer, text)), @sizeOf(windows.UNICODE_STRING));
         },
         .freebsd, .openbsd => std.c.pthread_set_name_np(std.c.pthread_self(), text.ptr),
         // NetBSD's name is a format, with what fills it.
@@ -28,6 +27,23 @@ pub fn name(text: [:0]const u8) void {
             _ = std.c.pthread_setname_np(text.ptr);
         },
     }
+}
+
+/// `text` in UTF-16; of bytes that are no WTF-8 the ASCII, each other one
+/// U+FFFD. `buffer` has a unit for each byte.
+fn wide(buffer: []u16, text: []const u8) []u16 {
+    const len = std.unicode.wtf8ToWtf16Le(buffer, text) catch {
+        for (buffer[0..text.len], text) |*unit, byte| unit.* = if (std.ascii.isAscii(byte)) byte else std.unicode.replacement_character;
+        return buffer[0..text.len];
+    };
+    return buffer[0..len];
+}
+
+test "a name is UTF-16 whatever its bytes are" {
+    const literal = std.unicode.utf8ToUtf16LeStringLiteral;
+    var buffer: [8]u16 = undefined;
+    try std.testing.expectEqualSlices(u16, literal("caf\u{e9}-1"), wide(&buffer, "caf\u{e9}-1"));
+    try std.testing.expectEqualSlices(u16, literal("caf\u{fffd}-1"), wide(&buffer, "caf\xe9-1"));
 }
 
 /// Whether this system holds a thread to the CPUs it is given.

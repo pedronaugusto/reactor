@@ -4,6 +4,7 @@
 const Threads = @This();
 
 const std = @import("std");
+const aegis = @import("aegis");
 const system = @import("../sys/thread.zig");
 
 /// The first part of each thread's name: `name-1` the first worker,
@@ -95,7 +96,9 @@ fn named(buffer: []u8, first: []const u8, thread: Thread) [:0]const u8 {
         .worker => std.mem.print(&room, "-{d}", .{thread.number}),
         .spare => std.mem.print(&room, "-s{d}", .{thread.number}),
         .monitor => std.mem.print(&room, "-m", .{}),
-    } catch unreachable; // unreachable: two bytes and a u16's five digits fit in eight
+    } catch |err| switch (err) {
+        error.NoSpaceLeft => aegis.assert.never("two bytes and a u16's five digits fit in eight"),
+    };
     var kept = @min(first.len, buffer.len -| (1 + last.len));
     while (kept > 0 and kept < first.len and first[kept] & 0xc0 == 0x80) kept -= 1;
     @memcpy(buffer[0..kept], first[0..kept]);

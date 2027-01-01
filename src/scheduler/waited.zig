@@ -1,6 +1,7 @@
 //! How long a processor has waited in its kernel, and whether it waits now,
 //! in one word its owner writes and any thread reads whole.
 const std = @import("std");
+const aegis = @import("aegis");
 const clocks = @import("../clock.zig");
 
 pub const Waited = enum(u64) {
@@ -8,11 +9,13 @@ pub const Waited = enum(u64) {
     none = 0,
     _,
 
-    /// While it runs, the time it waited; while it waits, that less the time
-    /// it began, both in nanoseconds and wrapping.
+    /// While it runs, the time it waited; while it waits, the point it would
+    /// have begun at had it waited all of it at once. In nanoseconds, and
+    /// never past the 292 years the word holds.
     const Word = packed struct(u64) { waiting: bool, ns: u63 };
 
-    fn of(word: Word) Waited {
+    fn of(waiting: bool, held: clocks.Span) Waited {
+        const word: Word = .{ .waiting = waiting, .ns = aegis.int.narrow(u63, held.raw()) orelse std.math.maxInt(u63) };
         return @fromBackingInt(@as(u64, @bitCast(word)));
     }
 
@@ -22,26 +25,20 @@ pub const Waited = enum(u64) {
 
     /// Its wait begins at `now`.
     pub fn begun(w: Waited, now: clocks.Awake) Waited {
-        return .of(.{ .waiting = true, .ns = w.parts().ns -% point(now) });
+        return .of(true, now.saturatingSub(.fromRaw(w.parts().ns)).sinceEpoch());
     }
 
     /// Its wait ends at `now`.
     pub fn ended(w: Waited, now: clocks.Awake) Waited {
-        return .of(.{ .waiting = false, .ns = w.parts().ns +% point(now) });
+        return .of(false, w.by(now));
     }
 
     /// The time it has waited by `now`, a wait under way counted so far.
     /// Never below zero: `now` may be read before the wait it is told of.
     pub fn by(w: Waited, now: clocks.Awake) clocks.Span {
         const word = w.parts();
-        if (!word.waiting) return .fromRaw(word.ns);
-        const signed: i63 = @bitCast(word.ns +% point(now));
-        return .fromRaw(@intCast(@max(signed, 0)));
-    }
-
-    /// A point of the timeline in the word's width, which wraps after 292 years.
-    fn point(now: clocks.Awake) u63 {
-        return @truncate(now.raw());
+        const held: clocks.Span = .fromRaw(word.ns);
+        return if (word.waiting) clocks.since(.fromSinceEpoch(held), now) else held;
     }
 };
 

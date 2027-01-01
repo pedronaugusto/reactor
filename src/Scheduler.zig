@@ -916,7 +916,7 @@ const Passes = Monitor.Passes;
 /// A number of tasks held at once.
 const Tasks = aegis.units.Count(Task, u32);
 /// A number of spares started.
-const SparesStarted = aegis.units.Count(Spares, u16);
+const SpareNumber = aegis.units.Count(Spares, u16);
 /// A number of processors.
 const Processors = aegis.units.Count(Processor, u32);
 /// A number of visits under way.
@@ -1046,8 +1046,8 @@ monitor: ?*Monitor = null,
 spares: Spares = undefined,
 /// What the threads are called, held to and told the host of.
 threads: Threads = .{},
-/// How many spares have started, which numbers them.
-spares_started: aegis.Atomic(SparesStarted) = .init(.fromRaw(0)),
+/// The number of the spare that starts next, which after 65,535 comes round to 0.
+next_spare: aegis.Atomic(SpareNumber) = .init(.fromRaw(1)),
 
 /// The system's own `Io`, for the few waits a thread outside any task
 /// makes on a kernel futex.
@@ -1661,7 +1661,7 @@ pub fn serveThread(s: *Scheduler, first: ?*Processor) void {
     const thread: Threads.Thread = if (first) |p|
         .{ .kind = .worker, .number = p.index }
     else
-        .{ .kind = .spare, .number = s.spares_started.fetchAddWrapping(.fromRaw(1), .monotonic).raw() + 1 };
+        .{ .kind = .spare, .number = s.next_spare.fetchAddWrapping(.fromRaw(1), .monotonic).raw() };
     s.threads.begin(thread);
     defer s.threads.end(thread);
     s.serveProcessors(first);
