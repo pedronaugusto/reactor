@@ -181,7 +181,12 @@ fn read(found: *Found, datagram: []const u8, seq: u32) (error{OutOfMemory} || Re
         if (header.seq != seq) continue;
         if (header.flags & rtnetlink.interrupted != 0) found.interrupted = true;
         switch (header.kind) {
-            rtnetlink.done => return if (found.interrupted) .interrupted else .done,
+            rtnetlink.done => {
+                // The list's own result: below zero the kernel gave it up part of the way.
+                const code = if (body.len < 4) 0 else std.mem.bytesToValue(i32, body[0..4]);
+                if (code < 0) return refusal(code);
+                return if (found.interrupted) .interrupted else .done;
+            },
             rtnetlink.failed => return refusal(if (body.len < 4) 0 else std.mem.bytesToValue(i32, body[0..4])),
             rtnetlink.new_link => try readLink(found, body),
             rtnetlink.new_address => try readAddress(found, body),
@@ -575,6 +580,12 @@ test "a list the kernel changed, refused or cut short is no list" {
     refused.begin(rtnetlink.failed, 0, 1, std.mem.asBytes(&@as(i32, -13)));
     try testing.expectError(error.AccessDenied, read(&found, refused.bytes[0..refused.len], 1));
     try testing.expectError(error.Unexpected, read(&found, refused.bytes[0 .. refused.len - 1], 1));
+    // Given up after a link, said by the message that ends it.
+    var half: Written = .{};
+    half.begin(rtnetlink.new_link, 2, 2, std.mem.asBytes(&rtnetlink.Link{ .index = 8 }));
+    half.attribute(3, "eth1\x00");
+    half.begin(rtnetlink.done, 2, 2, std.mem.asBytes(&@as(i32, -12)));
+    try testing.expectError(error.SystemResources, read(&found, half.bytes[0..half.len], 2));
 }
 
 test "an address of Windows' has its prefix where Windows puts it" {

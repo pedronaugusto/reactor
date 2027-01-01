@@ -30,7 +30,7 @@ pub const holds_cpus = system.holds_cpus;
 /// One of the runtime's threads.
 pub const Thread = struct {
     kind: Kind,
-    /// From 1, among those of its kind.
+    /// From 1, among those of its kind. A spare's comes round after 65,535, to 0.
     number: u16,
 
     pub const Kind = enum {
