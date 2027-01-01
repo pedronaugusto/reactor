@@ -27,7 +27,7 @@ fn seen() ?u32 {
 }
 
 /// `f` below a `with` of `number`, as a function a task can be started on.
-fn below(comptime f: anytype) type {
+fn Below(comptime f: anytype) type {
     const F = @TypeOf(f);
     const R = @typeInfo(F).@"fn".return_type.?;
     const Result = switch (@typeInfo(R)) {
@@ -57,7 +57,7 @@ fn nested(io: Io) !void {
     var child = try io.concurrent(seen, .{});
     try testing.expectEqual(null, child.await(io));
     // Handed on in one line.
-    var given = try io.concurrent(below(seen).run, .{ io, seen().?, .{} });
+    var given = try io.concurrent(Below(seen).run, .{ io, seen().?, .{} });
     try testing.expectEqual(1, try given.await(io));
 }
 
@@ -126,15 +126,32 @@ test "a value is taken back after an error, and after a cancel" {
     try testing.expectEqual(null, try task.cancel(io));
 }
 
+/// A task that goes to the other of two threads, the home thread and the one
+/// worker: the one it began on is held until it has.
 const Moving = struct {
     began: std.Thread.Id = undefined,
+    begun: Io.Event = .unset,
+    free: Io.Event = .unset,
+    holders: std.atomic.Value(u32) = .init(0),
+    looked: std.atomic.Value(bool) = .init(false),
 
-    /// Yields, which queues it where an idle worker takes it from, until it
-    /// runs on another thread than it began on; then looks.
     fn move(m: *Moving, io: Io) !?u32 {
+        defer m.looked.store(true, .release);
         m.began = current_thread.now();
-        while (current_thread.now() == m.began) try io.sleep(.zero, .awake);
+        m.begun.set(io);
+        try m.free.wait(io);
+        try testing.expect(current_thread.now() != m.began);
         return seen();
+    }
+
+    /// Two of these wait for each other without giving their threads up, so
+    /// each has one of the two threads. The one where `move` began keeps it,
+    /// and the other lets `move` go on.
+    fn hold(m: *Moving, io: Io) void {
+        _ = m.holders.fetchAdd(1, .acq_rel);
+        while (m.holders.load(.acquire) != 2) std.atomic.spinLoopHint();
+        if (current_thread.now() != m.began) return m.free.set(io);
+        while (!m.looked.load(.acquire)) std.atomic.spinLoopHint();
     }
 
     fn run(m: *Moving, io: Io) anyerror!void {
@@ -145,17 +162,17 @@ const Moving = struct {
 
 test "a value goes with its task to another thread" {
     var r: Runtime = undefined;
-    try start(&r, .{ .workers = 3, .max_tasks = 32 });
+    try start(&r, .{ .workers = 1, .max_tasks = 8 });
     defer r.deinit();
     const io = r.io();
-    var moving: [6]Moving = @splat(.{});
-    var tasks: [6]Io.Future(anyerror!void) = undefined;
-    for (&tasks, &moving) |*task, *m| task.* = try io.concurrent(Moving.run, .{ m, io });
-    var failed: ?anyerror = null;
-    for (&tasks) |*task| task.await(io) catch |err| {
-        failed = err;
-    };
-    if (failed) |err| return err;
+    var moving: Moving = .{};
+    var task = try io.concurrent(Moving.run, .{ &moving, io });
+    moving.begun.waitUncancelable(io);
+    var one = try io.concurrent(Moving.hold, .{ &moving, io });
+    var other = try io.concurrent(Moving.hold, .{ &moving, io });
+    one.await(io);
+    other.await(io);
+    try task.await(io);
 }
 
 fn onLane(io: Io) anyerror!void {
@@ -177,7 +194,7 @@ test "a function on a thread for blocking calls sees none of the task that waits
     defer r.deinit();
     const io = r.io();
     try number.with(io, 3, onLane, .{io});
-    var task = try io.concurrent(below(onLane).run, .{ io, 3, .{io} });
+    var task = try io.concurrent(Below(onLane).run, .{ io, 3, .{io} });
     try task.await(io);
 }
 
@@ -247,7 +264,7 @@ test "the tasks of a simulation inside a task have none, and leave the task its 
     try start(&r, .{ .workers = 1, .max_tasks = 8, .stack_size = .fromRaw(1 << 20) });
     defer r.deinit();
     const io = r.io();
-    var task = try io.concurrent(below(simulates).run, .{ io, 6, .{null} });
+    var task = try io.concurrent(Below(simulates).run, .{ io, 6, .{null} });
     try task.await(io);
     // On the root the value is the thread's, and there until the `with` is
     // over, which is after the simulation.
@@ -263,6 +280,6 @@ test "a layer's Io does in a task, and not where the value would be the thread's
     var layer: Layered = .{ .state = 0, .base = r.io() };
     const io = layer.io();
     try testing.expectError(error.NoTaskLocals, number.with(io, 1, seen, .{}));
-    var task = try io.concurrent(below(seen).run, .{ io, 1, .{} });
+    var task = try io.concurrent(Below(seen).run, .{ io, 1, .{} });
     try testing.expectEqual(1, try task.await(io));
 }
