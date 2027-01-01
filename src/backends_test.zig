@@ -497,12 +497,12 @@ test "sleeps on the real and boot clocks wait on the kernel's own timers, and en
             try testing.expect(slept >= 15 * std.time.ns_per_ms);
             try testing.expect(slept < 2 * std.time.ns_per_s);
         }
-        // Two at once, the later armed first.
-        var late = try io.concurrent(sleepOn, .{ io, Io.Clock.real, 30 });
-        var early = try io.concurrent(sleepOn, .{ io, Io.Clock.real, 10 });
-        const e = try early.await(io);
-        const l = try late.await(io);
-        try testing.expect(e < l);
+        // Two at once, the later armed first: the earlier ends while the other still waits.
+        var late = try io.concurrent(sleepOn, .{ io, Io.Clock.real, std.time.ms_per_hour });
+        defer _ = late.cancel(io) catch 0;
+        var early = try io.concurrent(sleepOn, .{ io, Io.Clock.real, 15 });
+        try testing.expect(try early.await(io) >= 10 * std.time.ns_per_ms);
+        try testing.expectError(error.Canceled, late.cancel(io));
     }
 }
 
