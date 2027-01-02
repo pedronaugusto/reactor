@@ -543,6 +543,14 @@ overlapped call expects; nothing cancels it from outside. `pipe.readPipe` is the
 bounded wait for bytes a connection's idle check needs, on a runtime;
 elsewhere it says `unbounded`.
 
+## A file under a deadline
+
+A file the kernel sends has no slot with a deadline, so `Deadlines.sendFile` stands beside `operate`. Its deadline
+bounds the wait for the socket to be writable, which is where a peer that stopped reading holds a send: no send asks for
+more than the socket has room for, so none waits on the peer once it runs. A deadline that has passed sends nothing even
+to a writable socket; a peer that took one piece at a time would else draw a file out for as long as it liked. Off a
+runtime it is `Unimplemented` and the caller copies under `operate`: std's `Io` has no such send to bound.
+
 ## Workers
 
 A runtime made without `workers` runs the logical CPUs less one, and on Darwin a quarter of them. The kernel's loopback path there costs more per message with more threads in it (a thread for each socket plateaus at ~165k 64-byte round trips a second however many there are; system time per message on 15 workers was twice that on 4), so tasks that talk to each other through sockets run faster on a few workers, while arithmetic-only tasks scale to every CPU. The quarter is measured on one machine (Apple M3 Max, 16 CPUs): 2 to 4 workers were best for sockets, 15 for arithmetic.

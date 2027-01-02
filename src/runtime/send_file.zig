@@ -16,6 +16,10 @@
 //! (a runtime's sockets are, on Linux) in a blocking bracket or on a lane,
 //! so a slow peer holds up no processor. What the writer and the reader
 //! hold in memory goes first, as a write of its own.
+//!
+//! The slot takes no deadline. `Deadlines.sendFile` does, and sends by the
+//! same `fromKernel`: the deadline ends the wait for the socket, which is
+//! where a peer that stopped reading holds a send.
 const std = @import("std");
 const Io = std.Io;
 const net = Io.net;
@@ -32,17 +36,34 @@ pub const Error = net.Stream.Writer.WriteFileError;
 
 pub fn netWriteFile(userdata: ?*anyopaque, socket: net.Socket.Handle, header: []const u8, file_reader: *Io.File.Reader, limit: Io.Limit) Error!usize {
     if (comptime !sendfile.supported) return error.Unimplemented;
-    const buffered = file_reader.interface.buffered();
-    if (header.len != 0 or buffered.len != 0) {
-        const result = try io_ops.operate(userdata, .{ .net_write = .{
-            .socket_handle = socket,
-            .header = header,
-            .data = &.{limit.slice(buffered)},
-        } });
+    var held: [1][]const u8 = undefined;
+    if (inMemory(socket, header, file_reader, limit, &held)) |write| {
+        const result = try io_ops.operate(userdata, write);
         const n = try result.net_write;
         file_reader.interface.toss(n -| header.len);
         return n;
     }
+    return fromKernel(Core.of(userdata), socket, file_reader, limit, null) catch |err| switch (err) {
+        error.Timeout => unreachable, // unreachable: no deadline given
+        else => |e| return e,
+    };
+}
+
+/// The write that goes before the kernel's first send: `header`, and what
+/// `file_reader` has read ahead, held in `data`. Null when there is neither.
+pub fn inMemory(socket: net.Socket.Handle, header: []const u8, file_reader: *Io.File.Reader, limit: Io.Limit, data: *[1][]const u8) ?Io.Operation {
+    const buffered = file_reader.interface.buffered();
+    if (header.len == 0 and buffered.len == 0) return null;
+    data[0] = limit.slice(buffered);
+    return .{ .net_write = .{ .socket_handle = socket, .header = header, .data = data } };
+}
+
+/// One send by the kernel from where `file_reader` stands, at most `limit`:
+/// how much went. `Timeout` once `deadline` has passed, with nothing sent.
+/// The deadline bounds the wait for the socket; a send asked for no more than
+/// the socket has room for waits on the file's disk alone.
+pub fn fromKernel(r: *Core, socket: net.Socket.Handle, file_reader: *Io.File.Reader, limit: Io.Limit, deadline: ?Io.Clock.Timestamp) (Error || error{Timeout})!usize {
+    if (comptime !sendfile.supported) return error.Unimplemented;
     if (limit == .nothing) return 0;
     const offset: ?u64 = switch (file_reader.mode) {
         .positional => file_reader.pos,
@@ -55,11 +76,10 @@ pub fn netWriteFile(userdata: ?*anyopaque, socket: net.Socket.Handle, header: []
         if (size <= file_reader.pos) return error.EndOfStream;
         count = @min(count, size - file_reader.pos);
     }
-    const r = Core.of(userdata);
     const in_blocking_mode = try sendfile.blocking(socket);
     const handle = file_reader.file.handle;
     while (true) {
-        try writable(r, socket);
+        try writable(r, socket, deadline);
         const asked = @min(count, try sendfile.room(socket));
         const sent = try sendFailed(file_reader, if (in_blocking_mode)
             sendBlocking(r, socket, handle, offset, asked)
@@ -103,21 +123,36 @@ fn sendFailed(file_reader: *Io.File.Reader, result: sendfile.Error!sendfile.Sent
     };
 }
 
+/// How long until `deadline`; null once it has passed.
+fn left(r: *Core, deadline: Io.Clock.Timestamp) ?Io.Duration {
+    const p = Scheduler.processor() orelse &r.processors[0];
+    const span = p.loop.clock.now(deadline.clock).durationTo(deadline.raw);
+    return if (span.nanoseconds > 0) span else null;
+}
+
 /// Waits until `socket` is writable: through the task's loop on a task of
-/// this runtime, else on the calling thread.
-fn writable(r: *Core, socket: net.Socket.Handle) Error!void {
+/// this runtime, else on the calling thread. A deadline that has passed ends
+/// it even when the socket is writable, so a peer that takes a little at a
+/// time cannot draw a file out past it. That is asked before the wait: a
+/// timer of the `real` or `boot` clock is the kernel's, which may tell of the
+/// socket first.
+fn writable(r: *Core, socket: net.Socket.Handle, deadline: ?Io.Clock.Timestamp) (Error || error{Timeout})!void {
+    if (deadline) |d| if (left(r, d) == null) return error.Timeout;
     if (Scheduler.processor()) |p| if (p.scheduler == &r.scheduler and p.current != null) {
-        _ = readiness.first(&.{.{ .writable = socket }}, null) catch |err| return switch (err) {
+        _ = readiness.first(&.{.{ .writable = socket }}, deadline) catch |err| return switch (err) {
             error.Canceled => error.Canceled,
             error.SystemResources => error.SystemResources,
-            error.Timeout => unreachable, // unreachable: no deadline given
+            error.Timeout => error.Timeout,
             error.Unsupported, error.Unexpected => error.Unexpected,
         };
         return;
     };
     const entry: poll.Entry = .{ .handle = socket, .interest = .writable };
     while (true) {
-        if (poll.descriptors(&.{entry}, .fromRaw(std.math.maxInt(u32))) catch |err| return switch (err) {
+        // A wait longer than the kernel counts is asked for again.
+        const most: poll.Millis = .fromRaw(std.math.maxInt(u32));
+        const wait = if (deadline) |d| poll.Millis.fromIoDuration(left(r, d) orelse return error.Timeout, .up) catch most else most;
+        if (poll.descriptors(&.{entry}, wait) catch |err| return switch (err) {
             error.SystemResources => error.SystemResources,
             error.Unexpected => error.Unexpected,
         }) |_| return;

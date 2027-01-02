@@ -6,6 +6,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `reactor.net.Deadlines.sendFile`: a file sent to a socket by the kernel under a deadline, on a runtime on Linux and Darwin. A peer that stops reading, or reads too slowly, is ended at the deadline.
+
 ## [0.14.0] - 2027-01-01
 
 ### Breaking

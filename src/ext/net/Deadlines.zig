@@ -1,5 +1,6 @@
 //! An operation on a socket or a named pipe ended at its deadline, on any
-//! `Io`: one call, `operate`, on the target's `Watch`.
+//! `Io`: one call, `operate`, on the target's `Watch`; and `sendFile`, a
+//! file's bytes sent by the kernel under the same.
 //!
 //! On a runtime each operation carries its own deadline into the kernel
 //! (`operateTimeout`, which never returns while the kernel holds the
@@ -25,9 +26,11 @@ const Io = std.Io;
 
 const native = @import("../native.zig");
 const Core = @import("../../runtime/Core.zig");
+const send_file = @import("../../runtime/send_file.zig");
 const abort = @import("abort.zig").abort;
 const timeout = @import("../../ops/timeout.zig");
 const system = @import("system.zig");
+const sendfile = @import("../../sys/sendfile.zig");
 const Raised = @import("../../sync/Raised.zig");
 
 /// One socket's or named pipe's operations under deadlines: whether one
@@ -112,6 +115,48 @@ pub fn operate(io: Io, w: *Watch, operation: Io.Operation, deadline: Io.Clock.Ti
         error.Canceled => error.Canceled,
         error.ConcurrencyUnavailable => alone(io, w, operation, deadline),
         error.Timeout => w.expire(io),
+    };
+}
+
+/// What `operate` and `Io.net.Stream.Writer.sendFile` can fail with.
+/// `Unimplemented`: nothing was sent, and the caller reads the file and sends
+/// its bytes by `operate`.
+pub const SendFileError = OperateError || Io.net.Stream.Writer.WriteFileError;
+
+/// `header`, then bytes of the file `file_reader` reads, at most `limit` of
+/// them, sent to `w`'s socket by the kernel where it can: how many bytes went,
+/// the header's among them. One call sends a part, as a write does, and the
+/// reader moves on by it: call again, without what was sent of `header`,
+/// until `EndOfStream`. `Timeout` when `deadline` passed first: the socket is
+/// poisoned and its connection shut down, as by `operate`. A peer that stops
+/// reading is ended by it, and so is one that reads too slowly, when every
+/// call is given the same deadline. Reading the file is not bounded.
+///
+/// The kernel sends on a runtime, on Linux and Darwin. Anywhere else it is
+/// `Unimplemented`, as the writer's own call is.
+pub fn sendFile(io: Io, w: *Watch, header: []const u8, file_reader: *Io.File.Reader, limit: Io.Limit, deadline: Io.Clock.Timestamp) SendFileError!usize {
+    if (w.fired.raised(.acquire)) return error.Timeout;
+    const socket = switch (w.target) {
+        .socket => |socket| socket,
+        .pipe => return error.Unimplemented,
+    };
+    if (comptime !sendfile.supported) return error.Unimplemented;
+    const core = native.runtimeOf(io) orelse return error.Unimplemented;
+    var held: [1][]const u8 = undefined;
+    if (send_file.inMemory(socket, header, file_reader, limit, &held)) |write| {
+        const result = try operate(io, w, write, deadline);
+        const n = try result.net_write;
+        file_reader.interface.toss(n -| header.len);
+        return n;
+    }
+    const sent = sent: {
+        const entered = native.enter();
+        defer native.leave(entered);
+        break :sent send_file.fromKernel(core, socket, file_reader, limit, deadline);
+    };
+    return sent catch |err| switch (err) {
+        error.Timeout => w.expire(io),
+        else => |e| e,
     };
 }
 

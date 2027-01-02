@@ -210,7 +210,8 @@ Benchmarks are code in `bench/`; measurements are maintained separately.
   waits for the socket to be writable through the task's loop and asks
   for what its room takes. Under a kernel record layer (kTLS) the kernel
   seals what it sends. Darwin sends from a positional reader only; other
-  systems copy.
+  systems copy. `net.Deadlines.sendFile` sends the same way under a
+  deadline, which ends a peer that stopped reading.
 - **epoll and kqueue** make a socket's call at once and wait for readiness
   only when it would block, with each descriptor registered once for its
   life: a descriptor the runtime does I/O on is the runtime's until it is
